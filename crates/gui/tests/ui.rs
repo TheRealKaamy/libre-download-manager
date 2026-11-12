@@ -187,3 +187,107 @@ fn idle_window_requests_no_repaint() {
     );
     assert_eq!(f.wakes.load(Ordering::SeqCst), 1, "waker installed once");
 }
+
+#[test]
+fn view_menu_choices_are_saved() {
+    let (mut h, f) = harness(three());
+    h.get_by_label("View").click();
+    h.run();
+    h.get_by_label("Compact").click();
+    h.run();
+    assert_eq!(h.state().density(), rdm_gui::Density::Compact);
+    h.get_by_label("View").click();
+    h.run();
+    h.get_by_label("Light").click();
+    h.run();
+    assert_eq!(h.ctx.theme(), egui::Theme::Light);
+    let saved = |k: &str, v: &str| {
+        sent(&f).iter().any(|r| {
+            matches!(r, Request::SetSetting { key, value }
+                if key == k && value == &serde_json::json!(v))
+        })
+    };
+    assert!(saved("ui.density", "compact"));
+    assert!(saved("ui.theme", "light"));
+}
+
+#[test]
+fn menu_entries_share_one_height_and_width() {
+    let (mut h, _f) = harness(three());
+    h.get_by_label("Downloads").click();
+    h.run();
+    let rects: Vec<egui::Rect> = ["Resume", "Stop all", "Delete…", "Select all"]
+        .iter()
+        .map(|l| {
+            h.query_all_by_label(l)
+                .map(|n| n.rect())
+                .find(|r| r.height() < 40.0 && r.width() > 100.0)
+                .unwrap_or_else(|| panic!("menu entry {l}"))
+        })
+        .collect();
+    for r in &rects {
+        assert_eq!(r.height(), rdm_gui::theme::MENU_ITEM_H);
+        assert_eq!(r.width(), rects[0].width());
+        assert!(r.width() >= rdm_gui::theme::MENU_MIN_W && r.width() < 400.0);
+    }
+}
+
+#[test]
+fn header_right_click_opens_the_column_chooser() {
+    let (mut h, _f) = harness(three());
+    h.get_by_label("Sort by Size").click_secondary();
+    h.run();
+    assert!(h.query_by_label("Reset columns").is_some());
+}
+
+#[test]
+fn dragging_a_header_reorders_columns() {
+    use rdm_gui::store::Col;
+    let (mut h, _f) = harness(three());
+    let from = h.get_by_label("Sort by Speed").rect().center();
+    let to = h.get_by_label("Sort by Size").rect().left_center() + egui::vec2(4.0, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(from));
+    h.event(button(from, true));
+    h.run();
+    for t in [0.3, 0.6, 1.0] {
+        h.event(egui::Event::PointerMoved(from + (to - from) * t));
+        h.run();
+    }
+    h.event(button(to, false));
+    h.run();
+    let cols = h.state().columns();
+    let pos = |c| cols.iter().position(|x| *x == c).unwrap();
+    assert!(pos(Col::Speed) < pos(Col::Size), "{cols:?}");
+    assert_eq!(cols[0], Col::Name);
+}
+
+#[test]
+fn clicking_a_header_still_sorts() {
+    use rdm_gui::store::Col;
+    let (mut h, _f) = harness(three());
+    h.get_by_label("Sort by Size").click();
+    h.run();
+    assert_eq!(h.state().store().sort().col, Col::Size);
+}
+
+#[test]
+fn zoom_keys_step_and_are_saved() {
+    let (mut h, f) = harness(three());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Equals);
+    h.run();
+    assert!((h.ctx.zoom_factor() - 1.1).abs() < 1e-3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Num0);
+    h.run();
+    assert!((h.ctx.zoom_factor() - 1.0).abs() < 1e-3);
+    assert!(
+        sent(&f)
+            .iter()
+            .any(|r| matches!(r, Request::SetSetting { key, .. } if key == "ui.zoom"))
+    );
+}

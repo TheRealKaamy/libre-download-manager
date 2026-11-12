@@ -2,12 +2,13 @@
 //! moves them to their own windows (deferred viewports) with File Info, progress and
 //! completion dialogs.
 
-use egui::{Key, RichText, Ui};
+use egui::{Key, RichText};
 use egui_phosphor::regular as icon;
 use rdm_ipc::api::{AddRequest, DuplicateChoice, ItemId, QueueId, Request};
 
 use crate::app::{Pending, RdmApp};
 use crate::theme;
+use crate::widgets::controls::{self, Kind};
 
 #[derive(Debug)]
 pub struct AddUrl {
@@ -66,27 +67,11 @@ impl Confirm {
     }
 }
 
-fn title(ui: &mut Ui, glyph: &str, text: &str) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(glyph).size(theme::HEADING + 2.0));
-        ui.label(RichText::new(text).size(theme::HEADING).strong());
-    });
-    ui.add_space(theme::SP2);
-}
-
-/// A primary button: accent fill, white text.
-fn primary(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
-    let pal = theme::palette(ui.ctx());
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(RichText::new(text).color(egui::Color32::WHITE))
-            .fill(pal.accent_b)
-            .min_size(egui::vec2(96.0, 30.0)),
-    )
-}
-
-fn secondary(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(text).min_size(egui::vec2(88.0, 30.0)))
+fn modal(id: &str, ctx: &egui::Context) -> egui::Modal {
+    let pal = theme::palette(ctx);
+    egui::Modal::new(egui::Id::new(id))
+        .frame(controls::dialog_frame(pal, ctx))
+        .backdrop_color(pal.backdrop)
 }
 
 impl RdmApp {
@@ -109,20 +94,24 @@ impl RdmApp {
             .and_then(|a| a.queue)
             .and_then(|q| self.store.queue_name(q))
             .map(crate::sidebar::display_queue_name);
+        let dest = self.store.info.as_ref().map(|i| i.default_dir.clone());
         let mut close = false;
         let mut send: Option<bool> = None;
-        let modal = egui::Modal::new(egui::Id::new("add-url")).show(ctx, |ui| {
+        let modal = modal("add-url", ctx).show(ctx, |ui| {
             let Some(a) = self.add_url.as_mut() else {
                 return;
             };
-            ui.set_width(460.0);
-            title(ui, icon::LINK, "Add a download");
-            ui.label(RichText::new("Address").small().color(pal.text2));
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut a.url)
-                    .hint_text("https://…")
-                    .desired_width(f32::INFINITY),
+            ui.set_width(480.0);
+            controls::dialog_title(
+                ui,
+                icon::LINK_SIMPLE,
+                pal.accent_b,
+                "Add a download",
+                dest.as_deref().map(|d| format!("Saves to {d}")).as_deref(),
             );
+            controls::caption(ui, "Address");
+            let id = egui::Id::new("add-url-field");
+            let r = controls::field(ui, id, &mut a.url, "https://…");
             if !a.focused {
                 a.focused = true;
                 r.request_focus();
@@ -130,37 +119,35 @@ impl RdmApp {
             if r.changed() {
                 a.error = None;
             }
-            if let Some(e) = &a.error {
-                ui.add_space(4.0);
-                ui.label(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).color(pal.error));
-            }
-            ui.add_space(theme::SP3);
             let valid = {
                 let t = a.url.trim();
                 t.starts_with("http://") || t.starts_with("https://")
             };
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if primary(ui, "Download now", valid && !a.busy).clicked() {
-                        send = Some(true);
-                    }
-                    let later = match &queue_name {
-                        Some(q) => format!("Add to {q}"),
-                        None => "Download later".into(),
-                    };
-                    if ui
-                        .add_enabled(
-                            valid && !a.busy,
-                            egui::Button::new(later).min_size(egui::vec2(88.0, 30.0)),
-                        )
-                        .clicked()
-                    {
-                        send = Some(false);
-                    }
-                    if secondary(ui, "Cancel").clicked() {
-                        close = true;
-                    }
-                });
+            if let Some(e) = &a.error {
+                controls::message(ui, icon::WARNING_CIRCLE, e, pal.error);
+            } else if !a.url.trim().is_empty() && !valid {
+                controls::message(
+                    ui,
+                    icon::INFO,
+                    "Addresses start with http:// or https://",
+                    pal.text2,
+                );
+            }
+            controls::footer(ui, |ui| {
+                if controls::button(ui, "Download now", Kind::Primary, valid && !a.busy).clicked() {
+                    send = Some(true);
+                }
+                let later = match &queue_name {
+                    Some(q) => format!("Add to {q}"),
+                    None => "Download later".into(),
+                };
+                if controls::button(ui, &later, Kind::Secondary, valid && !a.busy).clicked() {
+                    send = Some(false);
+                }
+                ui.add_space(theme::SP2);
+                if controls::button(ui, "Cancel", Kind::Secondary, true).clicked() {
+                    close = true;
+                }
             });
             if valid && !a.busy && ui.input(|i| i.key_pressed(Key::Enter)) {
                 send = Some(true);
@@ -190,12 +177,12 @@ impl RdmApp {
     fn duplicate_dialog(&mut self, ctx: &egui::Context) {
         let pal = theme::palette(ctx);
         let mut choice: Option<Option<DuplicateChoice>> = None;
-        let modal = egui::Modal::new(egui::Id::new("duplicate")).show(ctx, |ui| {
+        let modal = modal("duplicate", ctx).show(ctx, |ui| {
             let Some(d) = self.duplicate.as_ref() else {
                 return;
             };
-            ui.set_width(460.0);
-            title(ui, icon::COPY, "Already in your list");
+            ui.set_width(480.0);
+            controls::dialog_title(ui, icon::COPY, pal.paused, "Already in your list", None);
             if let Some(name) = &d.existing_name {
                 ui.label(format!("\u{201c}{name}\u{201d} has the same address."));
             } else if d.existing.is_some() {
@@ -206,19 +193,19 @@ impl RdmApp {
                     RichText::new(format!("A file named {p} already exists.")).color(pal.text2),
                 );
             }
-            ui.add_space(theme::SP3);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if primary(ui, "Add with a new name", true).clicked() {
-                        choice = Some(Some(DuplicateChoice::Rename));
-                    }
-                    if d.existing.is_some() && secondary(ui, "Show existing").clicked() {
-                        choice = Some(Some(DuplicateChoice::ShowExisting));
-                    }
-                    if secondary(ui, "Cancel").clicked() {
-                        choice = Some(None);
-                    }
-                });
+            controls::footer(ui, |ui| {
+                if controls::button(ui, "Add with a new name", Kind::Primary, true).clicked() {
+                    choice = Some(Some(DuplicateChoice::Rename));
+                }
+                if d.existing.is_some()
+                    && controls::button(ui, "Show existing", Kind::Secondary, true).clicked()
+                {
+                    choice = Some(Some(DuplicateChoice::ShowExisting));
+                }
+                ui.add_space(theme::SP2);
+                if controls::button(ui, "Cancel", Kind::Secondary, true).clicked() {
+                    choice = Some(None);
+                }
             });
             if ui.input(|i| i.key_pressed(Key::Enter)) {
                 choice = Some(Some(DuplicateChoice::Rename));
@@ -235,18 +222,25 @@ impl RdmApp {
     fn delete_dialog(&mut self, ctx: &egui::Context) {
         let pal = theme::palette(ctx);
         let mut decided: Option<bool> = None;
-        let modal = egui::Modal::new(egui::Id::new("delete")).show(ctx, |ui| {
+        let modal = modal("delete", ctx).show(ctx, |ui| {
             let Some(c) = self.confirm_delete.as_ref() else {
                 return;
             };
-            ui.set_width(420.0);
+            ui.set_width(440.0);
             let n = c.ids.len();
             let what = if n == 1 {
                 "this download".to_string()
             } else {
                 format!("{n} downloads")
             };
-            title(ui, icon::TRASH, &format!("Remove {what} from the list?"));
+            controls::dialog_title(
+                ui,
+                icon::TRASH,
+                pal.error,
+                &format!("Remove {what} from the list?"),
+                None,
+            );
+            ui.spacing_mut().item_spacing.y = theme::SP1;
             if c.unfinished > 0 {
                 let t = if c.unfinished == 1 {
                     "The unfinished download's partial data will be deleted.".to_string()
@@ -256,24 +250,16 @@ impl RdmApp {
                         c.unfinished
                     )
                 };
-                ui.label(RichText::new(t).color(pal.text2));
+                ui.label(RichText::new(t).color(pal.text));
             }
             ui.label(RichText::new("Finished files stay on disk.").color(pal.text2));
-            ui.add_space(theme::SP3);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = ui.add(
-                        egui::Button::new(RichText::new("Remove").color(egui::Color32::WHITE))
-                            .fill(pal.error)
-                            .min_size(egui::vec2(96.0, 30.0)),
-                    );
-                    if r.clicked() {
-                        decided = Some(true);
-                    }
-                    if secondary(ui, "Cancel").clicked() {
-                        decided = Some(false);
-                    }
-                });
+            controls::footer(ui, |ui| {
+                if controls::button(ui, "Remove", Kind::Danger, true).clicked() {
+                    decided = Some(true);
+                }
+                if controls::button(ui, "Cancel", Kind::Secondary, true).clicked() {
+                    decided = Some(false);
+                }
             });
             if ui.input(|i| i.key_pressed(Key::Enter)) {
                 decided = Some(true);

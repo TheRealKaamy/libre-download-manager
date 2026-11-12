@@ -65,6 +65,27 @@ impl Col {
         }
     }
 
+    /// Stable key for saved settings.
+    pub fn key(self) -> &'static str {
+        match self {
+            Col::Name => "name",
+            Col::Size => "size",
+            Col::Progress => "progress",
+            Col::Speed => "speed",
+            Col::Eta => "eta",
+            Col::Status => "status",
+            Col::Queue => "queue",
+            Col::Added => "added",
+            Col::LastTry => "last_try",
+            Col::Description => "description",
+            Col::Url => "url",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<Col> {
+        Col::ALL.into_iter().find(|c| c.key() == k)
+    }
+
     /// Changes with every progress update.
     pub fn is_live(self) -> bool {
         matches!(self, Col::Progress | Col::Speed | Col::Eta)

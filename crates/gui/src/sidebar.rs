@@ -8,32 +8,32 @@ use crate::app::{Action, RdmApp};
 use crate::list::galley;
 use crate::store::View;
 use crate::theme::{self, Palette};
-
-const NODE_H: f32 = 28.0;
+use crate::widgets::menu::{self, Lead};
 
 impl RdmApp {
     pub(crate) fn sidebar(&mut self, ui: &mut Ui) {
         let pal = theme::palette(ui.ctx());
+        let g = theme::GUTTER as i8;
         egui::Panel::left("sidebar")
             .resizable(true)
-            .default_size(208.0)
-            .size_range(160.0..=360.0)
+            .default_size(theme::SIDEBAR_W)
+            .size_range(184.0..=380.0)
             .frame(
                 egui::Frame::NONE
                     .fill(pal.bg_app)
                     .inner_margin(egui::Margin {
-                        left: 8,
-                        right: 4,
-                        top: 6,
-                        bottom: 8,
+                        left: g,
+                        right: g,
+                        top: g,
+                        bottom: g,
                     }),
             )
             .show(ui, |ui| {
                 egui::Frame::NONE
-                    .fill(pal.bg_sunken)
+                    .fill(pal.bg_card)
                     .stroke(Stroke::new(1.0, pal.hairline))
                     .corner_radius(CornerRadius::same(theme::RADIUS_PANEL))
-                    .inner_margin(egui::Margin::same(6))
+                    .inner_margin(egui::Margin::same(theme::SP2 as i8))
                     .show(ui, |ui| {
                         ui.set_min_height(ui.available_height());
                         egui::ScrollArea::vertical()
@@ -44,7 +44,7 @@ impl RdmApp {
     }
 
     fn sidebar_nodes(&mut self, ui: &mut Ui, pal: &Palette) {
-        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.spacing_mut().item_spacing.y = 2.0;
         self.node(ui, pal, View::All, icon::TRAY, "All downloads", 0, None);
         let cats: Vec<String> = self
             .store
@@ -63,7 +63,7 @@ impl RdmApp {
             };
             self.node(ui, pal, View::Category(c.clone()), glyph, &c, 1, None);
         }
-        ui.add_space(6.0);
+        self.section(ui, pal, "Status");
         self.node(
             ui,
             pal,
@@ -82,15 +82,7 @@ impl RdmApp {
             0,
             None,
         );
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new("QUEUES")
-                    .size(theme::SMALL - 1.0)
-                    .color(pal.text2),
-            );
-        });
+        self.section(ui, pal, "Queues");
         let queues: Vec<(i64, String, bool, bool, bool)> = self
             .store
             .queues
@@ -118,18 +110,45 @@ impl RdmApp {
             };
             let label = display_queue_name(&name);
             let r = self.node(ui, pal, View::Queue(id), glyph, &label, 0, badge);
-            r.context_menu(|ui| {
-                if running {
-                    if ui.button(format!("{}  Stop queue", icon::STOP)).clicked() {
-                        self.act(Action::StopQueue(id));
-                        ui.close();
+            egui::Popup::context_menu(&r)
+                .style(menu::style())
+                .show(|ui| {
+                    if running {
+                        if menu::item(ui, Lead::Icon(icon::STOP_CIRCLE), "Stop queue", None, true)
+                            .clicked()
+                        {
+                            self.act(Action::StopQueue(id));
+                        }
+                    } else if menu::item(
+                        ui,
+                        Lead::Icon(icon::PLAY_CIRCLE),
+                        "Start queue",
+                        None,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.act(Action::StartQueue(id));
                     }
-                } else if ui.button(format!("{}  Start queue", icon::PLAY)).clicked() {
-                    self.act(Action::StartQueue(id));
-                    ui.close();
-                }
-            });
+                });
         }
+    }
+
+    /// A small caption that starts a group, with the same rhythm everywhere.
+    fn section(&self, ui: &mut Ui, pal: &Palette, text: &str) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+        let g = galley(
+            ui.painter(),
+            text.to_uppercase(),
+            theme::font(theme::SMALL - 1.5),
+            pal.text2,
+            rect.width(),
+        );
+        ui.painter().galley(
+            pos2(rect.left() + theme::SP3, rect.bottom() - g.size().y - 6.0),
+            g,
+            pal.text2,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -144,24 +163,31 @@ impl RdmApp {
         badge: Option<(&str, egui::Color32, &str)>,
     ) -> egui::Response {
         let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, NODE_H), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, theme::NODE_H), Sense::click());
         let selected = *self.store.view() == view;
-        let radius = CornerRadius::same(theme::RADIUS_CONTROL);
+        let radius = CornerRadius::same(theme::RADIUS_CARD - 2);
         let painter = ui.painter_at(rect);
         if selected {
             painter.rect_filled(rect, radius, pal.row_selected);
         } else if resp.hovered() {
-            painter.rect_filled(rect, radius, pal.row_hover);
+            painter.rect_filled(rect, radius, pal.menu_hover);
         }
-        let x = rect.left() + 8.0 + f32::from(indent) * 14.0;
+        if resp.has_focus() {
+            painter.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.5, pal.accent_b),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let x = rect.left() + theme::SP3 + f32::from(indent) * (theme::ICON + theme::SP1);
         let color = if selected { pal.text } else { pal.text2 };
-        let g = galley(
-            &painter,
-            glyph,
-            FontId::proportional(theme::ICON),
-            color,
-            20.0,
-        );
+        let icon_size = if indent > 0 {
+            theme::ICON_SM
+        } else {
+            theme::ICON
+        };
+        let g = galley(&painter, glyph, theme::font(icon_size), color, 24.0);
         painter.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, color);
         let count = self.store.count(&view);
         let cg = galley(
@@ -171,7 +197,7 @@ impl RdmApp {
             pal.text2,
             60.0,
         );
-        let cx = rect.right() - 8.0 - cg.size().x;
+        let cx = rect.right() - theme::SP3 - cg.size().x;
         let mut right_edge = cx - 6.0;
         if let Some((b, bc, _)) = badge {
             let bg = galley(&painter, b, FontId::proportional(theme::SMALL), bc, 20.0);
@@ -182,15 +208,14 @@ impl RdmApp {
         if count > 0 {
             painter.galley(pos2(cx, rect.center().y - cg.size().y / 2.0), cg, pal.text2);
         }
-        let tx = x + theme::ICON + 8.0;
+        let tx = x + theme::ICON + theme::SP3;
         let text_color = pal.text;
-        let tg = galley(
-            &painter,
-            label,
-            FontId::proportional(theme::BODY),
-            text_color,
-            right_edge - tx,
-        );
+        let font = if selected {
+            theme::font_bold(theme::BODY)
+        } else {
+            theme::font(theme::BODY)
+        };
+        let tg = galley(&painter, label, font, text_color, right_edge - tx);
         painter.galley(
             pos2(tx, rect.center().y - tg.size().y / 2.0),
             tg,

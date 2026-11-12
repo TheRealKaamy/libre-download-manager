@@ -2,9 +2,7 @@
 //! an icon over a label), and the status strip.
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
-use egui::{
-    Align, Color32, CornerRadius, FontId, Layout, Painter, Pos2, Sense, Stroke, Ui, pos2, vec2,
-};
+use egui::{Align, Color32, CornerRadius, Layout, Painter, Pos2, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 use rdm_ipc::api::NoticeLevel;
 
@@ -14,28 +12,32 @@ use crate::list::galley;
 use crate::sidebar::display_queue_name;
 use crate::store::Shown;
 use crate::theme::{self, Palette};
+use crate::widgets::menu;
 
-/// A filled circle shaded with the accent gradient (left → right).
-fn gradient_circle(painter: &Painter, c: Pos2, r: f32, p: &Palette) {
+/// A filled rounded square shaded with the accent gradient (left to right).
+fn gradient_rect(painter: &Painter, r: egui::Rect, radius: f32, p: &Palette) {
+    let mut path = Vec::new();
+    egui::epaint::tessellator::path::rounded_rectangle(
+        &mut path,
+        r,
+        egui::epaint::CornerRadiusF32::same(radius),
+    );
+    let color = |x: f32| theme::accent_at(p, (x - r.left()) / r.width());
     let mut mesh = Mesh::default();
-    let color = |x: f32| theme::accent_at(p, (x - (c.x - r)) / (2.0 * r));
     mesh.vertices.push(Vertex {
-        pos: c,
+        pos: r.center(),
         uv: WHITE_UV,
-        color: color(c.x),
+        color: color(r.center().x),
     });
-    const N: u32 = 32;
-    for i in 0..=N {
-        let a = i as f32 / N as f32 * std::f32::consts::TAU;
-        let pos = pos2(c.x + r * a.cos(), c.y + r * a.sin());
+    let n = path.len() as u32;
+    for (i, pos) in path.iter().enumerate() {
         mesh.vertices.push(Vertex {
-            pos,
+            pos: *pos,
             uv: WHITE_UV,
             color: color(pos.x),
         });
-        if i > 0 {
-            mesh.indices.extend_from_slice(&[0, i, i + 1]);
-        }
+        let i = i as u32;
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
     }
     painter.add(mesh);
 }
@@ -50,9 +52,9 @@ fn tool(
     compact: bool,
 ) -> egui::Response {
     let size = if compact {
-        vec2(34.0, 34.0)
+        vec2(theme::PILL_H, theme::PILL_H)
     } else {
-        vec2(68.0, 46.0)
+        vec2(TOOL_W, 56.0)
     };
     let sense = if enabled {
         Sense::click()
@@ -60,18 +62,15 @@ fn tool(
         Sense::hover()
     };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let painter = ui.painter_at(rect);
+    let painter = ui.painter_at(rect.expand(2.0));
+    let radius = CornerRadius::same(theme::RADIUS_CARD);
     if enabled && resp.hovered() {
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(theme::RADIUS_CONTROL + 2),
-            pal.row_hover,
-        );
+        painter.rect_filled(rect, radius, pal.row_hover);
     }
     if resp.has_focus() {
         painter.rect_stroke(
-            rect.shrink(1.0),
-            CornerRadius::same(theme::RADIUS_CONTROL + 2),
+            rect,
+            radius,
             Stroke::new(2.0, pal.accent_b),
             egui::StrokeKind::Inside,
         );
@@ -79,34 +78,29 @@ fn tool(
     let fg = if enabled {
         pal.text
     } else {
-        pal.text2.gamma_multiply(0.55)
+        pal.text2.gamma_multiply(0.5)
     };
     let lc = if enabled {
         pal.text2
     } else {
-        pal.text2.gamma_multiply(0.55)
+        pal.text2.gamma_multiply(0.5)
     };
-    let ig = galley(&painter, glyph, FontId::proportional(19.0), fg, 30.0);
+    let ig = galley(&painter, glyph, theme::font(theme::ICON_TOOL), fg, 30.0);
     if compact {
         painter.galley(rect.center() - ig.size() / 2.0, ig, fg);
     } else {
+        let lg = galley(&painter, label, theme::font(theme::SMALL), lc, size.x);
+        // Icon and label as one block, centred vertically.
+        let gap = 5.0;
+        let h = ig.size().y + gap + lg.size().y;
+        let top = rect.center().y - h / 2.0;
         painter.galley(
-            pos2(rect.center().x - ig.size().x / 2.0, rect.top() + 5.0),
-            ig,
+            pos2(rect.center().x - ig.size().x / 2.0, top),
+            ig.clone(),
             fg,
         );
-        let lg = galley(
-            &painter,
-            label,
-            FontId::proportional(theme::SMALL - 0.5),
-            lc,
-            size.x,
-        );
         painter.galley(
-            pos2(
-                rect.center().x - lg.size().x / 2.0,
-                rect.bottom() - lg.size().y - 4.0,
-            ),
+            pos2(rect.center().x - lg.size().x / 2.0, top + ig.size().y + gap),
             lg,
             lc,
         );
@@ -119,35 +113,60 @@ fn tool(
     }
 }
 
+const TOOL_W: f32 = 76.0;
+const DIVIDER_W: f32 = theme::SP4 + 1.0;
+
+/// One toolbar command.
+struct Tool {
+    glyph: &'static str,
+    label: &'static str,
+    enabled: bool,
+    /// `None`: not available yet (shown disabled).
+    action: Option<Action>,
+}
+
 fn divider(ui: &mut Ui, pal: &Palette, h: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(9.0, h), Sense::hover());
-    ui.painter().line_segment(
-        [
-            pos2(rect.center().x, rect.top() + 8.0),
-            pos2(rect.center().x, rect.bottom() - 8.0),
-        ],
+    let (rect, _) = ui.allocate_exact_size(vec2(DIVIDER_W, h), Sense::hover());
+    ui.painter().vline(
+        rect.center().x,
+        rect.y_range().shrink(theme::SP3),
         Stroke::new(1.0, pal.hairline),
     );
+}
+
+fn shortcut(ctx: &egui::Context, k: egui::Key) -> String {
+    ctx.format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, k))
+}
+
+/// "Ctrl++" rather than egui's "Ctrl+Plus".
+fn shortcut_sym(ctx: &egui::Context, sym: &str) -> String {
+    let base = shortcut(ctx, egui::Key::Num0);
+    format!("{}{sym}", base.strip_suffix('0').unwrap_or(&base))
 }
 
 impl RdmApp {
     pub(crate) fn menu_bar(&mut self, ui: &mut Ui) {
         let pal = theme::palette(ui.ctx());
         egui::Panel::top("menubar")
+            .exact_size(theme::TOPBAR_H)
             .frame(
                 egui::Frame::NONE
                     .fill(pal.bg_app)
-                    .inner_margin(egui::Margin {
-                        left: 10,
-                        right: 10,
-                        top: 6,
-                        bottom: 4,
-                    }),
+                    .inner_margin(egui::Margin::symmetric(theme::GUTTER as i8 - 6, 0)),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    egui::MenuBar::new().ui(ui, |ui| self.menus(ui));
+                ui.horizontal_centered(|ui| {
+                    egui::MenuBar::new()
+                        .style(egui::style::StyleModifier::from(|s: &mut egui::Style| {
+                            s.spacing.button_padding = vec2(theme::SP3 - 2.0, theme::SP1 + 2.0);
+                            s.spacing.item_spacing.x = 2.0;
+                            s.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                            s.visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+                        }))
+                        .config(egui::containers::menu::MenuConfig::new().style(menu::style()))
+                        .ui(ui, |ui| self.menus(ui));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(6.0);
                         self.filter_pill(ui, pal)
                     });
                 });
@@ -155,70 +174,84 @@ impl RdmApp {
     }
 
     fn menus(&mut self, ui: &mut Ui) {
+        use menu::{Lead, item};
         let sel = !self.sel.is_empty();
+        let ctx = ui.ctx().clone();
         ui.menu_button("File", |ui| {
-            if ui
-                .add(
-                    egui::Button::new("Add URL…").shortcut_text(ui.ctx().format_shortcut(
-                        &egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N),
-                    )),
-                )
-                .clicked()
+            if item(
+                ui,
+                Lead::Icon(icon::PLUS),
+                "Add URL…",
+                Some(&shortcut(&ctx, egui::Key::N)),
+                true,
+            )
+            .clicked()
             {
                 self.act(Action::AddUrl(None));
             }
-            ui.separator();
-            if ui
-                .add(
-                    egui::Button::new("Exit").shortcut_text(ui.ctx().format_shortcut(
-                        &egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Q),
-                    )),
-                )
-                .clicked()
+            menu::separator(ui);
+            if item(
+                ui,
+                Lead::Icon(icon::SIGN_OUT),
+                "Exit",
+                Some(&shortcut(&ctx, egui::Key::Q)),
+                true,
+            )
+            .clicked()
             {
                 self.act(Action::Quit);
             }
         });
         ui.menu_button("Downloads", |ui| {
-            if ui
-                .add_enabled(
-                    self.can_resume(),
-                    egui::Button::new("Resume").shortcut_text("Space"),
-                )
-                .clicked()
+            if item(
+                ui,
+                Lead::Icon(icon::PLAY),
+                "Resume",
+                Some("Space"),
+                self.can_resume(),
+            )
+            .clicked()
             {
                 self.act(Action::Resume);
             }
-            if ui
-                .add_enabled(self.can_stop(), egui::Button::new("Stop"))
-                .clicked()
-            {
+            if item(ui, Lead::Icon(icon::PAUSE), "Stop", None, self.can_stop()).clicked() {
                 self.act(Action::Stop);
             }
-            if ui
-                .add_enabled(self.any_active(), egui::Button::new("Stop all"))
-                .clicked()
+            if item(
+                ui,
+                Lead::Icon(icon::STOP),
+                "Stop all",
+                None,
+                self.any_active(),
+            )
+            .clicked()
             {
                 self.act(Action::StopAll);
             }
-            ui.separator();
-            if ui
-                .add_enabled(sel, egui::Button::new("Delete…").shortcut_text("Del"))
-                .clicked()
-            {
+            menu::separator(ui);
+            if item(ui, Lead::Icon(icon::TRASH), "Delete…", Some("Del"), sel).clicked() {
                 self.act(Action::Delete);
             }
-            if ui.button("Delete completed").clicked() {
+            if item(
+                ui,
+                Lead::Icon(icon::BROOM),
+                "Delete completed",
+                None,
+                self.any_completed(),
+            )
+            .clicked()
+            {
                 self.act(Action::DeleteCompleted);
             }
-            ui.separator();
-            if ui
-                .add(
-                    egui::Button::new("Select all").shortcut_text(ui.ctx().format_shortcut(
-                        &egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::A),
-                    )),
-                )
-                .clicked()
+            menu::separator(ui);
+            if item(
+                ui,
+                Lead::Icon(icon::SELECTION_ALL),
+                "Select all",
+                Some(&shortcut(&ctx, egui::Key::A)),
+                true,
+            )
+            .clicked()
             {
                 self.act(Action::SelectAll);
             }
@@ -233,193 +266,338 @@ impl RdmApp {
             for (id, name, running) in queues {
                 let name = display_queue_name(&name);
                 if running {
-                    if ui.button(format!("Stop {name}")).clicked() {
+                    if item(
+                        ui,
+                        Lead::Icon(icon::STOP_CIRCLE),
+                        &format!("Stop {name}"),
+                        None,
+                        true,
+                    )
+                    .clicked()
+                    {
                         self.act(Action::StopQueue(id));
                     }
-                } else if ui.button(format!("Start {name}")).clicked() {
+                } else if item(
+                    ui,
+                    Lead::Icon(icon::PLAY_CIRCLE),
+                    &format!("Start {name}"),
+                    None,
+                    true,
+                )
+                .clicked()
+                {
                     self.act(Action::StartQueue(id));
                 }
             }
         });
         ui.menu_button("View", |ui| {
-            let mut pref = ui.ctx().options(|o| o.theme_preference);
-            ui.label(egui::RichText::new("Theme").small());
+            let pref = ui.ctx().options(|o| o.theme_preference);
+            menu::heading(ui, "Theme");
             for (p, l) in [
                 (egui::ThemePreference::System, "Follow the system"),
                 (egui::ThemePreference::Light, "Light"),
                 (egui::ThemePreference::Dark, "Dark"),
             ] {
-                if ui.radio_value(&mut pref, p, l).clicked() {
-                    ui.ctx().set_theme(pref);
-                    self.save_setting(crate::app::THEME_KEY, crate::app::theme_str(pref));
+                if item(ui, Lead::Radio(pref == p), l, None, true).clicked() {
+                    self.set_theme(p);
                 }
             }
-            ui.separator();
-            ui.label(egui::RichText::new("Rows").small());
-            ui.radio_value(&mut self.density, Density::Compact, "Compact");
-            ui.radio_value(
-                &mut self.density,
-                Density::Comfortable,
-                "Comfortable (two lines)",
-            );
-            ui.separator();
-            let mut open = self.sidebar_open;
-            if ui.checkbox(&mut open, "Sidebar").changed() {
+            menu::separator(ui);
+            menu::heading(ui, "Rows");
+            for (d, l) in [
+                (Density::Comfortable, "Comfortable (two lines)"),
+                (Density::Compact, "Compact"),
+            ] {
+                if item(ui, Lead::Radio(self.density == d), l, None, true).clicked() {
+                    self.set_density(d);
+                }
+            }
+            menu::separator(ui);
+            if item(
+                ui,
+                Lead::Check(self.sidebar_open),
+                "Sidebar",
+                Some(&shortcut(&ctx, egui::Key::B)),
+                true,
+            )
+            .clicked()
+            {
                 self.act(Action::ToggleSidebar);
             }
-            ui.separator();
+            menu::separator(ui);
             let z = ui.ctx().zoom_factor();
-            ui.horizontal(|ui| {
-                ui.label(format!("Zoom {:.0}%", z * 100.0));
-                if ui.small_button("−").clicked() {
-                    ui.ctx().set_zoom_factor((z - 0.1).max(0.5));
-                }
-                if ui.small_button("+").clicked() {
-                    ui.ctx().set_zoom_factor((z + 0.1).min(3.0));
-                }
-                if ui.small_button("100%").clicked() {
-                    ui.ctx().set_zoom_factor(1.0);
-                }
-            });
+            if item(
+                ui,
+                Lead::Icon(icon::MAGNIFYING_GLASS_PLUS),
+                "Zoom in",
+                Some(&shortcut_sym(&ctx, "+")),
+                z < 3.0,
+            )
+            .clicked()
+            {
+                self.act(Action::Zoom(1));
+            }
+            if item(
+                ui,
+                Lead::Icon(icon::MAGNIFYING_GLASS_MINUS),
+                "Zoom out",
+                Some(&shortcut_sym(&ctx, "−")),
+                z > 0.5,
+            )
+            .clicked()
+            {
+                self.act(Action::Zoom(-1));
+            }
+            if item(
+                ui,
+                Lead::None,
+                &format!("Actual size ({:.0}%)", z * 100.0),
+                Some(&shortcut(&ctx, egui::Key::Num0)),
+                (z - 1.0).abs() > 0.01,
+            )
+            .clicked()
+            {
+                self.act(Action::Zoom(0));
+            }
         });
         ui.menu_button("Help", |ui| {
-            ui.label(format!("rdm {}", env!("CARGO_PKG_VERSION")));
-            ui.label(egui::RichText::new("MIT license").small());
+            menu::note(ui, &format!("rdm {}", env!("CARGO_PKG_VERSION")));
+            menu::note(ui, "MIT license");
         });
     }
 
     fn filter_pill(&mut self, ui: &mut Ui, pal: &Palette) {
-        // Content width; the frame adds 16 px of margins around it.
-        let w = (ui.available_width() * 0.45).clamp(150.0, 300.0) - 16.0;
-        egui::Frame::NONE
-            .fill(pal.bg_pill)
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(egui::Margin {
-                left: 10,
-                right: 6,
-                top: 3,
-                bottom: 3,
+        let w = (ui.available_width() * 0.4).clamp(180.0, 320.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(w, theme::CONTROL_H), Sense::hover());
+        let id = egui::Id::new("filter-field");
+        let focused = ui.ctx().memory(|m| m.has_focus(id));
+        let radius = CornerRadius::same(theme::RADIUS_CONTROL + 2);
+        ui.painter().rect(
+            rect,
+            radius,
+            pal.bg_pill,
+            if focused {
+                Stroke::new(1.5, pal.accent_b)
+            } else {
+                Stroke::NONE
+            },
+            egui::StrokeKind::Inside,
+        );
+        let ig = galley(
+            ui.painter(),
+            icon::MAGNIFYING_GLASS,
+            theme::font(theme::ICON_SM),
+            pal.text2,
+            20.0,
+        );
+        ui.painter().galley(
+            pos2(
+                rect.left() + theme::SP3,
+                rect.center().y - ig.size().y / 2.0,
+            ),
+            ig,
+            pal.text2,
+        );
+        let field = egui::Rect::from_min_max(
+            pos2(
+                rect.left() + theme::SP3 + theme::ICON_SM + theme::SP2,
+                rect.top(),
+            ),
+            pos2(rect.right() - theme::SP3, rect.bottom()),
+        );
+        let hint = if self.store.filter_all() {
+            "Filter all downloads"
+        } else {
+            "Filter"
+        };
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(field)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let te = egui::TextEdit::singleline(&mut self.filter_text)
+            .id(id)
+            .hint_text(
+                egui::RichText::new(format!("{hint}  ({})", shortcut(ui.ctx(), egui::Key::F)))
+                    .color(pal.text2),
+            )
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .vertical_align(Align::Center)
+            .desired_width(field.width());
+        let r = child.add(te);
+        if self.focus_filter {
+            self.focus_filter = false;
+            r.request_focus();
+        }
+        if r.changed() {
+            let all = self.store.filter_all();
+            let f = self.filter_text.clone();
+            self.store.set_filter(&f, all && !f.is_empty());
+        }
+        if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.filter_text.clear();
+            self.store.set_filter("", false);
+            r.surrender_focus();
+        }
+    }
+
+    /// The toolbar's buttons in order; `None` marks a group divider.
+    fn tools(&self) -> Vec<Option<Tool>> {
+        let q = self.focused_queue();
+        let running = q
+            .and_then(|q| self.store.queues.iter().find(|x| x.id == q))
+            .is_some_and(|x| x.running);
+        let t = |glyph, label, enabled, action| {
+            Some(Tool {
+                glyph,
+                label,
+                enabled,
+                action,
             })
-            .show(ui, |ui| {
-                ui.set_width(w);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.label(egui::RichText::new(icon::MAGNIFYING_GLASS).color(pal.text2));
-                    let hint = if self.store.filter_all() {
-                        "Filter all downloads"
-                    } else {
-                        "Filter"
-                    };
-                    let te = egui::TextEdit::singleline(&mut self.filter_text)
-                        .hint_text(format!(
-                            "{hint}  ({})",
-                            ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
-                                egui::Modifiers::COMMAND,
-                                egui::Key::F
-                            ))
-                        ))
-                        .frame(egui::Frame::NONE)
-                        .desired_width(f32::INFINITY);
-                    let r = ui.add(te);
-                    if self.focus_filter {
-                        self.focus_filter = false;
-                        r.request_focus();
-                    }
-                    if r.changed() {
-                        let all = self.store.filter_all();
-                        let f = self.filter_text.clone();
-                        self.store.set_filter(&f, all && !f.is_empty());
-                    }
-                    if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        self.filter_text.clear();
-                        self.store.set_filter("", false);
-                        r.surrender_focus();
-                    }
-                });
-            });
+        };
+        let mut v = vec![
+            t(
+                icon::PLAY,
+                "Resume",
+                self.can_resume(),
+                Some(Action::Resume),
+            ),
+            t(icon::PAUSE, "Stop", self.can_stop(), Some(Action::Stop)),
+            t(
+                icon::STOP,
+                "Stop all",
+                self.any_active(),
+                Some(Action::StopAll),
+            ),
+            None,
+            t(
+                icon::TRASH,
+                "Delete",
+                !self.sel.is_empty(),
+                Some(Action::Delete),
+            ),
+            t(
+                icon::BROOM,
+                "Clear done",
+                self.any_completed(),
+                Some(Action::DeleteCompleted),
+            ),
+        ];
+        if let Some(q) = q {
+            v.extend([
+                None,
+                t(
+                    icon::PLAY_CIRCLE,
+                    "Start queue",
+                    !running,
+                    Some(Action::StartQueue(q)),
+                ),
+                t(
+                    icon::STOP_CIRCLE,
+                    "Stop queue",
+                    running,
+                    Some(Action::StopQueue(q)),
+                ),
+            ]);
+        }
+        v.extend([
+            None,
+            t(icon::CALENDAR_DOTS, "Scheduler", false, None),
+            t(icon::GEAR_SIX, "Options", false, None),
+        ]);
+        v
     }
 
     pub(crate) fn toolbar(&mut self, ui: &mut Ui) {
         let pal = theme::palette(ui.ctx());
         egui::Panel::top("toolbar")
+            .exact_size(theme::TOOLBAR_H)
             .frame(
                 egui::Frame::NONE
                     .fill(pal.bg_app)
-                    .inner_margin(egui::Margin {
-                        left: 12,
-                        right: 12,
-                        top: 6,
-                        bottom: 8,
-                    }),
+                    .inner_margin(egui::Margin::symmetric(theme::GUTTER as i8, 0)),
             )
             .show(ui, |ui| {
-                let compact = ui.available_width() < 900.0;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    self.add_pill(ui, pal);
-                    ui.add_space(10.0);
-                    let h = if compact { 34.0 } else { 46.0 };
-                    if tool(ui, pal, icon::PLAY, "Resume", self.can_resume(), compact).clicked() {
-                        self.act(Action::Resume);
-                    }
-                    if tool(ui, pal, icon::PAUSE, "Stop", self.can_stop(), compact).clicked() {
-                        self.act(Action::Stop);
-                    }
-                    if tool(ui, pal, icon::STOP, "Stop all", self.any_active(), compact).clicked() {
-                        self.act(Action::StopAll);
-                    }
-                    divider(ui, pal, h);
-                    if tool(
-                        ui,
-                        pal,
-                        icon::TRASH,
-                        "Delete",
-                        !self.sel.is_empty(),
-                        compact,
-                    )
-                    .clicked()
+                let tools = self.tools();
+                let gap = 2.0;
+                let width = |compact: bool, items: &[Option<Tool>]| -> f32 {
+                    let pill = if compact { 148.0 } else { 168.0 };
+                    let b = if compact { theme::PILL_H } else { TOOL_W };
+                    pill + theme::SP2
+                        + DIVIDER_W
+                        + items
+                            .iter()
+                            .map(|t| if t.is_some() { b } else { DIVIDER_W } + gap)
+                            .sum::<f32>()
+                };
+                let avail = ui.available_width();
+                let compact = width(false, &tools) > avail;
+                // Still too wide: trailing buttons move into a "More" menu.
+                let mut shown = tools.len();
+                if width(compact, &tools) > avail {
+                    while shown > 0 && width(compact, &tools[..shown]) + theme::PILL_H + gap > avail
                     {
-                        self.act(Action::Delete);
+                        shown -= 1;
                     }
-                    let any_done = self
-                        .store
-                        .items
-                        .values()
-                        .any(|i| i.status == rdm_ipc::api::ItemStatus::Completed);
-                    if tool(ui, pal, icon::BROOM, "Clear done", any_done, compact).clicked() {
-                        self.act(Action::DeleteCompleted);
-                    }
+                }
+                while shown > 0 && tools[shown - 1].is_none() {
+                    shown -= 1;
+                }
+                let h = if compact { theme::PILL_H } else { 56.0 };
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    self.add_pill(ui, pal, compact);
+                    ui.add_space(theme::SP2);
                     divider(ui, pal, h);
-                    let q = self.focused_queue();
-                    let running = q
-                        .and_then(|q| self.store.queues.iter().find(|x| x.id == q))
-                        .is_some_and(|x| x.running);
-                    if let Some(q) = q {
-                        if tool(ui, pal, icon::PLAY_CIRCLE, "Start queue", !running, compact)
-                            .clicked()
-                        {
-                            self.act(Action::StartQueue(q));
-                        }
-                        if tool(ui, pal, icon::STOP_CIRCLE, "Stop queue", running, compact)
-                            .clicked()
-                        {
-                            self.act(Action::StopQueue(q));
+                    for t in &tools[..shown] {
+                        match t {
+                            None => divider(ui, pal, h),
+                            Some(t) => {
+                                let r = tool(ui, pal, t.glyph, t.label, t.enabled, compact);
+                                if t.action.is_none() {
+                                    r.on_disabled_hover_text(format!(
+                                        "{}: coming in the next step",
+                                        t.label
+                                    ));
+                                } else if r.clicked()
+                                    && let Some(a) = t.action.clone()
+                                {
+                                    self.act(a);
+                                }
+                            }
                         }
                     }
-                    divider(ui, pal, h);
-                    tool(ui, pal, icon::CALENDAR_DOTS, "Scheduler", false, compact)
-                        .on_disabled_hover_text("Scheduler: coming in the next step");
-                    tool(ui, pal, icon::GEAR_SIX, "Options", false, compact)
-                        .on_disabled_hover_text("Options: coming in the next step");
+                    let rest: Vec<&Tool> = tools[shown..].iter().flatten().collect();
+                    if !rest.is_empty() {
+                        let r = tool(ui, pal, icon::DOTS_THREE, "More", true, true);
+                        egui::Popup::menu(&r).style(menu::style()).show(|ui| {
+                            for t in rest {
+                                let r = menu::item(
+                                    ui,
+                                    menu::Lead::Icon(t.glyph),
+                                    t.label,
+                                    None,
+                                    t.enabled && t.action.is_some(),
+                                );
+                                if r.clicked()
+                                    && let Some(a) = t.action.clone()
+                                {
+                                    self.act(a);
+                                }
+                            }
+                        });
+                    }
                 });
             });
     }
 
     /// "Add URL" pill with the one accent-gradient control (the primary action).
-    fn add_pill(&mut self, ui: &mut Ui, pal: &Palette) {
-        let size = vec2(148.0, 38.0);
+    fn add_pill(&mut self, ui: &mut Ui, pal: &Palette, compact: bool) {
+        let size = vec2(if compact { 148.0 } else { 168.0 }, theme::PILL_H);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-        let painter = ui.painter_at(rect.expand(1.0));
-        let radius = CornerRadius::same(19);
+        let painter = ui.painter_at(rect.expand(2.0));
+        let radius = CornerRadius::same(theme::RADIUS_CARD + 2);
         let fill = if resp.hovered() {
             pal.row_hover
         } else {
@@ -432,28 +610,44 @@ impl RdmApp {
             Stroke::new(1.0, pal.hairline),
             egui::StrokeKind::Inside,
         );
+        let ig = galley(
+            &painter,
+            icon::LINK_SIMPLE,
+            theme::font(theme::ICON_SM),
+            pal.text2,
+            20.0,
+        );
+        let x = rect.left() + theme::SP3 + 2.0;
+        painter.galley(pos2(x, rect.center().y - ig.size().y / 2.0), ig, pal.text2);
         let tg = galley(
             &painter,
             "Add URL",
-            FontId::proportional(theme::BODY),
+            theme::font(theme::BODY),
             pal.text,
             100.0,
         );
         painter.galley(
-            pos2(rect.left() + 16.0, rect.center().y - tg.size().y / 2.0),
+            pos2(
+                x + theme::ICON_SM + theme::SP2,
+                rect.center().y - tg.size().y / 2.0,
+            ),
             tg,
             pal.text,
         );
-        let c = pos2(rect.right() - 19.0, rect.center().y);
-        gradient_circle(&painter, c, 14.0, pal);
+        let sq = theme::PILL_H - 2.0 * theme::SP1 - 2.0;
+        let b = egui::Rect::from_center_size(
+            pos2(rect.right() - theme::SP1 - 1.0 - sq / 2.0, rect.center().y),
+            vec2(sq, sq),
+        );
+        gradient_rect(&painter, b, f32::from(theme::RADIUS_CONTROL + 1), pal);
         let ig = galley(
             &painter,
-            icon::PLUS,
-            FontId::proportional(16.0),
+            icon::DOWNLOAD_SIMPLE,
+            theme::font(theme::ICON_TOOL - 2.0),
             Color32::WHITE,
-            20.0,
+            24.0,
         );
-        painter.galley(c - ig.size() / 2.0, ig, Color32::WHITE);
+        painter.galley(b.center() - ig.size() / 2.0, ig, Color32::WHITE);
         if resp.has_focus() {
             painter.rect_stroke(
                 rect,
@@ -463,12 +657,9 @@ impl RdmApp {
             );
         }
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Add URL"));
-        let shortcut = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
-            egui::Modifiers::COMMAND,
-            egui::Key::N,
-        ));
+        let sc = shortcut(ui.ctx(), egui::Key::N);
         if resp
-            .on_hover_text(format!("Add a download ({shortcut})"))
+            .on_hover_text(format!("Add a download ({sc})"))
             .clicked()
         {
             self.act(Action::AddUrl(None));
@@ -478,27 +669,15 @@ impl RdmApp {
     pub(crate) fn status_bar(&mut self, ui: &mut Ui) {
         let pal = theme::palette(ui.ctx());
         egui::Panel::bottom("status")
-            .exact_size(30.0)
+            .exact_size(theme::STATUS_H)
             .frame(
                 egui::Frame::NONE
                     .fill(pal.bg_app)
-                    .inner_margin(egui::Margin {
-                        left: 14,
-                        right: 14,
-                        top: 0,
-                        bottom: 0,
-                    }),
+                    .inner_margin(egui::Margin::symmetric(theme::GUTTER as i8 + 4, 0)),
             )
             .show(ui, |ui| {
-                let r = ui.max_rect();
-                ui.painter().line_segment(
-                    [
-                        pos2(r.left() - 14.0, r.top() + 0.5),
-                        pos2(r.right() + 14.0, r.top() + 0.5),
-                    ],
-                    Stroke::new(1.0, pal.hairline),
-                );
                 ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SP2;
                     let mut active = 0;
                     let mut waiting = 0;
                     for (id, p) in &self.store.progress {
@@ -518,26 +697,35 @@ impl RdmApp {
                         .count();
                     let speed = self.store.total_speed();
                     let small = |t: String, c| egui::RichText::new(t).size(theme::SMALL).color(c);
-                    ui.label(small(
-                        format!(
-                            "{} {}",
-                            icon::ARROW_DOWN,
-                            if active > 0 {
-                                fmt::speed(speed)
-                            } else {
-                                "idle".into()
-                            }
-                        ),
-                        if active > 0 { pal.text } else { pal.text2 },
-                    ));
+                    let (g, gc) = if active > 0 {
+                        (icon::ARROW_DOWN, pal.accent_a)
+                    } else {
+                        (icon::ARROW_DOWN, pal.text2)
+                    };
+                    ui.label(egui::RichText::new(g).size(theme::ICON_SM).color(gc));
+                    ui.label(
+                        egui::RichText::new(if active > 0 {
+                            fmt::speed(speed)
+                        } else {
+                            "Idle".into()
+                        })
+                        .font(theme::font_bold(theme::BODY))
+                        .color(if active > 0 {
+                            pal.text
+                        } else {
+                            pal.text2
+                        }),
+                    );
                     if active > 0 {
                         self.sparkline(ui, pal);
                     }
-                    ui.label(small(format!("· {active} active"), pal.text2));
+                    let mut parts = vec![format!("{active} active")];
                     if waiting > 0 {
-                        ui.label(small(format!("· {waiting} waiting"), pal.text2));
+                        parts.push(format!("{waiting} waiting"));
                     }
-                    ui.label(small(format!("· {queued} queued"), pal.text2));
+                    parts.push(format!("{queued} queued"));
+                    ui.add_space(theme::SP2);
+                    ui.label(small(parts.join("  ·  "), pal.text2));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(n) = self.notices.back() {
                             let c = match n.level {
@@ -550,10 +738,10 @@ impl RdmApp {
                                 NoticeLevel::Warning => icon::WARNING,
                                 NoticeLevel::Info => icon::INFO,
                             };
-                            ui.label(small(format!("{g} {}", n.text), c));
+                            ui.label(small(format!("{g}  {}", n.text), c));
                         } else if let Some(info) = &self.store.info {
                             ui.label(small(
-                                format!("{} {}", icon::FOLDER_SIMPLE, info.default_dir),
+                                format!("{}  {}", icon::FOLDER_SIMPLE, info.default_dir),
                                 pal.text2,
                             ));
                         }
@@ -563,7 +751,7 @@ impl RdmApp {
     }
 
     fn sparkline(&self, ui: &mut Ui, pal: &Palette) {
-        let (rect, _) = ui.allocate_exact_size(vec2(72.0, 16.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(72.0, 18.0), Sense::hover());
         let pts: Vec<(f32, f64)> = {
             let now = std::time::Instant::now();
             self.speed_hist

@@ -14,12 +14,15 @@ use crate::app::{Action, Density, RdmApp, default_width};
 use crate::fmt;
 use crate::store::{Col, Shown, View, shown};
 use crate::theme::{self, Palette};
+use crate::widgets::menu::{self, Lead};
 use crate::widgets::segbar::{self, Bar, BarState};
 
-const PAD: f32 = 8.0;
-const HEADER_H: f32 = 30.0;
+const PAD: f32 = theme::SP3;
+const HEADER_H: f32 = theme::HEADER_H;
 const MIN_COL: f32 = 48.0;
-const NAME_MIN: f32 = 170.0;
+const NAME_MIN: f32 = 180.0;
+/// Below this, low-priority columns make way for the name.
+const NAME_WANT: f32 = 300.0;
 
 pub(crate) fn galley(
     painter: &Painter,
@@ -55,6 +58,19 @@ fn cell_text(
     painter.galley(pos2(x, y), g, color);
 }
 
+/// Upper and lower text lines of a two-line cell, centred as a block.
+fn two_lines(cell: Rect) -> (Rect, Rect) {
+    let h = 20.0;
+    let top = cell.center().y - h;
+    (
+        Rect::from_min_max(pos2(cell.left(), top), pos2(cell.right(), top + h)),
+        Rect::from_min_max(
+            pos2(cell.left(), top + h),
+            pos2(cell.right(), top + 2.0 * h),
+        ),
+    )
+}
+
 pub(crate) fn type_icon(name: &str) -> &'static str {
     let ext = name
         .rsplit_once('.')
@@ -79,47 +95,72 @@ pub(crate) fn type_icon(name: &str) -> &'static str {
     }
 }
 
-/// Status glyph, words and colour (never colour alone).
-pub(crate) fn status_text(
-    it: &ItemView,
-    p: Option<&ProgressView>,
-    pal: &Palette,
-) -> (&'static str, String, Color32) {
+/// Status glyph, word, optional detail and colour (never colour alone).
+pub(crate) struct StatusText {
+    pub glyph: &'static str,
+    pub word: String,
+    pub detail: Option<String>,
+    pub color: Color32,
+}
+
+impl StatusText {
+    /// One line: "Failed: reason", "16 connections".
+    pub fn line(&self) -> String {
+        match &self.detail {
+            Some(d) if self.word == "Downloading" => d.clone(),
+            Some(d) => format!("{}: {d}", self.word),
+            None => self.word.clone(),
+        }
+    }
+}
+
+pub(crate) fn status_text(it: &ItemView, p: Option<&ProgressView>, pal: &Palette) -> StatusText {
+    let st = |glyph, word: &str, detail: Option<String>, color| StatusText {
+        glyph,
+        word: word.to_string(),
+        detail,
+        color,
+    };
     match shown(it, p) {
-        Shown::Waiting => (
+        Shown::Waiting => st(
             icon::HOURGLASS_MEDIUM,
-            "Waiting for a slot".into(),
+            "Waiting",
+            Some("for a free slot".into()),
             pal.queued,
         ),
-        Shown::Probing => (icon::CIRCLE_DASHED, "Connecting".into(), pal.text2),
+        Shown::Probing => st(icon::CIRCLE_DASHED, "Connecting", None, pal.text2),
         Shown::Downloading => {
             let n = p.map(|p| p.live).unwrap_or(0);
-            let s = match n {
-                0 => "Downloading".to_string(),
-                1 => "1 connection".to_string(),
-                n => format!("{n} connections"),
+            let d = match n {
+                0 => None,
+                1 => Some("1 connection".to_string()),
+                n => Some(format!("{n} connections")),
             };
-            (icon::DOWNLOAD_SIMPLE, s, pal.text)
+            st(icon::DOWNLOAD_SIMPLE, "Downloading", d, pal.text)
         }
-        Shown::Finalizing => (icon::CHECKS, "Finishing".into(), pal.text),
+        Shown::Finalizing => st(icon::CHECKS, "Finishing", None, pal.text),
         Shown::Retrying => {
             let a = p.map(|p| p.attempt).unwrap_or(0);
-            (
+            st(
                 icon::ARROWS_CLOCKWISE,
-                format!("Retrying ({a})"),
+                "Retrying",
+                Some(format!("attempt {a}")),
                 pal.paused,
             )
         }
-        Shown::WaitingForSpace => (icon::WARNING, "Waiting for disk space".into(), pal.paused),
-        Shown::Queued => (icon::CLOCK, "Queued".into(), pal.queued),
-        Shown::Paused => (icon::PAUSE, "Paused".into(), pal.paused),
-        Shown::Completed => (icon::CHECK_CIRCLE, "Completed".into(), pal.done),
-        Shown::Failed => (
+        Shown::WaitingForSpace => st(
+            icon::WARNING,
+            "Waiting",
+            Some("for disk space".into()),
+            pal.paused,
+        ),
+        Shown::Queued => st(icon::CLOCK, "Queued", None, pal.queued),
+        Shown::Paused => st(icon::PAUSE, "Paused", None, pal.paused),
+        Shown::Completed => st(icon::CHECK_CIRCLE, "Completed", None, pal.done),
+        Shown::Failed => st(
             icon::WARNING_CIRCLE,
-            match it.last_error.as_deref() {
-                Some(e) => format!("Failed: {e}"),
-                None => "Failed".into(),
-            },
+            "Failed",
+            it.last_error.clone(),
             pal.error,
         ),
     }
@@ -150,21 +191,22 @@ impl RdmApp {
             cols.iter()
                 .map(|c| {
                     if *c == Col::Name {
-                        NAME_MIN
+                        NAME_WANT
                     } else {
-                        self.col_min(*c)
+                        self.col_width(*c)
                     }
                 })
                 .sum()
         };
-        // Too narrow even at minimum widths: hide low-priority columns (the user's
-        // column choice is unchanged; they come back when the window grows).
+        // Too narrow for the name to get a readable width: hide low-priority columns
+        // (the user's column choice is unchanged; they come back when the window
+        // grows). The Queue column goes first: the sidebar already groups by queue.
         for hide in [
             Col::Url,
             Col::Description,
             Col::LastTry,
-            Col::Added,
             Col::Queue,
+            Col::Added,
             Col::Eta,
             Col::Size,
         ] {
@@ -226,8 +268,8 @@ impl RdmApp {
 
     fn col_min(&self, c: Col) -> f32 {
         let min = match c {
-            Col::Progress => 130.0,
-            Col::Status => 118.0,
+            Col::Progress => 110.0,
+            Col::Status => 100.0,
             Col::Added | Col::LastTry => 92.0,
             Col::Url => 140.0,
             Col::Description => 120.0,
@@ -244,9 +286,9 @@ impl RdmApp {
                 egui::Frame::NONE
                     .fill(pal.bg_app)
                     .inner_margin(egui::Margin {
-                        left: 4,
-                        right: 8,
-                        top: 0,
+                        left: theme::SP2 as i8,
+                        right: theme::SP2 as i8,
+                        top: theme::SP1 as i8,
                         bottom: 0,
                     }),
             )
@@ -281,14 +323,26 @@ impl RdmApp {
             Stroke::new(1.0, pal.hairline),
         );
         let sort = self.store.sort();
-        let font = FontId::proportional(theme::SMALL);
+        let font = theme::font(theme::SMALL);
         let mut clicked = None;
+        // Right-click anywhere on the header opens the column chooser; the cells sit
+        // on top of the header's own response, so collect theirs too.
+        let mut any = resp.clone();
         let mut resized: Option<(Col, f32)> = None;
+        let mut dragging: Option<(Col, bool)> = None;
         for (i, (c, x0, x1)) in cols.iter().enumerate() {
             let cell = Rect::from_min_max(pos2(*x0, rect.top()), pos2(*x1, rect.bottom()));
             let id = ui.id().with(("hdr", *c));
-            let r = ui.interact(cell.shrink2(vec2(3.0, 0.0)), id, Sense::click());
-            if r.hovered() {
+            let r = ui.interact(cell.shrink2(vec2(3.0, 0.0)), id, Sense::click_and_drag());
+            any = any.union(r.clone());
+            if r.dragged() || r.drag_stopped() {
+                dragging = Some((*c, r.drag_stopped()));
+                painter.rect_filled(
+                    cell.shrink2(vec2(2.0, 4.0)),
+                    CornerRadius::same(theme::RADIUS_CONTROL),
+                    pal.row_selected,
+                );
+            } else if r.hovered() {
                 painter.rect_filled(
                     cell.shrink2(vec2(2.0, 4.0)),
                     CornerRadius::same(theme::RADIUS_CONTROL),
@@ -357,38 +411,106 @@ impl RdmApp {
         }
         if let Some((c, w)) = resized {
             self.widths.insert(c, w);
+            self.columns_changed();
+        }
+        // Drag a header to reorder: an accent line marks where it will land.
+        if let Some((c, dropped)) = dragging
+            && let Some(px) = ui.ctx().pointer_latest_pos()
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            let at = cols.iter().filter(|x| (x.1 + x.2) / 2.0 < px.x).count();
+            let x = cols
+                .get(at)
+                .map(|x| x.1)
+                .or(cols.last().map(|x| x.2))
+                .unwrap_or(px.x);
+            painter.vline(
+                x,
+                rect.y_range().shrink(theme::SP1),
+                Stroke::new(2.0, pal.accent_b),
+            );
+            if dropped {
+                self.move_column(c, cols, at);
+            }
         }
         if let Some(c) = clicked {
             self.store.sort_by(c);
         }
-        resp.context_menu(|ui| {
-            ui.label(egui::RichText::new("Columns").small().color(pal.text2));
-            for c in Col::ALL {
-                if c == Col::Name {
-                    continue;
-                }
-                let mut on = self.columns.contains(&c);
-                if ui.checkbox(&mut on, c.title()).changed() {
-                    if on {
-                        let pos = Col::ALL.iter().position(|x| *x == c).unwrap_or(0);
-                        let at = self
-                            .columns
-                            .iter()
-                            .position(|x| Col::ALL.iter().position(|y| y == x).unwrap_or(0) > pos)
-                            .unwrap_or(self.columns.len());
-                        self.columns.insert(at, c);
-                    } else {
-                        self.columns.retain(|x| *x != c);
+        let mut changed = false;
+        egui::Popup::context_menu(&any)
+            .style(menu::style())
+            .show(|ui| {
+                menu::heading(ui, "Columns");
+                for c in Col::ALL {
+                    if c == Col::Name {
+                        continue;
+                    }
+                    let on = self.columns.contains(&c);
+                    let hidden = on && !cols.iter().any(|x| x.0 == c);
+                    // Toggling keeps the menu open so several columns can be changed.
+                    let r = menu::item(
+                        ui,
+                        Lead::Check(on),
+                        c.title(),
+                        hidden.then_some("no room"),
+                        true,
+                    );
+                    if r.clicked() {
+                        if on {
+                            self.columns.retain(|x| *x != c);
+                        } else {
+                            let pos = Col::ALL.iter().position(|x| *x == c).unwrap_or(0);
+                            let at = self
+                                .columns
+                                .iter()
+                                .position(|x| {
+                                    Col::ALL.iter().position(|y| y == x).unwrap_or(0) > pos
+                                })
+                                .unwrap_or(self.columns.len());
+                            self.columns.insert(at, c);
+                        }
+                        changed = true;
                     }
                 }
-            }
-            ui.separator();
-            if ui.button("Reset columns").clicked() {
-                self.columns = crate::app::DEFAULT_COLUMNS.to_vec();
-                self.widths.clear();
-                ui.close();
-            }
-        });
+                menu::separator(ui);
+                if menu::item(
+                    ui,
+                    Lead::Icon(icon::ARROW_COUNTER_CLOCKWISE),
+                    "Reset columns",
+                    None,
+                    true,
+                )
+                .clicked()
+                {
+                    self.columns = crate::app::DEFAULT_COLUMNS.to_vec();
+                    self.widths.clear();
+                    changed = true;
+                }
+            });
+        if changed {
+            self.columns_changed();
+        }
+    }
+
+    /// Move `c` to visible slot `at` (0..=len); hidden columns keep their place.
+    fn move_column(&mut self, c: Col, cols: &[(Col, f32, f32)], at: usize) {
+        let mut vis: Vec<Col> = cols.iter().map(|x| x.0).collect();
+        let Some(from) = vis.iter().position(|x| *x == c) else {
+            return;
+        };
+        let to = if at > from { at - 1 } else { at };
+        if to == from {
+            return;
+        }
+        vis.remove(from);
+        vis.insert(to, c);
+        self.columns.retain(|x| *x != c);
+        let pos = vis
+            .get(to + 1)
+            .and_then(|next| self.columns.iter().position(|x| x == next))
+            .unwrap_or(self.columns.len());
+        self.columns.insert(pos, c);
+        self.columns_changed();
     }
 
     fn rows(&mut self, ui: &mut Ui, cols: &[(Col, f32, f32)], pal: &Palette) {
@@ -452,8 +574,8 @@ impl RdmApp {
         let (rect, resp) = ui.allocate_exact_size(vec2(width, row_h), Sense::click());
         let selected = self.sel.contains(&it.id);
         let painter = ui.painter_at(rect);
-        let card = rect.shrink2(vec2(2.0, 1.0));
-        let radius = CornerRadius::same(theme::RADIUS_CONTROL);
+        let card = rect.shrink2(vec2(0.0, 2.0));
+        let radius = CornerRadius::same(theme::RADIUS_CARD);
         if selected {
             painter.rect_filled(card, radius, pal.row_selected);
         } else if resp.hovered() {
@@ -469,45 +591,66 @@ impl RdmApp {
             // Keyboard cursor: a thin accent edge on the left.
             painter.line_segment(
                 [
-                    pos2(card.left() + 1.0, card.top() + 5.0),
-                    pos2(card.left() + 1.0, card.bottom() - 5.0),
+                    pos2(card.left() + 1.5, card.top() + theme::SP2),
+                    pos2(card.left() + 1.5, card.bottom() - theme::SP2),
                 ],
-                Stroke::new(2.0, pal.accent_b),
+                Stroke::new(3.0, pal.accent_b),
             );
         }
 
         let s = shown(it, p);
-        let body = FontId::proportional(theme::BODY);
-        let small = FontId::proportional(theme::SMALL);
+        let body = theme::font(theme::BODY);
+        let small = theme::font(theme::SMALL);
+        let comfy = self.density == Density::Comfortable;
         for (c, x0, x1) in cols {
             let cell =
                 Rect::from_min_max(pos2(*x0 + PAD, rect.top()), pos2(*x1 - PAD, rect.bottom()));
             let painter = painter.with_clip_rect(cell.intersect(rect));
             match c {
                 Col::Name => {
-                    let ic = Rect::from_min_size(
-                        pos2(cell.left(), cell.top()),
-                        vec2(theme::ICON + 6.0, cell.height()),
-                    );
-                    cell_text(
-                        &painter,
-                        ic,
-                        type_icon(&it.name),
-                        FontId::proportional(theme::ICON),
-                        pal.text2,
-                        false,
-                    );
-                    let tx = Rect::from_min_max(pos2(ic.right(), cell.top()), cell.max);
-                    if self.density == Density::Comfortable {
-                        let (top, bottom) = tx.split_top_bottom_at_fraction(0.52);
+                    let tx = if comfy {
+                        // Type glyph on a soft tile.
+                        let tile = Rect::from_min_size(
+                            pos2(cell.left(), cell.center().y - 18.0),
+                            vec2(36.0, 36.0),
+                        );
+                        let tile_bg = if selected {
+                            theme::lerp(pal.row_selected, pal.text, 0.07)
+                        } else {
+                            pal.bg_pill
+                        };
+                        painter.rect_filled(
+                            tile,
+                            CornerRadius::same(theme::RADIUS_CONTROL + 1),
+                            tile_bg,
+                        );
+                        let g = galley(
+                            &painter,
+                            type_icon(&it.name),
+                            theme::font(theme::ICON),
+                            pal.text2,
+                            30.0,
+                        );
+                        painter.galley(tile.center() - g.size() / 2.0, g, pal.text2);
+                        Rect::from_min_max(pos2(tile.right() + theme::SP3, cell.top()), cell.max)
+                    } else {
+                        let ic = Rect::from_min_size(
+                            pos2(cell.left(), cell.top()),
+                            vec2(theme::ICON + theme::SP2, cell.height()),
+                        );
                         cell_text(
                             &painter,
-                            top.translate(vec2(0.0, 2.0)),
-                            &it.name,
-                            body.clone(),
-                            pal.text,
+                            ic,
+                            type_icon(&it.name),
+                            theme::font(theme::ICON_SM),
+                            pal.text2,
                             false,
                         );
+                        Rect::from_min_max(pos2(ic.right(), cell.top()), cell.max)
+                    };
+                    if comfy {
+                        let (top, bottom) = two_lines(tx);
+                        cell_text(&painter, top, &it.name, body.clone(), pal.text, false);
                         let host = url::Url::parse(&it.url)
                             .ok()
                             .and_then(|u| u.host_str().map(str::to_string))
@@ -516,14 +659,7 @@ impl RdmApp {
                             Some(c) => format!("{c} · {host}"),
                             None => host,
                         };
-                        cell_text(
-                            &painter,
-                            bottom.translate(vec2(0.0, -2.0)),
-                            sub,
-                            small.clone(),
-                            pal.text2,
-                            false,
-                        );
+                        cell_text(&painter, bottom, sub, small.clone(), pal.text2, false);
                     } else {
                         cell_text(&painter, tx, &it.name, body.clone(), pal.text, false);
                     }
@@ -546,11 +682,23 @@ impl RdmApp {
                     } else {
                         fmt::percent(done, total)
                     };
-                    let pct_w = 40.0;
-                    let bar = Rect::from_center_size(
-                        pos2((cell.left() + cell.right() - pct_w) / 2.0, cell.center().y),
-                        vec2((cell.width() - pct_w - 6.0).max(10.0), theme::BAR_H),
-                    );
+                    let t = pct.map(|v| format!("{v:.0}%")).unwrap_or_default();
+                    let bar = if comfy {
+                        // Percentage above a full-width bar.
+                        let (top, bottom) = two_lines(cell);
+                        cell_text(&painter, top, &t, small.clone(), pal.text2, false);
+                        Rect::from_min_size(
+                            pos2(cell.left(), bottom.center().y - theme::BAR_H / 2.0),
+                            vec2(cell.width(), theme::BAR_H),
+                        )
+                    } else {
+                        let pct_w = 40.0;
+                        cell_text(&painter, cell, &t, small.clone(), pal.text2, true);
+                        Rect::from_min_size(
+                            pos2(cell.left(), cell.center().y - theme::BAR_H / 2.0),
+                            vec2((cell.width() - pct_w - theme::SP2).max(10.0), theme::BAR_H),
+                        )
+                    };
                     segbar::paint(
                         &painter,
                         bar,
@@ -571,8 +719,6 @@ impl RdmApp {
                         },
                         pal,
                     );
-                    let t = pct.map(|v| format!("{v:.0}%")).unwrap_or_default();
-                    cell_text(&painter, cell, t, small.clone(), pal.text2, true);
                 }
                 Col::Speed => {
                     let t = if s.is_active() {
@@ -591,23 +737,41 @@ impl RdmApp {
                     cell_text(&painter, cell, t, body.clone(), pal.text2, true);
                 }
                 Col::Status => {
-                    let (g, t, color) = status_text(it, p, pal);
-                    let ic = Rect::from_min_size(cell.min, vec2(theme::ICON + 4.0, cell.height()));
+                    let st = status_text(it, p, pal);
+                    let (line1, line2) = if comfy && st.detail.is_some() {
+                        let (a, b) = two_lines(cell);
+                        (a, Some(b))
+                    } else {
+                        (cell, None)
+                    };
+                    let ic = Rect::from_min_size(
+                        line1.min,
+                        vec2(theme::ICON_SM + theme::SP2, line1.height()),
+                    );
                     cell_text(
                         &painter,
                         ic,
-                        g,
-                        FontId::proportional(theme::ICON - 2.0),
-                        color,
+                        st.glyph,
+                        theme::font(theme::ICON_SM),
+                        st.color,
                         false,
                     );
-                    let tx = Rect::from_min_max(pos2(ic.right(), cell.top()), cell.max);
+                    let tx = Rect::from_min_max(pos2(ic.right(), line1.top()), line1.max);
                     let tc = if s == Shown::Downloading {
                         pal.text2
                     } else {
-                        color
+                        st.color
                     };
-                    cell_text(&painter, tx, t, small.clone(), tc, false);
+                    match line2 {
+                        Some(l2) => {
+                            cell_text(&painter, tx, &st.word, small.clone(), tc, false);
+                            if let Some(d) = &st.detail {
+                                let l2 = Rect::from_min_max(pos2(tx.left(), l2.top()), l2.max);
+                                cell_text(&painter, l2, d, small.clone(), pal.text2, false);
+                            }
+                        }
+                        None => cell_text(&painter, tx, st.line(), small.clone(), tc, false),
+                    }
                 }
                 Col::Queue => {
                     let t = it
@@ -669,61 +833,63 @@ impl RdmApp {
         let id = it.id;
         let finished = it.status == ItemStatus::Completed;
         let active = s.is_active();
-        resp.context_menu(|ui| self.row_menu(ui, id, finished, active));
+        egui::Popup::context_menu(&resp)
+            .style(menu::style())
+            .show(|ui| self.row_menu(ui, id, finished, active));
     }
 
     fn row_menu(&mut self, ui: &mut Ui, id: i64, finished: bool, active: bool) {
         if finished
-            && ui
-                .button(format!("{}  Open", icon::ARROW_SQUARE_OUT))
-                .clicked()
-        {
-            self.act(Action::Open(id));
-            ui.close();
-        }
-        if ui
-            .button(format!("{}  Open folder", icon::FOLDER_OPEN))
+            && menu::item(
+                ui,
+                Lead::Icon(icon::ARROW_SQUARE_OUT),
+                "Open",
+                Some("Enter"),
+                true,
+            )
             .clicked()
         {
+            self.act(Action::Open(id));
+        }
+        if menu::item(ui, Lead::Icon(icon::FOLDER_OPEN), "Open folder", None, true).clicked() {
             self.act(Action::OpenFolder(id));
-            ui.close();
         }
-        ui.separator();
-        if !finished && !active && ui.button(format!("{}  Resume", icon::PLAY)).clicked() {
+        menu::separator(ui);
+        if !finished
+            && !active
+            && menu::item(ui, Lead::Icon(icon::PLAY), "Resume", Some("Space"), true).clicked()
+        {
             self.act(Action::Resume);
-            ui.close();
         }
-        if active && ui.button(format!("{}  Stop", icon::PAUSE)).clicked() {
+        if active && menu::item(ui, Lead::Icon(icon::PAUSE), "Stop", Some("Space"), true).clicked()
+        {
             self.act(Action::Stop);
-            ui.close();
         }
-        if ui.button(format!("{}  Copy address", icon::COPY)).clicked() {
+        if menu::item(ui, Lead::Icon(icon::COPY), "Copy address", None, true).clicked() {
             self.act(Action::CopyUrl(id));
-            ui.close();
         }
-        ui.menu_button(format!("{}  Move to queue", icon::QUEUE), |ui| {
-            let queues: Vec<(i64, String)> = self
-                .store
-                .queues
-                .iter()
-                .map(|q| (q.id, q.name.clone()))
-                .collect();
+        let queues: Vec<(i64, String)> = self
+            .store
+            .queues
+            .iter()
+            .map(|q| (q.id, q.name.clone()))
+            .collect();
+        let current = self.store.items.get(&id).and_then(|i| i.queue);
+        menu::submenu(ui, Lead::Icon(icon::QUEUE), "Move to queue", |ui| {
             for (q, name) in queues {
-                if ui.button(name).clicked() {
+                let label = crate::sidebar::display_queue_name(&name);
+                if menu::item(ui, Lead::Radio(current == Some(q)), &label, None, true).clicked() {
                     self.act(Action::MoveToQueue(Some(q)));
-                    ui.close();
                 }
             }
-            ui.separator();
-            if ui.button("No queue").clicked() {
+            menu::separator(ui);
+            if menu::item(ui, Lead::Radio(current.is_none()), "No queue", None, true).clicked() {
                 self.act(Action::MoveToQueue(None));
-                ui.close();
             }
         });
-        ui.separator();
-        if ui.button(format!("{}  Delete…", icon::TRASH)).clicked() {
+        menu::separator(ui);
+        if menu::item(ui, Lead::Icon(icon::TRASH), "Delete…", Some("Del"), true).clicked() {
             self.act(Action::Delete);
-            ui.close();
         }
     }
 
@@ -734,10 +900,10 @@ impl RdmApp {
                 ui.add_space((rect.height() * 0.3).max(24.0));
                 ui.label(
                     egui::RichText::new(icon::CLOUD_ARROW_DOWN)
-                        .size(40.0)
+                        .size(44.0)
                         .color(pal.text2),
                 );
-                ui.add_space(8.0);
+                ui.add_space(theme::SP3);
                 let filtering = !self.store.filter().is_empty();
                 let msg = if filtering {
                     "Nothing matches the filter."
@@ -750,8 +916,15 @@ impl RdmApp {
                 };
                 ui.label(egui::RichText::new(msg).color(pal.text2));
                 if !filtering && self.store.ready {
-                    ui.add_space(12.0);
-                    if ui.button(format!("{}  Add URL", icon::PLUS)).clicked() {
+                    ui.add_space(theme::SP4);
+                    if crate::widgets::controls::button(
+                        ui,
+                        &format!("{}  Add URL", icon::PLUS),
+                        crate::widgets::controls::Kind::Primary,
+                        true,
+                    )
+                    .clicked()
+                    {
                         self.act(Action::AddUrl(None));
                     }
                 }

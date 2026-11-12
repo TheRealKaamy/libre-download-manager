@@ -36,7 +36,11 @@ pub enum Action {
     MoveToQueue(Option<QueueId>),
     SelectAll,
     ToggleSidebar,
-    FocusFilter { all: bool },
+    /// +1 in, -1 out, 0 back to 100 %.
+    Zoom(i8),
+    FocusFilter {
+        all: bool,
+    },
     Quit,
 }
 
@@ -83,6 +87,8 @@ pub struct RdmApp {
     pub(crate) actions: Vec<Action>,
     pub(crate) now: jiff::Zoned,
     pub(crate) pending_theme: Option<egui::ThemePreference>,
+    pending_zoom: Option<f32>,
+    columns_dirty: Option<Instant>,
     installed: bool,
 }
 
@@ -121,6 +127,9 @@ pub fn default_width(c: Col) -> f32 {
 const NOTICE_FOR: Duration = Duration::from_secs(6);
 pub(crate) const THEME_KEY: &str = "ui.theme";
 pub(crate) const DENSITY_KEY: &str = "ui.density";
+pub(crate) const ZOOM_KEY: &str = "ui.zoom";
+pub(crate) const COLUMNS_KEY: &str = "ui.columns";
+const ZOOM_STEPS: [f32; 9] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
 
 pub(crate) fn theme_from_str(s: &str) -> Option<egui::ThemePreference> {
     match s {
@@ -151,7 +160,7 @@ impl RdmApp {
             anchor: None,
             cursor: None,
             scroll_to_cursor: false,
-            density: Density::Compact,
+            density: Density::Comfortable,
             sidebar_open: true,
             columns: DEFAULT_COLUMNS.to_vec(),
             widths: HashMap::new(),
@@ -166,10 +175,12 @@ impl RdmApp {
             actions: Vec::new(),
             now: jiff::Zoned::now(),
             pending_theme: None,
+            pending_zoom: None,
+            columns_dirty: None,
             installed: false,
         };
         app.request(Request::List, Pending::List);
-        for key in [THEME_KEY, DENSITY_KEY] {
+        for key in [THEME_KEY, DENSITY_KEY, ZOOM_KEY, COLUMNS_KEY] {
             app.request(
                 Request::GetSetting { key: key.into() },
                 Pending::Setting(key),
@@ -182,26 +193,127 @@ impl RdmApp {
         app
     }
 
-    fn install(&mut self, ctx: &egui::Context) {
+    /// Fonts, styles and the repaint waker. [`crate::run`] installs the theme before
+    /// the first frame; this is the fallback for other hosts (tests).
+    /// Returns true when it had to install the theme now: fonts and styles take
+    /// effect on the next pass, so the caller draws nothing this pass.
+    fn install(&mut self, ctx: &egui::Context) -> bool {
         if self.installed {
-            return;
+            return false;
         }
         self.installed = true;
-        crate::theme::install(ctx);
+        let late = !crate::theme::is_installed(ctx);
+        if late {
+            crate::theme::install(ctx);
+            ctx.request_discard("theme installed");
+        }
         let c2 = ctx.clone();
         self.client
             .set_waker(Box::new(move || c2.request_repaint()));
+        late
     }
 
     /// Save a UI preference.
     pub(crate) fn save_setting(&mut self, key: &'static str, value: &str) {
+        self.save_value(key, serde_json::Value::String(value.into()));
+    }
+
+    pub(crate) fn save_value(&mut self, key: &'static str, value: serde_json::Value) {
         self.request(
             Request::SetSetting {
                 key: key.into(),
-                value: serde_json::Value::String(value.into()),
+                value,
             },
             Pending::Other("Couldn't save the setting"),
         );
+    }
+
+    pub(crate) fn set_theme(&mut self, t: egui::ThemePreference) {
+        self.pending_theme = Some(t);
+        self.save_setting(THEME_KEY, theme_str(t));
+    }
+
+    pub(crate) fn set_density(&mut self, d: Density) {
+        self.density = d;
+        self.save_setting(
+            DENSITY_KEY,
+            match d {
+                Density::Comfortable => "comfortable",
+                Density::Compact => "compact",
+            },
+        );
+    }
+
+    /// Columns and widths, saved after a change settles (not on every drag frame).
+    pub(crate) fn columns_changed(&mut self) {
+        self.columns_dirty = Some(Instant::now());
+    }
+
+    fn save_columns_if_settled(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.columns_dirty else {
+            return;
+        };
+        if ctx.input(|i| i.pointer.any_down()) || t.elapsed() < Duration::from_millis(400) {
+            ctx.request_repaint_after(Duration::from_millis(450));
+            return;
+        }
+        self.columns_dirty = None;
+        let cols: Vec<&str> = self.columns.iter().map(|c| c.key()).collect();
+        let widths: serde_json::Map<String, serde_json::Value> = self
+            .widths
+            .iter()
+            .map(|(c, w)| (c.key().to_string(), serde_json::json!(w.round())))
+            .collect();
+        self.save_value(
+            COLUMNS_KEY,
+            serde_json::json!({ "visible": cols, "widths": widths }),
+        );
+    }
+
+    fn load_columns(&mut self, v: &serde_json::Value) {
+        if let Some(vis) = v.get("visible").and_then(|x| x.as_array()) {
+            let cols: Vec<Col> = vis
+                .iter()
+                .filter_map(|x| x.as_str().and_then(Col::from_key))
+                .collect();
+            if cols.contains(&Col::Name) {
+                self.columns = cols;
+            }
+        }
+        if let Some(w) = v.get("widths").and_then(|x| x.as_object()) {
+            for (k, x) in w {
+                if let (Some(c), Some(x)) = (Col::from_key(k), x.as_f64()) {
+                    self.widths.insert(c, (x as f32).clamp(40.0, 1200.0));
+                }
+            }
+        }
+    }
+
+    fn zoom(&mut self, ctx: &egui::Context, dir: i8) {
+        let z = ctx.zoom_factor();
+        let next = match dir {
+            0 => 1.0,
+            d if d > 0 => ZOOM_STEPS
+                .iter()
+                .copied()
+                .find(|s| *s > z + 0.01)
+                .unwrap_or(z),
+            _ => ZOOM_STEPS
+                .iter()
+                .rev()
+                .copied()
+                .find(|s| *s < z - 0.01)
+                .unwrap_or(z),
+        };
+        ctx.set_zoom_factor(next);
+        self.save_value(ZOOM_KEY, serde_json::json!(next));
+    }
+
+    pub(crate) fn any_completed(&self) -> bool {
+        self.store
+            .items
+            .values()
+            .any(|i| i.status == rdm_ipc::api::ItemStatus::Completed)
     }
 
     pub(crate) fn request(&mut self, req: Request, what: Pending) {
@@ -220,6 +332,14 @@ impl RdmApp {
         while self.notices.len() > 3 {
             self.notices.pop_front();
         }
+    }
+
+    pub fn columns(&self) -> &[Col] {
+        &self.columns
+    }
+
+    pub fn density(&self) -> Density {
+        self.density
     }
 
     pub fn store(&self) -> &Store {
@@ -263,8 +383,16 @@ impl RdmApp {
 
     fn on_reply(&mut self, what: Option<Pending>, result: Result<Reply, ApiError>) {
         match (what, result) {
-            (Some(Pending::Setting(key)), Ok(Reply::Value(v))) => {
-                let v = v.as_str().unwrap_or_default();
+            (Some(Pending::Setting(key)), Ok(Reply::Value(raw))) => {
+                if key == ZOOM_KEY
+                    && let Some(z) = raw.as_f64()
+                {
+                    self.pending_zoom = Some((z as f32).clamp(0.5, 3.0));
+                }
+                if key == COLUMNS_KEY {
+                    self.load_columns(&raw);
+                }
+                let v = raw.as_str().unwrap_or_default();
                 if key == THEME_KEY
                     && std::env::var_os("RDM_THEME").is_none()
                     && let Some(t) = theme_from_str(v)
@@ -272,10 +400,10 @@ impl RdmApp {
                     self.pending_theme = Some(t);
                 }
                 if key == DENSITY_KEY {
-                    self.density = if v == "comfortable" {
-                        Density::Comfortable
-                    } else {
+                    self.density = if v == "compact" {
                         Density::Compact
+                    } else {
+                        Density::Comfortable
                     };
                 }
             }
@@ -547,6 +675,7 @@ impl RdmApp {
                 self.sel = self.store.index().iter().copied().collect();
             }
             Action::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
+            Action::Zoom(d) => self.zoom(ctx, d),
             Action::FocusFilter { all } => {
                 self.focus_filter = true;
                 if all {
@@ -613,6 +742,15 @@ impl RdmApp {
         }
         if cmd(Key::B) {
             self.act(Action::ToggleSidebar);
+        }
+        if cmd(Key::Plus) || cmd(Key::Equals) {
+            self.act(Action::Zoom(1));
+        }
+        if cmd(Key::Minus) {
+            self.act(Action::Zoom(-1));
+        }
+        if cmd(Key::Num0) {
+            self.act(Action::Zoom(0));
         }
         if typing || modal {
             return;
@@ -685,25 +823,36 @@ impl RdmApp {
     /// One frame of the main window.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.install(&ctx);
+        if self.install(&ctx) {
+            return;
+        }
         self.intake();
+        // Style changes apply to the next pass: this pass's root Ui already copied the
+        // old style, and drawing it would mix themes until the next repaint.
         if let Some(t) = self.pending_theme.take() {
             ctx.set_theme(t);
+            ctx.request_discard("theme changed");
+        }
+        if let Some(z) = self.pending_zoom.take() {
+            ctx.set_zoom_factor(z);
         }
         self.fill_speed_sample();
         self.now = jiff::Zoned::now();
         self.keyboard(&ctx);
         self.notices.retain(|n| n.until > Instant::now());
 
+        // Menu row across the top; the sidebar runs down the left; toolbar, list and
+        // status strip share the rest.
         self.menu_bar(ui);
-        self.toolbar(ui);
-        self.status_bar(ui);
         if self.sidebar_open {
             self.sidebar(ui);
         }
+        self.toolbar(ui);
+        self.status_bar(ui);
         self.list(ui);
         self.dialogs(&ctx);
         self.run_actions(&ctx);
+        self.save_columns_if_settled(&ctx);
 
         // Timed UI only: notice expiry and a deferred live re-sort. Nothing when idle.
         let mut next: Option<Duration> = self

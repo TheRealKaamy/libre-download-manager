@@ -42,7 +42,8 @@ pub fn run(client: Box<dyn Client>) -> Result<(), String> {
     eframe::run_native(
         "rdm",
         opts,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            theme::install(&cc.egui_ctx);
             Ok(Box::new(Shell {
                 app: RdmApp::new(client),
             }))

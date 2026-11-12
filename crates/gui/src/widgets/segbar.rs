@@ -75,9 +75,9 @@ pub fn paint(painter: &Painter, rect: Rect, bar: &Bar<'_>, p: &Palette) {
         return;
     };
 
-    // At most one span per ~6 px: narrow bars read as progress, not a barcode.
+    // At most one span per ~10 px: narrow bars read as progress, not a barcode.
     let merged;
-    let max_spans = ((rect.width() / 6.0) as usize).max(1);
+    let max_spans = ((rect.width() / 10.0) as usize).max(1);
     let bar_spans: &[Span] = if bar.spans.len() > max_spans {
         merged = coalesce(bar.spans, max_spans);
         &merged
