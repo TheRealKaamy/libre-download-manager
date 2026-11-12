@@ -11,3 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+eframe.workspace = true
+egui.workspace = true
+
+[[example]]
+name = "lifecycle"
