@@ -23,7 +23,7 @@ allow = [
 ]
 
 [licenses.private]
-# Workspace crates are publish = false and carry no license field yet.
+# Workspace crates are MIT and publish = false.
 ignore = true
 
 [bans]

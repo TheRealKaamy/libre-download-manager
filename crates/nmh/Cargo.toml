@@ -3,6 +3,7 @@ name = "rdm-nmh"
 description = "Browser native-messaging host bridging the extension to the rdm host"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

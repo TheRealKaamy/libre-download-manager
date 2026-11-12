@@ -621,3 +621,44 @@ async fn dead_address_in_dns_does_not_throttle() {
         "a dead address collapsed the connection count"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn learned_host_cap_is_used_next_time() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("learn");
+    let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
+    let pol = Policy {
+        adaptive: true,
+        ..policy()
+    };
+    let r = get(
+        &srv.url("/file/l1.bin?size=8MiB&rate=2MB&max_conns=3&retry_after=0"),
+        &dir,
+        pol.clone(),
+        j.clone(),
+    )
+    .await;
+    assert_content(completed(&r), 8 << 20, 0, 0);
+    assert!(
+        srv.stats("l1.bin").statuses.contains_key(&503),
+        "first download should hit the cap"
+    );
+    let cap = j
+        .host_cap(&format!("127.0.0.1:{}", srv.http_addr(0).port()))
+        .unwrap();
+    assert!(cap.is_some_and(|c| c <= 3), "learned cap {cap:?}");
+    // Second download from the same host starts at the learned cap: no 503s.
+    let r = get(
+        &srv.url("/file/l2.bin?size=8MiB&rate=2MB&max_conns=3&retry_after=0"),
+        &dir,
+        pol,
+        j,
+    )
+    .await;
+    assert_content(completed(&r), 8 << 20, 0, 0);
+    assert_eq!(
+        srv.stats("l2.bin").statuses.get(&503),
+        None,
+        "second download still probed past the cap"
+    );
+}

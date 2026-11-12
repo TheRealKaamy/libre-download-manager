@@ -1158,135 +1158,125 @@ struct Endpoint {
     quarantined_until: Option<Instant>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RampPhase {
-    Ramp,
-    Probing,
-    Saturated,
-    Fixed,
-}
-
-/// Adaptive connection target.
+/// How many connections to use: start at the cap (or the cap learned for this
+/// host), back off fast when the server pushes back, and try more again while
+/// below the cap.
 struct Ramp {
+    /// Upper bound for this download: the policy cap, lowered by throttling.
     cap: u32,
+    /// The policy cap; probing never exceeds it.
+    policy_cap: u32,
     target: u32,
-    phase: RampPhase,
-    prev_target: u32,
-    prev_thr: Option<f64>,
+    adaptive: bool,
+    probing: Option<(u32, f64)>, // (previous target, previous throughput) while probing
     window_start: Instant,
     window_bytes: u64,
-    sat_since: Instant,
+    last_change: Instant,
+    throttled: bool,
 }
 
-/// Initial connection target in adaptive mode.
-const RAMP_START: u32 = 4;
-/// Shortest measurement window, seconds.
-const RAMP_WINDOW_MIN: f64 = 1.5;
-const G_RAMP: f64 = 0.10;
+/// Measurement window, seconds.
+const RAMP_WINDOW: f64 = 1.5;
+/// Probe upward after this long without throttling.
+const RAMP_PROBE_AFTER: Duration = Duration::from_secs(60);
+/// A probe is kept if throughput improves by at least this much.
 const G_HOLD: f64 = 0.05;
 
 impl Ramp {
-    fn new(cap: u32, adaptive: bool, now: Instant, claimed: u64) -> Self {
-        let cap = cap.clamp(1, 32);
-        let (target, phase) = if adaptive {
-            (cap.min(RAMP_START), RampPhase::Ramp)
+    fn new(
+        policy_cap: u32,
+        learned: Option<u32>,
+        adaptive: bool,
+        now: Instant,
+        claimed: u64,
+    ) -> Self {
+        let policy_cap = policy_cap.clamp(1, 32);
+        let start = if adaptive {
+            learned.unwrap_or(policy_cap).clamp(1, policy_cap)
         } else {
-            (cap, RampPhase::Fixed)
+            policy_cap
         };
         Self {
-            cap,
-            target,
-            phase: if target == cap && adaptive {
-                RampPhase::Saturated
-            } else {
-                phase
-            },
-            prev_target: target,
-            prev_thr: None,
+            cap: policy_cap,
+            policy_cap,
+            target: start,
+            adaptive,
+            probing: None,
             window_start: now,
             // Resumed downloads start with bytes already claimed; they aren't throughput.
             window_bytes: claimed,
-            sat_since: now,
+            last_change: now,
+            throttled: false,
         }
     }
 
     fn tick(&mut self, now: Instant, claimed: u64, live: u32, latency: f64) {
-        if self.phase == RampPhase::Fixed {
+        if !self.adaptive {
             return;
         }
-        let w = Duration::from_secs_f64((4.0 * latency).max(RAMP_WINDOW_MIN));
+        let w = Duration::from_secs_f64((4.0 * latency).max(RAMP_WINDOW));
         let el = now.duration_since(self.window_start);
         if el < w {
             return;
         }
         let thr = claimed.saturating_sub(self.window_bytes) as f64 / el.as_secs_f64();
-        let reached = live >= self.target;
         self.window_start = now;
         self.window_bytes = claimed;
-        let before = (self.target, self.phase);
-        match self.phase {
-            RampPhase::Ramp if reached => match self.prev_thr {
-                Some(p) if thr < p * (1.0 + G_RAMP) => {
-                    self.target = self.prev_target;
-                    self.phase = RampPhase::Saturated;
-                    self.sat_since = now;
+        let before = self.target;
+        match self.probing.take() {
+            Some((prev_target, prev_thr)) => {
+                if live >= self.target && thr < prev_thr * (1.0 + G_HOLD) {
+                    self.target = prev_target;
                 }
-                _ => {
-                    self.prev_thr = Some(thr);
-                    self.prev_target = self.target;
-                    self.target = (self.target * 2).min(self.cap);
-                    if self.target == self.prev_target {
-                        self.phase = RampPhase::Saturated;
-                        self.sat_since = now;
-                    }
-                }
-            },
-            RampPhase::Probing if reached => {
-                if self.prev_thr.is_none_or(|p| thr < p * (1.0 + G_HOLD)) {
-                    self.target = self.prev_target;
-                }
-                self.phase = RampPhase::Saturated;
-                self.sat_since = now;
+                self.last_change = now;
             }
-            RampPhase::Saturated
-                if now.duration_since(self.sat_since) >= Duration::from_secs(60) =>
+            None if self.target < self.cap
+                && live >= self.target
+                && now.duration_since(self.last_change) >= RAMP_PROBE_AFTER =>
             {
-                if self.target < self.cap && reached {
-                    self.prev_thr = Some(thr);
-                    self.prev_target = self.target;
-                    self.target = (self.target + (self.target / 4).max(1)).min(self.cap);
-                    self.phase = RampPhase::Probing;
-                } else {
-                    self.sat_since = now;
-                }
+                self.probing = Some((self.target, thr));
+                self.target = (self.target + (self.target / 4).max(1)).min(self.cap);
+                self.last_change = now;
             }
-            _ => {}
+            None => {}
         }
-        self.log_change(before, thr);
-    }
-
-    fn log_change(&self, before: (u32, RampPhase), thr: f64) {
-        if before != (self.target, self.phase) {
+        if before != self.target {
             debug!(
-                from = before.0,
+                from = before,
                 to = self.target,
-                phase = ?self.phase,
                 thr_mib_s = thr / 1048576.0,
                 "connection target changed"
             );
         }
     }
 
+    /// 429 / 503 / refused connections: drop below the current level and stay there
+    /// for this download (and remember it for the host).
     fn throttle(&mut self, live: u32, now: Instant) {
-        self.target = live.saturating_sub(1).max(1);
-        self.cap = self.cap.min(self.target);
-        self.prev_target = self.target;
-        if self.phase != RampPhase::Fixed {
-            self.phase = RampPhase::Saturated;
+        self.target = live.saturating_sub(1).max(1).min(self.target);
+        self.cap = self.target;
+        self.probing = None;
+        self.last_change = now;
+        self.throttled = true;
+        debug!(to = self.target, "throttled; lowering connection target");
+    }
+
+    /// What to remember for the host after this download.
+    fn learned(&self, completed: bool, previous: Option<u32>) -> Option<Option<u32>> {
+        if self.throttled {
+            Some(Some(self.cap))
+        } else if completed {
+            // A clean download from a host with a learned limit earns one more slot.
+            previous.map(|p| {
+                if p + 1 >= self.policy_cap {
+                    None
+                } else {
+                    Some(p + 1)
+                }
+            })
         } else {
-            self.target = self.cap;
+            None
         }
-        self.sat_since = now;
     }
 }
 
@@ -1393,16 +1383,30 @@ async fn engine(
     let mut workers: HashMap<WorkerId, WorkerInfo> = HashMap::new();
     let mut next_w: WorkerId = PROBE_WORKER + 1;
     let now = Instant::now();
+    let host = host_key(&ctx.url);
+    let learned = if ctx.resumable {
+        journal_host_cap(journal, &host).await
+    } else {
+        None
+    };
     let mut ramp = Ramp::new(
         if ctx.resumable {
             policy.max_connections
         } else {
             1
         },
+        learned,
         policy.adaptive && ctx.resumable,
         now,
         sh.table().claimed_bytes(),
     );
+    if let Some(l) = learned {
+        debug!(
+            host,
+            learned = l,
+            "starting at the connection count learned for this host"
+        );
+    }
     let mut latency = ctx.latency.max(0.001);
     let mut backoffs: Vec<Instant> = Vec::new();
     let mut fault_streak = 0u32;
@@ -1487,16 +1491,19 @@ async fn engine(
         if workers.is_empty() {
             if let Some(e) = fatal.take() {
                 commit(&sh, journal, rec, RecordState::Paused).await?;
+                remember_host(journal, &host, ramp.learned(false, learned)).await;
                 return Err(e);
             }
             if stopping {
                 commit(&sh, journal, rec, RecordState::Paused).await?;
+                remember_host(journal, &host, ramp.learned(false, learned)).await;
                 return Ok(EngineEnd::Stopped {
                     durable: sh.table().durable_bytes(),
                 });
             }
             if sh.table().fully_written() {
                 commit(&sh, journal, rec, RecordState::Downloading).await?;
+                remember_host(journal, &host, ramp.learned(true, learned)).await;
                 return Ok(EngineEnd::Complete);
             }
             if backoffs.is_empty() && faults_no_progress >= 8 {
@@ -1539,7 +1546,13 @@ async fn engine(
                         last_fault = fault.to_string();
                         fault_streak += 1;
                         faults_no_progress += 1;
-                        let mut delay = jitter.upto(Duration::from_secs(60).min(Duration::from_millis(500) * 2u32.pow(fault_streak.min(7))));
+                        // First fault after good progress: reconnect at once (a dropped
+                        // connection is usually a one-off). Repeated faults back off.
+                        let mut delay = if fault_streak <= 1 {
+                            Duration::ZERO
+                        } else {
+                            jitter.upto(Duration::from_secs(60).min(Duration::from_millis(500) * 2u32.pow(fault_streak.min(7))))
+                        };
                         match &fault {
                             Fault::Throttled(_, ra) => {
                                 ramp.throttle(workers.len() as u32, Instant::now());
@@ -2070,6 +2083,32 @@ async fn journal_remove(j: &Arc<dyn Journal>, key: &str) -> Result<(), DownloadE
         .map_err(DownloadError::from)
 }
 
+fn host_key(url: &Url) -> String {
+    format!(
+        "{}:{}",
+        url.host_str().unwrap_or(""),
+        url.port_or_known_default().unwrap_or(0)
+    )
+}
+
+async fn journal_host_cap(j: &Arc<dyn Journal>, host: &str) -> Option<u32> {
+    let (j, host) = (j.clone(), host.to_string());
+    tokio::task::spawn_blocking(move || j.host_cap(&host))
+        .await
+        .ok()?
+        .ok()?
+}
+
+/// Best effort: losing a learned cap only costs one throttled start.
+async fn remember_host(j: &Arc<dyn Journal>, host: &str, learned: Option<Option<u32>>) {
+    let Some(cap) = learned else { return };
+    let (j, host) = (j.clone(), host.to_string());
+    let r = tokio::task::spawn_blocking(move || j.set_host_cap(&host, cap)).await;
+    if let Ok(Err(e)) = r {
+        warn!(%e, "could not store the learned connection cap");
+    }
+}
+
 /// A stable key for CLI downloads: destination directory + URL (+ explicit name).
 pub fn cli_key(dest_dir: &Path, url: &Url, file_name: Option<&str>) -> String {
     let dir = std::fs::canonicalize(dest_dir).unwrap_or_else(|_| dest_dir.to_path_buf());
@@ -2081,45 +2120,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ramp_doubles_while_gaining_then_saturates() {
+    fn starts_at_cap_or_learned_and_backs_off() {
         let t0 = Instant::now();
-        let mut r = Ramp::new(16, true, t0, 0);
-        assert_eq!(r.target, 4);
-        let mut claimed = 0u64;
-        let mut now = t0;
-        // Throughput scales with connections up to 8, then flat.
-        for _ in 0..10 {
-            now += Duration::from_secs(2);
-            claimed += 2 * 1_000_000 * u64::from(r.target.min(8));
-            r.tick(now, claimed, r.target, 0.05);
-        }
-        assert_eq!(r.target, 8);
-        assert_eq!(r.phase, RampPhase::Saturated);
-        r.throttle(8, now);
-        assert_eq!(r.target, 7);
-        assert_eq!(r.cap, 7);
+        assert_eq!(Ramp::new(16, None, true, t0, 0).target, 16);
+        assert_eq!(Ramp::new(16, Some(4), true, t0, 0).target, 4);
+        assert_eq!(Ramp::new(16, Some(40), true, t0, 0).target, 16);
+        let mut r = Ramp::new(16, None, true, t0, 0);
+        r.throttle(16, t0);
+        assert_eq!((r.target, r.cap), (15, 15));
+        r.throttle(4, t0);
+        assert_eq!((r.target, r.cap), (3, 3));
+        assert_eq!(r.learned(true, None), Some(Some(3)));
     }
 
     #[test]
-    fn resumed_bytes_are_not_counted_as_throughput() {
+    fn probes_upward_from_a_learned_cap_and_keeps_gains() {
         let t0 = Instant::now();
-        let already = 500 << 20;
-        let mut r = Ramp::new(16, true, t0, already);
-        let mut claimed = already;
+        let mut r = Ramp::new(16, Some(4), true, t0, 0);
         let mut now = t0;
-        for _ in 0..6 {
+        let mut claimed = 0u64;
+        // Throughput scales linearly with connections (per-connection throttle).
+        for _ in 0..120 {
             now += Duration::from_secs(2);
             claimed += 2 * 1_000_000 * u64::from(r.target);
             r.tick(now, claimed, r.target, 0.05);
         }
-        assert_eq!(r.target, 16, "linear scaling must ramp to the cap");
+        assert!(r.target > 4, "never probed up: {}", r.target);
+        // A clean finish from a learned host earns one more slot next time.
+        assert_eq!(r.learned(true, Some(4)), Some(Some(5)));
+        assert_eq!(r.learned(true, Some(15)), Some(None));
     }
 
     #[test]
-    fn fixed_mode_stays_at_cap() {
-        let mut r = Ramp::new(8, false, Instant::now(), 0);
+    fn fixed_mode_never_moves() {
+        let t0 = Instant::now();
+        let mut r = Ramp::new(8, Some(2), false, t0, 0);
         assert_eq!(r.target, 8);
-        r.tick(Instant::now() + Duration::from_secs(10), 1, 8, 0.1);
+        r.tick(t0 + Duration::from_secs(100), 1, 8, 0.1);
         assert_eq!(r.target, 8);
     }
 

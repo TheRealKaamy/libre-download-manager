@@ -3,6 +3,7 @@ name = "rdm-cli"
 description = "rdm-cli: reference-compatible switches and modern subcommands"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

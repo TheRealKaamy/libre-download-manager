@@ -3,6 +3,7 @@ name = "rdm-platform"
 description = "OS integration: tray, notifications, autostart, power, connectivity, clipboard"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

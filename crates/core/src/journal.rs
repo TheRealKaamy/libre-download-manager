@@ -94,12 +94,23 @@ pub trait Journal: Send + Sync + 'static {
     fn load(&self, key: &str) -> Result<Option<JournalRecord>, JournalError>;
     fn commit(&self, rec: &JournalRecord) -> Result<(), JournalError>;
     fn remove(&self, key: &str) -> Result<(), JournalError>;
+
+    /// Connection cap learned for a host (`host:port`), if still valid.
+    fn host_cap(&self, _host: &str) -> Result<Option<u32>, JournalError> {
+        Ok(None)
+    }
+
+    /// Remember (`Some`) or forget (`None`) a host's connection cap.
+    fn set_host_cap(&self, _host: &str, _cap: Option<u32>) -> Result<(), JournalError> {
+        Ok(())
+    }
 }
 
 /// In-memory journal for tests.
 #[derive(Debug, Default)]
 pub struct MemJournal {
     recs: Mutex<HashMap<String, JournalRecord>>,
+    hosts: Mutex<HashMap<String, u32>>,
 }
 
 impl Journal for MemJournal {
@@ -126,6 +137,26 @@ impl Journal for MemJournal {
             .lock()
             .map_err(|e| JournalError::Storage(e.to_string()))?;
         g.remove(key);
+        Ok(())
+    }
+
+    fn host_cap(&self, host: &str) -> Result<Option<u32>, JournalError> {
+        let g = self
+            .hosts
+            .lock()
+            .map_err(|e| JournalError::Storage(e.to_string()))?;
+        Ok(g.get(host).copied())
+    }
+
+    fn set_host_cap(&self, host: &str, cap: Option<u32>) -> Result<(), JournalError> {
+        let mut g = self
+            .hosts
+            .lock()
+            .map_err(|e| JournalError::Storage(e.to_string()))?;
+        match cap {
+            Some(c) => g.insert(host.to_string(), c),
+            None => g.remove(host),
+        };
         Ok(())
     }
 }

@@ -379,7 +379,42 @@ impl Journal for Catalog {
             .map_err(st)?;
         Ok(())
     }
+
+    fn host_cap(&self, host: &str) -> Result<Option<u32>, JournalError> {
+        let conn = self.lock()?;
+        let cap: Option<i64> = conn
+            .query_row(
+                "SELECT host_cap FROM host_state WHERE host = ?1 AND cap_expires_at > ?2",
+                params![host, now_unix()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(st)?
+            .flatten();
+        Ok(cap.and_then(|c| u32::try_from(c).ok()))
+    }
+
+    fn set_host_cap(&self, host: &str, cap: Option<u32>) -> Result<(), JournalError> {
+        let conn = self.lock()?;
+        match cap {
+            Some(c) => conn.execute(
+                "INSERT INTO host_state (host, host_cap, cap_expires_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(host) DO UPDATE SET host_cap = excluded.host_cap,
+                     cap_expires_at = excluded.cap_expires_at",
+                params![host, i64::from(c), now_unix() + HOST_CAP_TTL_SECS],
+            ),
+            None => conn.execute(
+                "UPDATE host_state SET host_cap = NULL WHERE host = ?1",
+                params![host],
+            ),
+        }
+        .map_err(st)?;
+        Ok(())
+    }
 }
+
+/// How long a learned per-host connection cap is remembered.
+const HOST_CAP_TTL_SECS: i64 = 7 * 24 * 3600;
 
 #[cfg(test)]
 mod tests {
@@ -443,6 +478,18 @@ mod tests {
         assert_eq!(c.load("k1").unwrap().unwrap(), r);
         c.remove("k1").unwrap();
         assert!(c.load("k1").unwrap().is_none());
+    }
+
+    #[test]
+    fn host_caps() {
+        let c = Catalog::open_in_memory().unwrap();
+        assert_eq!(c.host_cap("h:443").unwrap(), None);
+        c.set_host_cap("h:443", Some(3)).unwrap();
+        assert_eq!(c.host_cap("h:443").unwrap(), Some(3));
+        c.set_host_cap("h:443", Some(5)).unwrap();
+        assert_eq!(c.host_cap("h:443").unwrap(), Some(5));
+        c.set_host_cap("h:443", None).unwrap();
+        assert_eq!(c.host_cap("h:443").unwrap(), None);
     }
 
     #[test]
