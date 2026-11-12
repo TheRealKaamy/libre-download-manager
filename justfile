@@ -33,7 +33,7 @@ fmt:
 
 # License / advisory / source checks (offline: uses the cached advisory DB).
 deny:
-    cargo deny check --disable-fetch
+    cargo deny --offline check
 
 # Everything CI would run: fmt check, clippy, tests, doc tests, deny, short crash run.
 check:
@@ -41,7 +41,7 @@ check:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo nextest run --workspace
     cargo test --workspace --doc -q
-    cargo deny check --disable-fetch
+    cargo deny --offline check
     {{low}} cargo xtask crash --iterations 4 --size 24MiB --rate 2MB --seed 42
 
 # Heavier allocator property test (default 20k cases).
