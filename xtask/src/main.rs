@@ -1,16 +1,419 @@
 //! `cargo xtask <command>`: project automation.
+//!
+//! - `crash`: kills downloads at random points, resumes them, compares the files
+//! - `bench`: speed benchmark against curl and aria2c, on loopback
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, bail};
+use rdm_testsrv::{Faults, Script, TestServer, content};
+use sha2::{Digest, Sha256};
 
 fn main() -> anyhow::Result<()> {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        Some("bench") => {
-            eprintln!("xtask bench: not implemented yet");
-            Ok(())
-        }
-        Some(other) => anyhow::bail!("unknown xtask command: {other}"),
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    match args.first().map(String::as_str) {
+        Some("crash") => rt.block_on(crash(&args[1..])),
+        Some("bench") => rt.block_on(bench(&args[1..])),
+        Some(other) => bail!("unknown xtask command: {other}"),
         None => {
-            eprintln!("usage: cargo xtask <bench>");
+            eprintln!("usage: cargo xtask <crash|bench> [options]   (--help per command)");
             Ok(())
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// tiny option parsing
+
+fn opt<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> anyhow::Result<T> {
+    match args.iter().position(|a| a == name) {
+        Some(i) => args
+            .get(i + 1)
+            .with_context(|| format!("{name} needs a value"))?
+            .parse()
+            .map_err(|_| anyhow::anyhow!("bad value for {name}")),
+        None => Ok(default),
+    }
+}
+
+fn flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+fn parse_size(s: &str) -> anyhow::Result<u64> {
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (n, suf) = s.split_at(split);
+    let n: u64 = n.parse()?;
+    Ok(n * match suf {
+        "" => 1,
+        "K" | "KiB" => 1 << 10,
+        "M" | "MiB" => 1 << 20,
+        "G" | "GiB" => 1 << 30,
+        "kB" => 1_000,
+        "MB" => 1_000_000,
+        "GB" => 1_000_000_000,
+        _ => bail!("bad size suffix in {s}"),
+    })
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Build rdm-cli and return the binary path.
+fn build_cli(release: bool) -> anyhow::Result<PathBuf> {
+    let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    c.current_dir(workspace_root())
+        .args(["build", "-q", "-p", "rdm-cli"]);
+    if release {
+        c.arg("--release");
+    }
+    if !c.status()?.success() {
+        bail!("building rdm-cli failed");
+    }
+    let exe = if cfg!(windows) {
+        "rdm-cli.exe"
+    } else {
+        "rdm-cli"
+    };
+    Ok(workspace_root()
+        .join("target")
+        .join(if release { "release" } else { "debug" })
+        .join(exe))
+}
+
+fn sha256_file(p: &Path) -> anyhow::Result<[u8; 32]> {
+    let mut f = std::fs::File::open(p).with_context(|| format!("open {}", p.display()))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().into())
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn range(&mut self, lo: u64, hi: u64) -> u64 {
+        lo + self.next() % (hi - lo).max(1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// crash harness
+
+async fn crash(args: &[String]) -> anyhow::Result<()> {
+    if flag(args, "--help") {
+        eprintln!(
+            "cargo xtask crash [--iterations 20] [--size 64MiB] [--rate 2MB] [--seed N] [--release]\n\
+             Kill rdm-cli (SIGKILL / TerminateProcess) at random points, resume, and\n\
+             compare the SHA-256 with the source."
+        );
+        return Ok(());
+    }
+    let iterations: u32 = opt(args, "--iterations", 20)?;
+    let size = parse_size(&opt(args, "--size", "64MiB".to_string())?)?;
+    let rate = parse_size(&opt(args, "--rate", "2MB".to_string())?)?;
+    let default_seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos() as u64;
+    let seed: u64 = opt(args, "--seed", default_seed)?;
+    let cli = build_cli(flag(args, "--release"))?;
+    eprintln!("crash harness: {iterations} iterations, size {size}, rate {rate}/conn, seed {seed}");
+
+    let srv = TestServer::start().await?;
+    let mut rng = Rng(seed | 1);
+    let base = workspace_root().join("target").join("crash");
+    let _ = std::fs::remove_dir_all(&base);
+    // Rough single-run duration: the adaptive ramp reaches ~8-16 connections.
+    let est_ms = (size as f64 / (rate as f64 * 8.0) * 1000.0) as u64;
+    let mut failures = 0;
+    for i in 0..iterations {
+        let dir = base.join(format!("run-{i}"));
+        std::fs::create_dir_all(&dir)?;
+        let content_seed = seed.wrapping_add(u64::from(i));
+        let name = format!("c{i}.bin");
+        let url = srv.url(&format!(
+            "/file/{name}?size={size}&seed={content_seed}&rate={rate}"
+        ));
+        let state = dir.join("state");
+        let run = |q: bool| {
+            let mut c = Command::new(&cli);
+            c.args(["get", &url, "-o"])
+                .arg(&dir)
+                .arg("--state-dir")
+                .arg(&state);
+            if q {
+                c.arg("-q");
+            }
+            c.stdout(Stdio::null()).stderr(Stdio::null());
+            c
+        };
+        let kills = if i % 4 == 3 { 2 } else { 1 };
+        let mut killed_at = Vec::new();
+        for _ in 0..kills {
+            let mut child = run(true).spawn()?;
+            let wait = rng.range(50, est_ms.max(100));
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            // std's kill() is SIGKILL on Unix and TerminateProcess on Windows.
+            let _ = child.kill();
+            let _ = child.wait();
+            killed_at.push(wait);
+        }
+        let t = Instant::now();
+        let status = tokio::task::spawn_blocking({
+            let mut c = run(true);
+            move || c.status()
+        })
+        .await??;
+        let out = dir.join(&name);
+        let expected = content::sha256(size, content_seed, 0);
+        let ok = status.success()
+            && out.exists()
+            && sha256_file(&out)? == expected
+            && !std::fs::read_dir(&dir)?
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".rdm-part"));
+        eprintln!(
+            "  [{i:>3}] killed at {killed_at:?} ms, resumed in {:.1}s: {}",
+            t.elapsed().as_secs_f64(),
+            if ok { "ok" } else { "FAILED" }
+        );
+        if !ok {
+            failures += 1;
+            eprintln!("        status {status}, output kept in {}", dir.display());
+        } else {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+    if failures > 0 {
+        bail!("{failures}/{iterations} crash iterations failed (seed {seed})");
+    }
+    eprintln!("all {iterations} iterations passed (seed {seed})");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// benchmark
+
+struct Row {
+    scenario: String,
+    tool: String,
+    secs: f64,
+    mib_s: f64,
+    connections: u64,
+    overfetch: i64,
+    ok: bool,
+}
+
+async fn bench(args: &[String]) -> anyhow::Result<()> {
+    if flag(args, "--help") {
+        eprintln!(
+            "cargo xtask bench [--size 64MiB] [--rate 4MB] [--latency-ms 40]\n\
+             \x20                 [--tools curl,aria2c,rdm,rdm-fixed] [--scenarios per-conn,aggregate,...]\n\
+             Loopback only (no internet traffic): testsrv simulates server conditions.\n\
+             Scenarios: per-conn (per-connection throttle), aggregate (whole-file cap),\n\
+             far (300 ms latency), flaky (every 5th response drops), slow-tail (one\n\
+             connection 20x slower), capped (max 4 connections, 503 + Retry-After).\n\
+             Writes bench-out/bench-<unix>.md and .json."
+        );
+        return Ok(());
+    }
+    let size = parse_size(&opt(args, "--size", "64MiB".to_string())?)?;
+    let rate = parse_size(&opt(args, "--rate", "4MB".to_string())?)?;
+    let latency: u64 = opt(args, "--latency-ms", 40)?;
+    let tools: Vec<String> = opt(args, "--tools", "curl,aria2c,rdm,rdm-fixed".to_string())?
+        .split(',')
+        .map(str::to_string)
+        .collect();
+    let cli = build_cli(true)?;
+    let srv = TestServer::start().await?;
+    let out_dir = workspace_root().join("bench-out");
+    let work = workspace_root().join("target").join("bench");
+    std::fs::create_dir_all(&out_dir)?;
+    let expected = content::sha256(size, 1, 0);
+    let base = format!("rate={rate}&latency_ms={latency}");
+    let none = Script::new();
+    let all_scenarios: Vec<(&str, String, Script)> = vec![
+        ("per-conn", base.clone(), none.clone()),
+        (
+            "aggregate",
+            format!("agg_rate={}&latency_ms={latency}", rate * 4),
+            none.clone(),
+        ),
+        ("far", format!("rate={rate}&latency_ms=300"), none.clone()),
+        (
+            "flaky",
+            base.clone(),
+            Script::new().every(
+                5,
+                Faults {
+                    drop_after: Some(512 << 10),
+                    ..Faults::default()
+                },
+            ),
+        ),
+        (
+            "slow-tail",
+            base.clone(),
+            Script::new().on_nth(
+                3,
+                Faults {
+                    rate: Some(rate / 20),
+                    ..Faults::default()
+                },
+            ),
+        ),
+        (
+            "capped",
+            format!("{base}&max_conns=4&retry_after=1"),
+            none.clone(),
+        ),
+    ];
+    let wanted: Vec<String> = opt(args, "--scenarios", String::new())?
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let scenarios: Vec<_> = all_scenarios
+        .into_iter()
+        .filter(|(n, _, _)| wanted.is_empty() || wanted.iter().any(|w| w == n))
+        .collect();
+    let mut rows = Vec::new();
+    for (scenario, q, script) in &scenarios {
+        for tool in &tools {
+            let _ = std::fs::remove_dir_all(&work);
+            std::fs::create_dir_all(&work)?;
+            let id = format!("{scenario}-{tool}");
+            srv.set_script(&id, script.clone());
+            let url = srv.url(&format!("/file/bench.bin?size={size}&seed=1&{q}&id={id}"));
+            let out = work.join("bench.bin");
+            let mut cmd = match tool.as_str() {
+                "curl" => {
+                    let mut c = Command::new("curl");
+                    c.args(["-sS", "-o"]).arg(&out).arg(&url);
+                    c
+                }
+                "aria2c" => {
+                    let mut c = Command::new("aria2c");
+                    c.args([
+                        "-q",
+                        "-x16",
+                        "-s16",
+                        "-k1M",
+                        "--file-allocation=none",
+                        "--allow-overwrite=true",
+                    ])
+                    .args(["--auto-file-renaming=false", "-d"])
+                    .arg(&work)
+                    .args(["-o", "bench.bin", &url]);
+                    c
+                }
+                "rdm" | "rdm-fixed" => {
+                    let mut c = Command::new(&cli);
+                    c.args(["get", &url, "-q", "-O", "bench.bin", "-o"])
+                        .arg(&work)
+                        .arg("--state-dir")
+                        .arg(work.join("state"));
+                    if tool == "rdm-fixed" {
+                        c.args(["-c", "16", "--fixed"]);
+                    }
+                    c
+                }
+                other => bail!("unknown tool {other}"),
+            };
+            cmd.stdout(Stdio::null()).stderr(Stdio::inherit());
+            let t = Instant::now();
+            let status = match tokio::task::spawn_blocking(move || cmd.status()).await? {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("  {scenario:<10} {tool:<10} skipped ({e})");
+                    continue;
+                }
+            };
+            let secs = t.elapsed().as_secs_f64();
+            let ok = status.success() && sha256_file(&out).is_ok_and(|h| h == expected);
+            let st = srv.stats(&id);
+            let row = Row {
+                scenario: scenario.to_string(),
+                tool: tool.clone(),
+                secs,
+                mib_s: size as f64 / 1048576.0 / secs,
+                connections: st.connections,
+                overfetch: st.bytes_sent as i64 - size as i64,
+                ok,
+            };
+            eprintln!(
+                "  {:<10} {:<10} {:>7.2}s {:>8.1} MiB/s  conns {:>3}  over-fetch {:>9} B  {}",
+                row.scenario,
+                row.tool,
+                row.secs,
+                row.mib_s,
+                row.connections,
+                row.overfetch,
+                if ok { "ok" } else { "FAILED" }
+            );
+            rows.push(row);
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let mut md = format!(
+        "# rdm benchmark ({stamp})\n\nLoopback testsrv, size {size} B, per-connection rate {rate} B/s, latency {latency} ms.\n\
+         `aggregate` caps the whole resource at 4× the per-connection rate; `far` uses 300 ms latency;\n\
+         `flaky` drops every 5th response after 512 KiB; `slow-tail` makes the 3rd response 20× slower;\n\
+         `capped` allows 4 concurrent responses (503 + Retry-After: 1 beyond that).\n\n\
+         | scenario | tool | seconds | MiB/s | TCP connections | over-fetch (B) | sha256 |\n|---|---|---:|---:|---:|---:|---|\n"
+    );
+    for r in &rows {
+        md.push_str(&format!(
+            "| {} | {} | {:.2} | {:.1} | {} | {} | {} |\n",
+            r.scenario,
+            r.tool,
+            r.secs,
+            r.mib_s,
+            r.connections,
+            r.overfetch,
+            if r.ok { "ok" } else { "FAIL" }
+        ));
+    }
+    let json: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({"scenario": r.scenario, "tool": r.tool, "seconds": r.secs, "mib_s": r.mib_s,
+                "connections": r.connections, "overfetch": r.overfetch, "ok": r.ok})
+        })
+        .collect();
+    std::fs::write(out_dir.join(format!("bench-{stamp}.md")), &md)?;
+    std::fs::write(
+        out_dir.join(format!("bench-{stamp}.json")),
+        serde_json::to_string_pretty(&json)?,
+    )?;
+    println!("{md}");
+    if rows.iter().any(|r| !r.ok) {
+        bail!("some benchmark runs produced wrong output");
+    }
+    Ok(())
 }
