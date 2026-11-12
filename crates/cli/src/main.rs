@@ -2,6 +2,18 @@
 //! engine in-process, without the app.
 
 use std::io::{IsTerminal, Write};
+
+/// `println!` that ends the process quietly when stdout is closed (`rdm-cli ... | head`)
+/// instead of panicking.
+macro_rules! out {
+    ($($t:tt)*) => {{
+        if let Err(e) = writeln!(std::io::stdout().lock(), $($t)*)
+            && e.kind() == std::io::ErrorKind::BrokenPipe
+        {
+            std::process::exit(0);
+        }
+    }};
+}
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -369,7 +381,7 @@ async fn get(a: GetArgs) -> anyhow::Result<ExitCode> {
                     eprintln!("sha256: {}", proto::hex_encode(&h));
                 }
             }
-            println!("{}", c.path.display());
+            out!("{}", c.path.display());
             Ok(ExitCode::SUCCESS)
         }
         Outcome::Paused { durable, total } => {
@@ -536,7 +548,7 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
                     &key,
                 )?;
                 c.enqueue(row.id, id)?;
-                println!("{id}\t{url}");
+                out!("{id}\t{url}");
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -546,7 +558,7 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
                 if queue.as_ref().is_some_and(|q| *q != row.name) {
                     continue;
                 }
-                println!(
+                out!(
                     "[{}] {} queue, {} at once{}",
                     row.name,
                     row.kind,
@@ -557,7 +569,7 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
                 );
                 for id in c.queue_items(row.id)? {
                     if let Some(it) = c.item(id)? {
-                        println!(
+                        out!(
                             "  {:>5}  {:<11} {}{}",
                             it.id,
                             it.status.as_str(),
