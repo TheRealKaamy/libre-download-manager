@@ -42,8 +42,9 @@ pub mod io_gate {
 /// Default pace for verification reads (bytes/s).
 pub const VERIFY_READ_RATE: u64 = 256 << 20;
 
-/// Free-space margin required beyond the file size.
-pub const SPACE_MARGIN: u64 = 64 << 20;
+/// Free space that must remain after the file is fully written. Filling a volume to
+/// the last megabytes destabilizes the whole system, so we refuse earlier.
+pub const SPACE_MARGIN: u64 = 512 << 20;
 
 /// Suffix of in-progress files next to the destination.
 pub const PART_SUFFIX: &str = ".rdm-part";

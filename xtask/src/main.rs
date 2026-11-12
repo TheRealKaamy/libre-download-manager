@@ -74,7 +74,9 @@ fn guard_size(args: &[String], size: u64, dir: &Path) -> anyhow::Result<()> {
         );
     }
     std::fs::create_dir_all(dir)?;
-    rdm_core::storage::check_space(dir, size).context("not enough free space for this run")?;
+    // Leave plenty of room for the rest of the system.
+    rdm_core::storage::check_space(dir, size + (2 << 30))
+        .context("not enough free space for this run")?;
     Ok(())
 }
 
@@ -409,6 +411,7 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
             }
         }
     }
+    remove_tree_within(&work, &workspace_root().join("target"), "bench")?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
