@@ -9,11 +9,17 @@ publish.workspace = true
 
 [dependencies]
 jiff.workspace = true
+rdm-catalog.workspace = true
+rdm-core.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+rdm-testsrv.workspace = true
 
 [lints]
 workspace = true

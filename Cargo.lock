@@ -1181,10 +1181,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "jiff",
  "rdm-catalog",
  "rdm-core",
  "rdm-ipc",
+ "rdm-sched",
  "rustls",
+ "serde_json",
  "tokio",
  "tracing-subscriber",
  "url",
@@ -1251,9 +1254,15 @@ name = "rdm-sched"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "rdm-catalog",
+ "rdm-core",
+ "rdm-testsrv",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

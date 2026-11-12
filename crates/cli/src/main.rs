@@ -33,6 +33,126 @@ enum Cmd {
     /// Download a URL in-process (no host needed). Re-running the same command
     /// resumes; Ctrl-C pauses safely.
     Get(GetArgs),
+    /// Manage and run download queues.
+    #[command(subcommand)]
+    Queue(QueueCmd),
+    /// Download limits: at most MB per HOURS (sliding window).
+    #[command(subcommand)]
+    Quota(QuotaCmd),
+}
+
+#[derive(Debug, clap::Args)]
+struct StateArgs {
+    /// Directory for the catalog database (default: the per-user data dir).
+    #[arg(long, global = true)]
+    state_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+enum QueueCmd {
+    /// Add URLs to a queue.
+    Add {
+        urls: Vec<String>,
+        #[arg(short, long, default_value = "main")]
+        queue: String,
+        #[arg(short = 'o', long = "dir", default_value = ".")]
+        dir: PathBuf,
+        #[arg(short = 'O', long = "name")]
+        name: Option<String>,
+        #[arg(short = 'H', long = "header")]
+        headers: Vec<String>,
+        #[command(flatten)]
+        state: StateArgs,
+    },
+    /// List queues and their items.
+    List {
+        #[arg(short, long)]
+        queue: Option<String>,
+        #[command(flatten)]
+        state: StateArgs,
+    },
+    /// Run a queue until it finishes (Ctrl-C pauses).
+    Run {
+        #[arg(short, long, default_value = "main")]
+        queue: String,
+        /// Override the queue's simultaneous downloads.
+        #[arg(long)]
+        parallel: Option<u32>,
+        /// Wait for the queue's scheduled start time, and honor its stop time.
+        #[arg(long)]
+        scheduled: bool,
+        /// Execute RunProgram completion actions (power actions are never run by the CLI).
+        #[arg(long)]
+        run_actions: bool,
+        #[command(flatten)]
+        state: StateArgs,
+    },
+    /// Create a queue.
+    Create {
+        name: String,
+        /// Synchronization queue (re-checks files and re-downloads changed ones).
+        #[arg(long)]
+        sync: bool,
+        #[command(flatten)]
+        state: StateArgs,
+    },
+    /// Change a queue's settings.
+    Set {
+        name: String,
+        #[arg(long)]
+        parallel: Option<u32>,
+        /// Failed attempts allowed per file (0 = unlimited).
+        #[arg(long)]
+        retries: Option<u32>,
+        /// Start time HH:MM.
+        #[arg(long)]
+        start: Option<String>,
+        /// Days for --start: "daily" or e.g. "mon,wed,fri".
+        #[arg(long)]
+        days: Option<String>,
+        /// Stop time HH:MM.
+        #[arg(long)]
+        stop: Option<String>,
+        /// Sync queues: re-check every N minutes.
+        #[arg(long)]
+        sync_every: Option<i64>,
+        /// Remove the schedule.
+        #[arg(long)]
+        clear_schedule: bool,
+        #[command(flatten)]
+        state: StateArgs,
+    },
+    /// Remove an item from the list (downloaded files are not touched).
+    Remove {
+        id: i64,
+        #[command(flatten)]
+        state: StateArgs,
+    },
+    /// Move an item to a position in its queue (0 = first).
+    Move {
+        id: i64,
+        position: usize,
+        #[arg(short, long, default_value = "main")]
+        queue: String,
+        #[command(flatten)]
+        state: StateArgs,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum QuotaCmd {
+    /// Allow at most MB megabytes per HOURS hours.
+    Set {
+        mb: u64,
+        hours: u32,
+        #[command(flatten)]
+        state: StateArgs,
+    },
+    /// Remove the download limit.
+    Off {
+        #[command(flatten)]
+        state: StateArgs,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -113,6 +233,8 @@ fn main() -> ExitCode {
     };
     let r = match cli.cmd {
         Cmd::Get(a) => rt.block_on(get(a)),
+        Cmd::Queue(q) => rt.block_on(queue_cmd(q)),
+        Cmd::Quota(q) => quota_cmd(q),
     };
     match r {
         Ok(code) => code,
@@ -346,6 +468,303 @@ fn fmt_eta(d: Duration) -> String {
     } else {
         format!("{}:{:02}", s / 60, s % 60)
     }
+}
+
+// ---------------------------------------------------------------------------
+// queues
+
+fn open_catalog(state: &StateArgs) -> anyhow::Result<Arc<rdm_catalog::Catalog>> {
+    let dir = state.state_dir.clone().unwrap_or_else(data_dir);
+    let db = dir.join("catalog.db");
+    Ok(Arc::new(
+        rdm_catalog::Catalog::open(&db).with_context(|| format!("opening {}", db.display()))?,
+    ))
+}
+
+fn parse_hm(s: &str) -> anyhow::Result<jiff::civil::Time> {
+    let (h, m) = s.split_once(':').context("time must be HH:MM")?;
+    Ok(jiff::civil::Time::new(h.parse()?, m.parse()?, 0, 0)?)
+}
+
+fn parse_days(s: &str) -> anyhow::Result<rdm_sched::schedule::Days> {
+    use jiff::civil::Weekday::*;
+    if s.eq_ignore_ascii_case("daily") {
+        return Ok(rdm_sched::schedule::Days::Daily);
+    }
+    let mut days = Vec::new();
+    for d in s.split(',') {
+        days.push(match d.trim().to_ascii_lowercase().get(..3).unwrap_or("") {
+            "mon" => Monday,
+            "tue" => Tuesday,
+            "wed" => Wednesday,
+            "thu" => Thursday,
+            "fri" => Friday,
+            "sat" => Saturday,
+            "sun" => Sunday,
+            other => bail!("unknown day {other:?}"),
+        });
+    }
+    Ok(rdm_sched::schedule::Days::weekdays(&days))
+}
+
+fn queue_row(
+    c: &rdm_catalog::Catalog,
+    name: &str,
+) -> anyhow::Result<rdm_catalog::queues::QueueRow> {
+    c.queue_by_name(name)?
+        .with_context(|| format!("no queue named {name:?} (see `rdm-cli queue list`)"))
+}
+
+async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
+    use rdm_catalog::queues::NewItem;
+    match q {
+        QueueCmd::Add {
+            urls,
+            queue,
+            dir,
+            name,
+            headers,
+            state,
+        } => {
+            let c = open_catalog(&state)?;
+            let row = queue_row(&c, &queue)?;
+            let mut hs = Vec::new();
+            for h in &headers {
+                let (k, v) = h
+                    .split_once(':')
+                    .with_context(|| format!("bad header {h:?}"))?;
+                hs.push((k.trim().to_string(), v.trim().to_string()));
+            }
+            std::fs::create_dir_all(&dir)?;
+            let dir = std::fs::canonicalize(&dir)?;
+            for u in urls {
+                let url = Url::parse(&u).with_context(|| format!("invalid URL {u:?}"))?;
+                let stamp = jiff::Timestamp::now().as_nanosecond();
+                let key = format!("item|{stamp}|{url}");
+                let id = c.add_item(
+                    &NewItem {
+                        url: url.to_string(),
+                        dest_dir: dir.clone(),
+                        file_name: name.clone(),
+                        headers: hs.clone(),
+                        description: None,
+                        category: None,
+                    },
+                    &key,
+                )?;
+                c.enqueue(row.id, id)?;
+                println!("{id}\t{url}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        QueueCmd::List { queue, state } => {
+            let c = open_catalog(&state)?;
+            for row in c.queues()? {
+                if queue.as_ref().is_some_and(|q| *q != row.name) {
+                    continue;
+                }
+                println!(
+                    "[{}] {} queue, {} at once{}",
+                    row.name,
+                    row.kind,
+                    row.max_parallel,
+                    row.schedule_json
+                        .as_ref()
+                        .map_or(String::new(), |s| format!(", schedule {s}"))
+                );
+                for id in c.queue_items(row.id)? {
+                    if let Some(it) = c.item(id)? {
+                        println!(
+                            "  {:>5}  {:<11} {}{}",
+                            it.id,
+                            it.status.as_str(),
+                            it.url,
+                            it.last_error.map_or(String::new(), |e| format!("  ({e})"))
+                        );
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        QueueCmd::Create { name, sync, state } => {
+            let c = open_catalog(&state)?;
+            c.create_queue(&name, if sync { "sync" } else { "download" })?;
+            Ok(ExitCode::SUCCESS)
+        }
+        QueueCmd::Set {
+            name,
+            parallel,
+            retries,
+            start,
+            days,
+            stop,
+            sync_every,
+            clear_schedule,
+            state,
+        } => {
+            let c = open_catalog(&state)?;
+            let mut row = queue_row(&c, &name)?;
+            if let Some(p) = parallel {
+                row.max_parallel = p.clamp(1, 64);
+            }
+            if let Some(r) = retries {
+                row.retry_cap = (r > 0).then_some(r);
+            }
+            let mut sch: rdm_sched::schedule::Schedule = match (&row.schedule_json, clear_schedule)
+            {
+                (Some(j), false) => serde_json::from_str(j)?,
+                _ => Default::default(),
+            };
+            if let Some(t) = start {
+                let d = days
+                    .as_deref()
+                    .map(parse_days)
+                    .transpose()?
+                    .unwrap_or(rdm_sched::schedule::Days::Daily);
+                sch.start = Some((parse_hm(&t)?, d));
+            }
+            if let Some(t) = stop {
+                sch.stop = Some(parse_hm(&t)?);
+            }
+            if let Some(m) = sync_every {
+                sch.sync_every = (m > 0).then(|| jiff::SignedDuration::from_mins(m));
+            }
+            row.schedule_json = (sch != Default::default())
+                .then(|| serde_json::to_string(&sch))
+                .transpose()?;
+            c.update_queue(&row)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        QueueCmd::Remove { id, state } => {
+            let c = open_catalog(&state)?;
+            c.remove_item(id)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        QueueCmd::Move {
+            id,
+            position,
+            queue,
+            state,
+        } => {
+            let c = open_catalog(&state)?;
+            let row = queue_row(&c, &queue)?;
+            let mut order = c.queue_items(row.id)?;
+            let Some(i) = order.iter().position(|x| *x == id) else {
+                bail!("item {id} is not in queue {queue}")
+            };
+            let v = order.remove(i);
+            order.insert(position.min(order.len()), v);
+            c.set_queue_order(row.id, &order)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        QueueCmd::Run {
+            queue,
+            parallel,
+            scheduled,
+            run_actions,
+            state,
+        } => {
+            let c = open_catalog(&state)?;
+            let row = queue_row(&c, &queue)?;
+            let sch: rdm_sched::schedule::Schedule = row
+                .schedule_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or_default();
+            let (stx, srx) = watch::channel(false);
+            tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    eprintln!("\nrdm-cli: pausing the queue…");
+                    let _ = stx.send(true);
+                }
+            });
+            let mut stop_at = None;
+            if scheduled {
+                let now = jiff::Zoned::now();
+                if let Some(start) = sch.next_start(&now) {
+                    eprintln!("waiting for the scheduled start at {start}");
+                    let wait = now.duration_until(&start).unsigned_abs();
+                    let mut s = srx.clone();
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => {}
+                        _ = s.changed() => return Ok(ExitCode::from(EXIT_PAUSED)),
+                    }
+                }
+                let started = jiff::Zoned::now();
+                if let Some(stop) = sch.stop_after(&started) {
+                    eprintln!("will stop at {stop}");
+                    stop_at = Some(
+                        std::time::Instant::now() + started.duration_until(&stop).unsigned_abs(),
+                    );
+                }
+            }
+            let opts = rdm_sched::service::RunOptions {
+                stop_at,
+                max_parallel: parallel,
+                ..rdm_sched::service::RunOptions::default()
+            };
+            let s = rdm_sched::service::run_queue(c, &queue, opts, srx).await?;
+            eprintln!(
+                "completed {}, unchanged {}, failed {}{}",
+                s.completed.len(),
+                s.unchanged.len(),
+                s.failed.len(),
+                s.stopped
+                    .as_ref()
+                    .map_or(String::new(), |r| format!("; stopped: {r}"))
+            );
+            for (id, e) in &s.failed {
+                eprintln!("  failed {id}: {e}");
+            }
+            for a in &s.actions.immediate {
+                match a {
+                    rdm_sched::actions::CompletionAction::RunProgram { program, args }
+                        if run_actions =>
+                    {
+                        eprintln!("running completion program {}", program.display());
+                        let _ = rdm_sched::actions::run_program(program, args, None)?.wait();
+                    }
+                    other => eprintln!(
+                        "completion action (not run by the CLI without --run-actions): {other:?}"
+                    ),
+                }
+            }
+            if let Some((a, _)) = &s.actions.power {
+                eprintln!(
+                    "power action {a:?} skipped: the CLI never shuts down or suspends the machine"
+                );
+            }
+            Ok(if s.finished_naturally && s.failed.is_empty() {
+                ExitCode::SUCCESS
+            } else if s.stopped.is_some() {
+                ExitCode::from(EXIT_PAUSED)
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+    }
+}
+
+fn quota_cmd(q: QuotaCmd) -> anyhow::Result<ExitCode> {
+    match q {
+        QuotaCmd::Set { mb, hours, state } => {
+            let c = open_catalog(&state)?;
+            let quota = rdm_sched::quota::Quota {
+                limit_bytes: mb.saturating_mul(1_000_000),
+                window_secs: i64::from(hours.max(1)) * 3600,
+            };
+            c.set_setting(rdm_sched::service::QUOTA_KEY, &quota)?;
+        }
+        QuotaCmd::Off { state } => {
+            let c = open_catalog(&state)?;
+            c.set_setting(
+                rdm_sched::service::QUOTA_KEY,
+                &Option::<rdm_sched::quota::Quota>::None,
+            )?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
