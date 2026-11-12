@@ -320,7 +320,8 @@ async fn attempt_once(
                     {
                         info!(%e, "restarting from zero with the user's consent");
                         if let Some(rec) = journal_load(journal, &req.key).await? {
-                            let _ = std::fs::remove_file(&rec.part_path);
+                            storage::remove_owned_file(&rec.part_path)
+                                .map_err(DownloadError::Io)?;
                         }
                         journal_remove(journal, &req.key).await?;
                     }
@@ -1421,6 +1422,7 @@ async fn engine(
     let mut speed_slow = Ewma::new(5.0);
     let mut last_tick = Instant::now();
     let mut last_commit = Instant::now();
+    let mut inflight: Option<tokio::task::JoinHandle<Result<Vec<SegSnap>, DownloadError>>> = None;
 
     // Spawn the first worker from the probe/validation connection.
     let primary_ep = endpoints
@@ -1489,6 +1491,11 @@ async fn engine(
             }
         }
         if workers.is_empty() {
+            if let Some(h) = inflight.take()
+                && let Ok(Ok(snap)) = h.await
+            {
+                sh.table().mark_durable(&snap);
+            }
             if let Some(e) = fatal.take() {
                 commit(&sh, journal, rec, RecordState::Paused).await?;
                 remember_host(journal, &host, ramp.learned(false, learned)).await;
@@ -1669,9 +1676,34 @@ async fn engine(
                     v.segments = views;
                     v.connections = conns;
                 });
-                if now.duration_since(last_commit) >= policy.commit_interval {
-                    commit(&sh, journal, rec, RecordState::Downloading).await?;
-                    last_commit = Instant::now();
+                if inflight.is_none() && now.duration_since(last_commit) >= policy.commit_interval {
+                    // Periodic commits run in the background: a slow fsync (busy disk,
+                    // lots of dirty pages) must not stall work assignment.
+                    let snap = sh.table().snapshot();
+                    let mut r = rec.clone();
+                    r.state = RecordState::Downloading;
+                    r.segments = SegmentTable::coalesce(&snap);
+                    let (part, j) = (sh.part.clone(), journal.clone());
+                    inflight = Some(tokio::spawn(async move {
+                        blocking(move || part.sync_data()).await?;
+                        journal_commit(&j, &r).await?;
+                        Ok::<_, DownloadError>(snap)
+                    }));
+                }
+            }
+            done = async { match inflight.as_mut() { Some(h) => h.await, None => std::future::pending().await } }, if inflight.is_some() => {
+                inflight = None;
+                last_commit = Instant::now();
+                match done {
+                    Ok(Ok(snap)) => sh.table().mark_durable(&snap),
+                    Ok(Err(e)) => {
+                        fatal.get_or_insert(e);
+                        let _ = stop_tx.send(true);
+                    }
+                    Err(e) => {
+                        fatal.get_or_insert(DownloadError::Io(io::Error::other(e.to_string())));
+                        let _ = stop_tx.send(true);
+                    }
                 }
             }
             _ = until_stopped(&mut ext_stop), if !stopping => {

@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
+use rdm_core::storage::remove_tree_within;
 use rdm_testsrv::{Faults, Script, TestServer, content};
 use sha2::{Digest, Sha256};
 
@@ -145,7 +146,9 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
     let srv = TestServer::start().await?;
     let mut rng = Rng(seed | 1);
     let base = workspace_root().join("target").join("crash");
-    let _ = std::fs::remove_dir_all(&base);
+    let target = workspace_root().join("target");
+    std::fs::create_dir_all(&target)?;
+    remove_tree_within(&base, &target, "crash")?;
     // Rough single-run duration: the adaptive ramp reaches ~8-16 connections.
     let est_ms = (size as f64 / (rate as f64 * 8.0) * 1000.0) as u64;
     let mut failures = 0;
@@ -204,7 +207,7 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
             failures += 1;
             eprintln!("        status {status}, output kept in {}", dir.display());
         } else {
-            let _ = std::fs::remove_dir_all(&dir);
+            remove_tree_within(&dir, &base, "run-")?;
         }
     }
     if failures > 0 {
@@ -247,6 +250,7 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
         .split(',')
         .map(str::to_string)
         .collect();
+    let runs: u32 = opt(args, "--runs", 1)?;
     let cli = build_cli(true)?;
     let srv = TestServer::start().await?;
     let out_dir = workspace_root().join("bench-out");
@@ -303,78 +307,89 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
     let mut rows = Vec::new();
     for (scenario, q, script) in &scenarios {
         for tool in &tools {
-            let _ = std::fs::remove_dir_all(&work);
-            std::fs::create_dir_all(&work)?;
-            let id = format!("{scenario}-{tool}");
-            srv.set_script(&id, script.clone());
-            let url = srv.url(&format!("/file/bench.bin?size={size}&seed=1&{q}&id={id}"));
-            let out = work.join("bench.bin");
-            let mut cmd = match tool.as_str() {
-                "curl" => {
-                    let mut c = Command::new("curl");
-                    c.args(["-sS", "-o"]).arg(&out).arg(&url);
-                    c
-                }
-                "aria2c" => {
-                    let mut c = Command::new("aria2c");
-                    c.args([
-                        "-q",
-                        "-x16",
-                        "-s16",
-                        "-k1M",
-                        "--file-allocation=none",
-                        "--allow-overwrite=true",
-                    ])
-                    .args(["--auto-file-renaming=false", "-d"])
-                    .arg(&work)
-                    .args(["-o", "bench.bin", &url]);
-                    c
-                }
-                "rdm" | "rdm-fixed" => {
-                    let mut c = Command::new(&cli);
-                    c.args(["get", &url, "-q", "-O", "bench.bin", "-o"])
-                        .arg(&work)
-                        .arg("--state-dir")
-                        .arg(work.join("state"));
-                    if tool == "rdm-fixed" {
-                        c.args(["-c", "16", "--fixed"]);
+            let mut samples: Vec<Row> = Vec::new();
+            for run in 0..runs {
+                remove_tree_within(&work, &workspace_root().join("target"), "bench")?;
+                std::fs::create_dir_all(&work)?;
+                let id = format!("{scenario}-{tool}-{run}");
+                srv.set_script(&id, script.clone());
+                let url = srv.url(&format!("/file/bench.bin?size={size}&seed=1&{q}&id={id}"));
+                let out = work.join("bench.bin");
+                let mut cmd = match tool.as_str() {
+                    "curl" => {
+                        let mut c = Command::new("curl");
+                        c.args(["-sS", "-o"]).arg(&out).arg(&url);
+                        c
                     }
-                    c
-                }
-                other => bail!("unknown tool {other}"),
-            };
-            cmd.stdout(Stdio::null()).stderr(Stdio::inherit());
-            let t = Instant::now();
-            let status = match tokio::task::spawn_blocking(move || cmd.status()).await? {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("  {scenario:<10} {tool:<10} skipped ({e})");
-                    continue;
-                }
-            };
-            let secs = t.elapsed().as_secs_f64();
-            let ok = status.success() && sha256_file(&out).is_ok_and(|h| h == expected);
-            let st = srv.stats(&id);
-            let row = Row {
-                scenario: scenario.to_string(),
-                tool: tool.clone(),
-                secs,
-                mib_s: size as f64 / 1048576.0 / secs,
-                connections: st.connections,
-                overfetch: st.bytes_sent as i64 - size as i64,
-                ok,
-            };
-            eprintln!(
-                "  {:<10} {:<10} {:>7.2}s {:>8.1} MiB/s  conns {:>3}  over-fetch {:>9} B  {}",
-                row.scenario,
-                row.tool,
-                row.secs,
-                row.mib_s,
-                row.connections,
-                row.overfetch,
-                if ok { "ok" } else { "FAILED" }
-            );
-            rows.push(row);
+                    "aria2c" => {
+                        let mut c = Command::new("aria2c");
+                        c.args([
+                            "-q",
+                            "-x16",
+                            "-s16",
+                            "-k1M",
+                            "--file-allocation=none",
+                            "--allow-overwrite=true",
+                        ])
+                        .args(["--auto-file-renaming=false", "-d"])
+                        .arg(&work)
+                        .args(["-o", "bench.bin", &url]);
+                        c
+                    }
+                    "rdm" | "rdm-fixed" => {
+                        let mut c = Command::new(&cli);
+                        c.args(["get", &url, "-q", "-O", "bench.bin", "-o"])
+                            .arg(&work)
+                            .arg("--state-dir")
+                            .arg(work.join("state"));
+                        if tool == "rdm-fixed" {
+                            c.args(["-c", "16", "--fixed"]);
+                        }
+                        c
+                    }
+                    other => bail!("unknown tool {other}"),
+                };
+                cmd.stdout(Stdio::null()).stderr(Stdio::inherit());
+                let t = Instant::now();
+                let status = match tokio::task::spawn_blocking(move || cmd.status()).await? {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("  {scenario:<10} {tool:<10} skipped ({e})");
+                        continue;
+                    }
+                };
+                let secs = t.elapsed().as_secs_f64();
+                let ok = status.success() && sha256_file(&out).is_ok_and(|h| h == expected);
+                let st = srv.stats(&id);
+                let row = Row {
+                    scenario: scenario.to_string(),
+                    tool: tool.clone(),
+                    secs,
+                    mib_s: size as f64 / 1048576.0 / secs,
+                    connections: st.connections,
+                    overfetch: st.bytes_sent as i64 - size as i64,
+                    ok,
+                };
+                eprintln!(
+                    "  {:<10} {:<10} {:>7.2}s {:>8.1} MiB/s  conns {:>3}  over-fetch {:>9} B  {}",
+                    row.scenario,
+                    row.tool,
+                    row.secs,
+                    row.mib_s,
+                    row.connections,
+                    row.overfetch,
+                    if ok { "ok" } else { "FAILED" }
+                );
+                samples.push(row);
+            }
+            // Median run by time; any failed run marks the row failed.
+            let all_ok = samples.iter().all(|r| r.ok);
+            samples.sort_by(|a, b| a.secs.total_cmp(&b.secs));
+            if !samples.is_empty() {
+                let mut row = samples.swap_remove(samples.len() / 2);
+                row.ok = all_ok;
+                rows.push(row);
+            }
         }
     }
     let stamp = std::time::SystemTime::now()

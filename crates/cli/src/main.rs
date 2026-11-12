@@ -81,6 +81,12 @@ struct GetArgs {
     /// No progress output.
     #[arg(short, long)]
     quiet: bool,
+    /// Journal commit interval in ms (tuning/benchmarks).
+    #[arg(long, hide = true, default_value_t = 3000)]
+    commit_interval_ms: u64,
+    /// Per-connection write buffer in KiB (tuning/benchmarks).
+    #[arg(long, hide = true, default_value_t = 1024)]
+    buffer_kib: usize,
 }
 
 fn main() -> ExitCode {
@@ -195,6 +201,8 @@ async fn get(a: GetArgs) -> anyhow::Result<ExitCode> {
         trust_sample: a.trust_sample,
         restart_if_changed: a.restart,
         overwrite: a.overwrite,
+        commit_interval: Duration::from_millis(a.commit_interval_ms.max(200)),
+        buffer_size: a.buffer_kib.clamp(64, 16 * 1024) * 1024,
         ..Policy::default()
     };
     if let Some(p) = &a.cacert {

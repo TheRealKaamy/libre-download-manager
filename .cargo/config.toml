@@ -1,2 +1,3 @@
 [alias]
-xtask = "run --package xtask --"
+# Release: the in-process testsrv must not be the bottleneck in bench/crash runs.
+xtask = "run -q --release --package xtask --"

@@ -15,7 +15,7 @@ fn tmpdir(tag: &str) -> PathBuf {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let d = std::env::temp_dir().join(format!("rdm-dl-{tag}-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
+    rdm_core::storage::remove_tree_within(&d, &std::env::temp_dir(), "rdm-dl-").unwrap();
     std::fs::create_dir_all(&d).unwrap();
     d
 }

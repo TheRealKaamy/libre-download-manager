@@ -495,7 +495,8 @@ mod tests {
     #[test]
     fn persists_across_reopen() {
         let p = std::env::temp_dir().join(format!("rdm-catalog-test-{}.db", std::process::id()));
-        let _ = std::fs::remove_file(&p);
+        rdm_core::storage::remove_tree_within(&p, &std::env::temp_dir(), "rdm-catalog-test-")
+            .unwrap();
         {
             let c = Catalog::open(&p).unwrap();
             c.commit(&rec()).unwrap();
@@ -504,7 +505,9 @@ mod tests {
         assert_eq!(c.load("k1").unwrap().unwrap().durable_bytes(), 70);
         drop(c);
         for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", p.display()));
+            let f = PathBuf::from(format!("{}{suffix}", p.display()));
+            rdm_core::storage::remove_tree_within(&f, &std::env::temp_dir(), "rdm-catalog-test-")
+                .unwrap();
         }
     }
 }

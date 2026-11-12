@@ -11,6 +11,70 @@ pub const SPACE_MARGIN: u64 = 64 << 20;
 
 /// Suffix of in-progress files next to the destination.
 pub const PART_SUFFIX: &str = ".rdm-part";
+/// Suffix of the temporary copy used for cross-volume finalization.
+pub const TMP_SUFFIX: &str = ".rdm-tmp";
+
+// ---------------------------------------------------------------------------
+// Guarded deletion. Every delete in this codebase goes through one of these two
+// functions. They refuse rather than guess.
+
+fn refuse(path: &Path, why: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("refusing to delete {}: {why}", path.display()),
+    )
+}
+
+/// Delete a file the engine created: a regular file (not a symlink or directory)
+/// named `*.rdm-part` or `*.rdm-tmp`. Anything else is refused.
+pub fn remove_owned_file(path: &Path) -> io::Result<()> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if !(name.ends_with(PART_SUFFIX) || name.ends_with(TMP_SUFFIX)) {
+        return Err(refuse(path, "not an rdm temporary file"));
+    }
+    let md = std::fs::symlink_metadata(path)?;
+    if !md.file_type().is_file() {
+        return Err(refuse(path, "not a regular file"));
+    }
+    std::fs::remove_file(path)
+}
+
+/// Delete a directory tree for tests and tooling, only if (after resolving symlinks)
+/// it lies strictly inside `root`, its own name starts with `prefix`, and it is not
+/// itself a symlink. Missing paths are fine.
+pub fn remove_tree_within(path: &Path, root: &Path, prefix: &str) -> io::Result<()> {
+    let md = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if md.file_type().is_symlink() {
+        return Err(refuse(path, "is a symlink"));
+    }
+    if prefix.is_empty() {
+        return Err(refuse(path, "empty name prefix"));
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if !name.starts_with(prefix) {
+        return Err(refuse(
+            path,
+            &format!("name does not start with {prefix:?}"),
+        ));
+    }
+    let canon = std::fs::canonicalize(path)?;
+    let root = std::fs::canonicalize(root)?;
+    if canon == root || !canon.starts_with(&root) || canon.parent().is_none() {
+        return Err(refuse(
+            path,
+            &format!("not strictly inside {}", root.display()),
+        ));
+    }
+    if md.is_dir() {
+        std::fs::remove_dir_all(&canon)
+    } else {
+        std::fs::remove_file(&canon)
+    }
+}
 
 /// A preallocated file written with positional writes.
 #[derive(Debug)]
@@ -222,6 +286,12 @@ pub fn finalize(part: &Path, dest: &Path, overwrite: bool) -> io::Result<PathBuf
     let dir = parent_dir(dest);
     let mut target = dest.to_path_buf();
     if overwrite {
+        // Overwrite replaces regular files only, never a directory or symlink.
+        if let Ok(md) = std::fs::symlink_metadata(&target)
+            && !md.file_type().is_file()
+        {
+            return Err(refuse(&target, "overwrite target is not a regular file"));
+        }
         std::fs::rename(part, &target)?;
     } else {
         loop {
@@ -251,7 +321,7 @@ pub fn finalize(part: &Path, dest: &Path, overwrite: bool) -> io::Result<PathBuf
 /// existence check (small race window, documented).
 fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     match std::fs::hard_link(from, to) {
-        Ok(()) => std::fs::remove_file(from),
+        Ok(()) => remove_owned_file(from),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => Err(e),
         Err(_) => {
@@ -265,11 +335,11 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Cross-volume: copy to a temp name in the destination dir, sync, rename, delete.
 fn copy_across(part: &Path, dest: &Path) -> io::Result<()> {
-    let tmp = PathBuf::from(format!("{}.rdm-tmp", dest.display()));
+    let tmp = PathBuf::from(format!("{}{TMP_SUFFIX}", dest.display()));
     std::fs::copy(part, &tmp)?;
     File::open(&tmp)?.sync_all()?;
     rename_noreplace(&tmp, dest)?;
-    std::fs::remove_file(part)
+    remove_owned_file(part)
 }
 
 #[cfg(test)]
@@ -278,9 +348,52 @@ mod tests {
 
     fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("rdm-storage-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        remove_tree_within(&d, &std::env::temp_dir(), "rdm-storage-").unwrap();
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    fn cleanup(d: &Path) {
+        remove_tree_within(d, &std::env::temp_dir(), "rdm-storage-").unwrap();
+    }
+
+    #[test]
+    fn guards_refuse_unsafe_deletes() {
+        let d = tmpdir("g");
+        let keep = d.join("important.txt");
+        std::fs::write(&keep, b"x").unwrap();
+        assert!(remove_owned_file(&keep).is_err(), "non-rdm file");
+        let dir_part = d.join("dir.rdm-part");
+        std::fs::create_dir(&dir_part).unwrap();
+        assert!(remove_owned_file(&dir_part).is_err(), "directory");
+        #[cfg(unix)]
+        {
+            let link = d.join("link.rdm-part");
+            std::os::unix::fs::symlink(&keep, &link).unwrap();
+            assert!(remove_owned_file(&link).is_err(), "symlink");
+            let link_dir = d.join("rdm-storage-link");
+            std::os::unix::fs::symlink(&d, &link_dir).unwrap();
+            assert!(
+                remove_tree_within(&link_dir, &d, "rdm-").is_err(),
+                "symlinked dir"
+            );
+        }
+        // Outside the root, the root itself, or the wrong prefix: refused.
+        assert!(remove_tree_within(&d, &d, "rdm-").is_err());
+        assert!(remove_tree_within(&d, &d.join("sub"), "rdm-").is_err());
+        assert!(remove_tree_within(&d, &std::env::temp_dir(), "other-").is_err());
+        assert!(remove_tree_within(&d, &std::env::temp_dir(), "").is_err());
+        // Overwrite never replaces a directory.
+        let pp = d.join("o.rdm-part");
+        std::fs::write(&pp, b"new").unwrap();
+        std::fs::create_dir(d.join("o")).unwrap();
+        assert!(finalize(&pp, &d.join("o"), true).is_err());
+        assert!(keep.exists() && dir_part.exists() && pp.exists());
+        let real = d.join("real.rdm-part");
+        std::fs::write(&real, b"x").unwrap();
+        remove_owned_file(&real).unwrap();
+        assert!(!real.exists());
+        cleanup(&d);
     }
 
     #[test]
@@ -303,7 +416,7 @@ mod tests {
         assert_eq!(std::fs::read(&out).unwrap(), b"helloworld");
         assert_eq!(std::fs::read(&dest).unwrap(), b"existing");
         assert!(!pp.exists());
-        let _ = std::fs::remove_dir_all(&d);
+        cleanup(&d);
     }
 
     #[test]
@@ -314,6 +427,6 @@ mod tests {
         assert!(PartFile::create(&pp, Some(1)).is_err());
         let e = PartFile::create(&d.join("huge.rdm-part"), Some(u64::MAX / 2)).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::StorageFull);
-        let _ = std::fs::remove_dir_all(&d);
+        cleanup(&d);
     }
 }
