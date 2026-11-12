@@ -233,6 +233,36 @@ impl SegmentTable {
         self.segs.iter().map(|s| s.durable - s.start).sum()
     }
 
+    /// End of the contiguous written prefix `[0, n)` (input for the hash frontier).
+    pub fn contiguous_written(&self) -> u64 {
+        for s in &self.segs {
+            if s.written < s.end {
+                return s.written;
+            }
+        }
+        self.total
+    }
+
+    /// Merge runs of adjacent fully durable, unclaimed segments into one, so the table
+    /// stays small over long downloads (thousands of splits on huge files). Safe: no
+    /// worker references such segments.
+    pub fn compact(&mut self) {
+        let done = |s: &Segment| s.durable == s.end && s.claimers.is_empty();
+        let mut out: Vec<Segment> = Vec::with_capacity(self.segs.len());
+        for s in self.segs.drain(..) {
+            match out.last_mut() {
+                Some(prev) if done(prev) && done(&s) && prev.end == s.start => {
+                    prev.end = s.end;
+                    prev.cursor = s.end;
+                    prev.written = s.end;
+                    prev.durable = s.end;
+                }
+                _ => out.push(s),
+            }
+        }
+        self.segs = out;
+    }
+
     /// Every byte claimed (no network work left).
     pub fn fully_claimed(&self) -> bool {
         self.segs.iter().all(|s| s.cursor == s.end)
@@ -783,6 +813,109 @@ mod tests {
         let snap = t.snapshot();
         t.mark_durable(&snap);
         assert!(t.is_complete());
+    }
+
+    #[test]
+    fn huge_file_simulation_keeps_the_table_small() {
+        // 80 GiB with 16 connections at mixed speeds, default tunables: no bytes are
+        // stored anywhere, only offsets (like a single 80 GB archive).
+        let total: u64 = 80 << 30;
+        let mut t = SegmentTable::new(total, AllocConfig::default());
+        let workers: Vec<WorkerId> = (1..=16).collect();
+        let rate = |w: WorkerId| 2.0e6 * f64::from(1 + w % 5);
+        let est = Estimates {
+            rates: workers.iter().map(|w| (*w, rate(*w))).collect(),
+            new_rate: Some(6.0e6),
+            latency: 0.05,
+        };
+        let mut pos: std::collections::HashMap<WorkerId, (SegId, u64)> = Default::default();
+        t.assign_probe(1);
+        pos.insert(1, (1, 0));
+        let mut steps = 0u64;
+        let mut max_segments = 0;
+        while !t.fully_claimed() {
+            steps += 1;
+            for &w in &workers {
+                let Some(&(seg, p)) = pos.get(&w) else {
+                    match t.assign(w, &est, None) {
+                        Assignment::Continue { seg, from, .. }
+                        | Assignment::Race { seg, from, .. } => {
+                            pos.insert(w, (seg, from));
+                        }
+                        Assignment::Retire => {}
+                    }
+                    continue;
+                };
+                // Each step, a worker receives one second of data at its rate.
+                let n = rate(w) as u64;
+                let c = t.claim(w, seg, p, n);
+                if let Some((off, len)) = c.take {
+                    t.write_done(off, len);
+                }
+                if c.done {
+                    let end = t.segment(seg).map(|s| s.end);
+                    pos.remove(&w);
+                    if let Assignment::Continue { seg, from, .. }
+                    | Assignment::Race { seg, from, .. } = t.assign(w, &est, end)
+                    {
+                        pos.insert(w, (seg, from));
+                    }
+                } else {
+                    pos.insert(w, (seg, p + n));
+                }
+            }
+            if steps.is_multiple_of(3) {
+                let snap = t.snapshot();
+                t.mark_durable(&snap);
+                t.compact();
+            }
+            max_segments = max_segments.max(t.segments().len());
+            t.check_invariants().unwrap();
+            assert!(steps < 100_000, "did not converge");
+        }
+        let snap = t.snapshot();
+        t.mark_durable(&snap);
+        t.compact();
+        assert!(t.is_complete());
+        assert_eq!(
+            t.segments().len(),
+            1,
+            "finished table compacts to one segment"
+        );
+        assert!(max_segments <= 64, "segment table grew to {max_segments}");
+    }
+
+    #[test]
+    fn contiguous_prefix_and_compaction() {
+        let mut t = SegmentTable::new(
+            100,
+            AllocConfig {
+                min_segment: 10,
+                ..cfg()
+            },
+        );
+        t.assign_probe(1);
+        let Assignment::Continue { seg, .. } = t.assign(2, &Estimates::default(), None) else {
+            panic!()
+        };
+        t.claim(2, seg, 50, 50);
+        t.write_done(50, 50);
+        assert_eq!(t.contiguous_written(), 0);
+        t.claim(1, 1, 0, 30);
+        t.write_done(0, 30);
+        assert_eq!(t.contiguous_written(), 30);
+        t.claim(1, 1, 30, 20);
+        t.write_done(30, 20);
+        assert_eq!(t.contiguous_written(), 100);
+        let snap = t.snapshot();
+        t.mark_durable(&snap);
+        t.compact();
+        assert_eq!(t.segments().len(), 2, "claimed segments are not merged");
+        t.release(1);
+        t.release(2);
+        t.compact();
+        assert_eq!(t.segments().len(), 1);
+        t.check_invariants().unwrap();
     }
 
     #[test]

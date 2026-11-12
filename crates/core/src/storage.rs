@@ -17,6 +17,13 @@ pub mod io_gate {
     pub const MAX_WRITES: usize = 4;
     /// Concurrent fsyncs across the whole process.
     pub const MAX_SYNCS: usize = 1;
+    /// Concurrent bulk reads (verification) across the whole process.
+    pub const MAX_READS: usize = 1;
+    /// Process-wide memory for write buffers, in MiB. When it's exhausted, new
+    /// connections get small buffers instead of more memory.
+    pub const BUFFER_BUDGET_MIB: u32 = 256;
+    /// Buffer size used when the budget is exhausted.
+    pub const MIN_BUFFER: usize = 64 << 10;
 
     fn writes() -> &'static Semaphore {
         static S: OnceLock<Semaphore> = OnceLock::new();
@@ -26,6 +33,37 @@ pub mod io_gate {
     fn syncs() -> &'static Semaphore {
         static S: OnceLock<Semaphore> = OnceLock::new();
         S.get_or_init(|| Semaphore::new(MAX_SYNCS))
+    }
+
+    fn reads() -> &'static Semaphore {
+        static S: OnceLock<Semaphore> = OnceLock::new();
+        S.get_or_init(|| Semaphore::new(MAX_READS))
+    }
+
+    fn buffers() -> &'static Semaphore {
+        static S: OnceLock<Semaphore> = OnceLock::new();
+        S.get_or_init(|| Semaphore::new(BUFFER_BUDGET_MIB as usize))
+    }
+
+    /// Reserve buffer memory: up to `want` bytes (rounded to MiB), less if the budget
+    /// is tight, or [`MIN_BUFFER`] without a reservation when it's exhausted. Keep the
+    /// permit alive as long as the buffer.
+    pub fn buffer(want: usize) -> (Option<SemaphorePermit<'static>>, usize) {
+        let mib = u32::try_from((want >> 20).max(1)).unwrap_or(1);
+        for m in [mib, mib / 2, 1] {
+            if m == 0 {
+                continue;
+            }
+            if let Ok(p) = buffers().try_acquire_many(m) {
+                return (Some(p), (m as usize) << 20);
+            }
+        }
+        (None, MIN_BUFFER)
+    }
+
+    /// Wait for the bulk-read slot.
+    pub async fn read() -> Option<SemaphorePermit<'static>> {
+        reads().acquire().await.ok()
     }
 
     /// Wait for a write slot. The semaphores are never closed, so this can't fail.
@@ -38,9 +76,6 @@ pub mod io_gate {
         syncs().acquire().await.ok()
     }
 }
-
-/// Default pace for verification reads (bytes/s).
-pub const VERIFY_READ_RATE: u64 = 256 << 20;
 
 /// Free space that must remain after the file is fully written. Filling a volume to
 /// the last megabytes destabilizes the whole system, so we refuse earlier.
@@ -189,26 +224,27 @@ impl PartFile {
         full_sync(&self.file)
     }
 
-    /// SHA-256 of the first `len` bytes, reading at most `max_rate` bytes/s so a
-    /// verification pass never saturates the disk (0 = unpaced).
-    pub fn sha256(&self, len: u64, max_rate: u64) -> io::Result<[u8; 32]> {
-        let mut h = Sha256::new();
-        let mut buf = vec![0u8; 1 << 20];
-        let mut off = 0;
-        let start = std::time::Instant::now();
-        while off < len {
-            let n = ((len - off) as usize).min(buf.len());
+    /// Feed bytes `[from, to)` into `h`. Pacing is adaptive, never a fixed MB/s cap:
+    /// reads served quickly (page cache, fast SSDs) run at full speed; when a chunk
+    /// read is slow (the disk is the bottleneck), we sleep as long as it took, leaving
+    /// the disk about half idle for other programs.
+    pub fn hash_range(&self, h: &mut Sha256, from: u64, to: u64) -> io::Result<()> {
+        const CHUNK: usize = 4 << 20;
+        const SLOW_READ: std::time::Duration = std::time::Duration::from_millis(15);
+        let mut buf = vec![0u8; CHUNK];
+        let mut off = from;
+        while off < to {
+            let n = ((to - off) as usize).min(CHUNK);
+            let t = std::time::Instant::now();
             self.read_at(off, &mut buf[..n])?;
+            let took = t.elapsed();
             h.update(&buf[..n]);
             off += n as u64;
-            if max_rate > 0 {
-                let due = std::time::Duration::from_secs_f64(off as f64 / max_rate as f64);
-                if let Some(wait) = due.checked_sub(start.elapsed()) {
-                    std::thread::sleep(wait);
-                }
+            if took > SLOW_READ {
+                std::thread::sleep(took.min(std::time::Duration::from_millis(200)));
             }
         }
-        Ok(h.finalize().into())
+        Ok(())
     }
 }
 
@@ -400,6 +436,37 @@ mod tests {
 
     fn cleanup(d: &Path) {
         remove_tree_within(d, &std::env::temp_dir(), "rdm-storage-").unwrap();
+    }
+
+    #[test]
+    fn hashing_in_parts_equals_whole() {
+        let d = tmpdir("h");
+        let pp = d.join("h.rdm-part");
+        let p = PartFile::create(&pp, Some(10 << 20)).unwrap();
+        let data: Vec<u8> = (0..10u32 << 20).map(|i| (i % 251) as u8).collect();
+        p.write_at(0, &data).unwrap();
+        let mut a = Sha256::new();
+        p.hash_range(&mut a, 0, 3_000_001).unwrap();
+        p.hash_range(&mut a, 3_000_001, 10 << 20).unwrap();
+        let whole: [u8; 32] = Sha256::digest(&data).into();
+        assert_eq!(<[u8; 32]>::from(a.finalize()), whole);
+        cleanup(&d);
+    }
+
+    #[test]
+    fn buffer_budget_degrades_gracefully() {
+        // Grab most of the budget, then ask for more: we get less, never an error.
+        let (held, got) = io_gate::buffer((io_gate::BUFFER_BUDGET_MIB as usize - 1) << 20);
+        assert!(held.is_some() && got >= 1 << 20);
+        let mut extra = Vec::new();
+        for _ in 0..8 {
+            extra.push(io_gate::buffer(4 << 20));
+        }
+        assert!(
+            extra
+                .iter()
+                .any(|(p, n)| p.is_none() && *n == io_gate::MIN_BUFFER)
+        );
     }
 
     #[test]

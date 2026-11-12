@@ -20,6 +20,8 @@ use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use tracing::{debug, info, warn};
 use url::Url;
 
+use sha2::{Digest, Sha256};
+
 use crate::alloc::{AllocConfig, Assignment, Estimates, SegId, SegSnap, SegmentTable, WorkerId};
 use crate::journal::{Journal, JournalError, JournalRecord, RecordState, SourceRecord};
 use crate::proto::{
@@ -27,6 +29,9 @@ use crate::proto::{
 };
 use crate::storage::{self, PartFile};
 use crate::transport::{HttpConfig, HttpConn, HttpTransport, ResponseHead, TransportError};
+
+/// Commit early after this many newly written bytes (bounded fsync bursts).
+const COMMIT_DIRTY: u64 = 512 << 20;
 
 /// Size of the sample of saved bytes that a resume asks for again, to check
 /// the file is still the same.
@@ -71,6 +76,9 @@ pub struct Policy {
     pub overwrite: bool,
     pub user_agent: String,
     pub buffer_size: usize,
+    /// Compute SHA-256 even without an expected digest (costs a full read on huge
+    /// files unless the hash frontier keeps up during the download).
+    pub compute_sha256: bool,
     pub http: HttpConfig,
 }
 
@@ -91,6 +99,7 @@ impl Default for Policy {
             overwrite: false,
             user_agent: concat!("rdm/", env!("CARGO_PKG_VERSION")).to_string(),
             buffer_size: 1 << 20,
+            compute_sha256: false,
             http: HttpConfig::default(),
         }
     }
@@ -111,7 +120,8 @@ pub enum Outcome {
 pub struct Completed {
     pub path: PathBuf,
     pub bytes: u64,
-    pub sha256: [u8; 32],
+    /// Computed only when a digest was expected or `Policy::compute_sha256` is set.
+    pub sha256: Option<[u8; 32]>,
     /// An expected digest existed and matched.
     pub verified: bool,
     /// This run resumed earlier progress.
@@ -149,6 +159,16 @@ pub enum DownloadError {
     Stalled(String),
     #[error("giving up after {attempts} attempts: {last}")]
     RetriesExhausted { attempts: u32, last: String },
+    /// The disk filled up mid-download; `run` waits for space and resumes.
+    #[error("the disk is full: {0}")]
+    DiskFull(String),
+    /// Not enough free space to start (or the volume would be left nearly full).
+    #[error("{0}")]
+    NotEnoughSpace(String),
+    #[error(
+        "the destination filesystem can't hold a file this large (FAT32, for example, is limited to 4 GiB): {0}"
+    )]
+    FileTooLarge(String),
 }
 
 impl DownloadError {
@@ -172,6 +192,8 @@ pub enum Phase {
     Completed,
     Paused,
     Retrying,
+    /// Disk full: waiting for free space, then resuming automatically.
+    WaitingForSpace,
 }
 
 /// Progress for the UI. Sent at most 5 times a second, and only while running.
@@ -265,6 +287,19 @@ pub async fn run(
                     });
                 }
             }
+            Err(DownloadError::DiskFull(why)) if !*stop.borrow() => {
+                // A full disk pauses, then resumes when space returns.
+                attempt = attempt.saturating_sub(1);
+                warn!(why, "disk full; waiting for free space");
+                progress.send_modify(|v| v.phase = Phase::WaitingForSpace);
+                if !wait_for_space(&journal, &req, stop.clone()).await? {
+                    let rec = journal_load(&journal, &req.key).await?;
+                    return Ok(Outcome::Paused {
+                        durable: rec.as_ref().map_or(0, JournalRecord::durable_bytes),
+                        total: rec.and_then(|r| r.identity.total),
+                    });
+                }
+            }
             Err(e) if e.is_transient() => {
                 return Err(DownloadError::RetriesExhausted {
                     attempts: attempt,
@@ -273,6 +308,45 @@ pub async fn run(
             }
             other => return other,
         }
+    }
+}
+
+/// Poll free space until the rest of the download fits (true) or a stop is requested
+/// (false). Polling is a single statvfs every 15 s, only while waiting.
+async fn wait_for_space(
+    journal: &Arc<dyn Journal>,
+    req: &DownloadRequest,
+    mut stop: watch::Receiver<bool>,
+) -> Result<bool, DownloadError> {
+    loop {
+        let rec = journal_load(journal, &req.key).await?;
+        let (dir, need) = match &rec {
+            Some(r) => (
+                r.part_path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| req.dest_dir.clone()),
+                r.identity
+                    .total
+                    .map_or(0, |t| t.saturating_sub(r.durable_bytes())),
+            ),
+            None => (req.dest_dir.clone(), 0),
+        };
+        if storage::check_space(&dir, need).is_ok() {
+            return Ok(true);
+        }
+        tokio::select! {
+            _ = sleep(Duration::from_secs(15)) => {}
+            _ = until_stopped(&mut stop) => return Ok(false),
+        }
+    }
+}
+
+fn map_create_error(e: io::Error) -> DownloadError {
+    match e.kind() {
+        io::ErrorKind::StorageFull => DownloadError::NotEnoughSpace(e.to_string()),
+        io::ErrorKind::FileTooLarge => DownloadError::FileTooLarge(e.to_string()),
+        _ => DownloadError::Io(e),
     }
 }
 
@@ -290,8 +364,7 @@ async fn attempt_once(
                 let sha = rec
                     .actual_sha256
                     .as_deref()
-                    .and_then(|s| <[u8; 32]>::try_from(s).ok())
-                    .unwrap_or([0; 32]);
+                    .and_then(|s| <[u8; 32]>::try_from(s).ok());
                 return Ok(Outcome::Completed(Completed {
                     path: rec.dest_path.clone(),
                     bytes: rec.identity.total.unwrap_or(0),
@@ -589,7 +662,10 @@ async fn fresh(
 
     let part = {
         let p = part_path.clone();
-        blocking(move || PartFile::create(&p, total)).await?
+        tokio::task::spawn_blocking(move || PartFile::create(&p, total))
+            .await
+            .map_err(|e| DownloadError::Io(io::Error::other(e.to_string())))?
+            .map_err(map_create_error)?
     };
     let mut rec = JournalRecord {
         key: req.key.clone(),
@@ -624,7 +700,7 @@ async fn fresh(
     };
     if total == 0 {
         drop(part);
-        return finish(rec, journal, progress, policy, false).await;
+        return finish(rec, journal, progress, policy, false, None).await;
     }
 
     let mut table = SegmentTable::new(total, policy.alloc.clone());
@@ -668,7 +744,7 @@ async fn fresh(
     )
     .await?;
     match end {
-        EngineEnd::Complete => finish(rec, journal, progress, policy, false).await,
+        EngineEnd::Complete { hash } => finish(rec, journal, progress, policy, false, hash).await,
         EngineEnd::Stopped { durable } => Ok(Outcome::Paused {
             durable,
             total: Some(total),
@@ -698,7 +774,7 @@ async fn resume(
         v.resumable = rec.resumable;
     });
     if rec.state == RecordState::Finalizing || (rec.resumable && is_fully_durable(&rec)) {
-        return finish(rec, journal, progress, policy, true).await;
+        return finish(rec, journal, progress, policy, true, None).await;
     }
     if !rec.resumable {
         return Err(DownloadError::NotResumable(
@@ -711,6 +787,15 @@ async fn resume(
         .ok_or_else(|| DownloadError::NotResumable("unknown size".into()))?;
     let table = SegmentTable::restore(total, &rec.segments, policy.alloc.clone())
         .map_err(|e| DownloadError::Protocol(format!("journal: {e}")))?;
+    // The part file is sparse: the rest still needs real space.
+    let dir = rec
+        .part_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| req.dest_dir.clone());
+    if let Err(e) = storage::check_space(&dir, total.saturating_sub(rec.durable_bytes())) {
+        return Err(DownloadError::DiskFull(e.to_string()));
+    }
     let part = {
         let p = rec.part_path.clone();
         Arc::new(blocking(move || PartFile::open(&p, Some(total))).await?)
@@ -849,7 +934,7 @@ async fn resume(
     )
     .await?;
     match end {
-        EngineEnd::Complete => finish(rec, journal, progress, policy, true).await,
+        EngineEnd::Complete { hash } => finish(rec, journal, progress, policy, true, hash).await,
         EngineEnd::Stopped { durable } => Ok(Outcome::Paused {
             durable,
             total: Some(total),
@@ -870,6 +955,7 @@ async fn finish(
     progress: &watch::Sender<DownloadView>,
     policy: &Policy,
     resumed: bool,
+    hash: Option<HashState>,
 ) -> Result<Outcome, DownloadError> {
     progress.send_modify(|v| v.phase = Phase::Finalizing);
     let total = rec.identity.total.unwrap_or(0);
@@ -883,10 +969,21 @@ async fn finish(
             "part file has {len} bytes, expected {total}"
         )));
     }
-    let sha = blocking(move || part.sha256(total, storage::VERIFY_READ_RATE)).await?;
-    rec.actual_sha256 = Some(sha.to_vec());
-    let verified = match &rec.expected_digest {
-        Some(d) if d.value != sha => {
+    // Hash only when someone asked (expected digest or policy); continue from the
+    // frontier so only the not-yet-hashed tail is read now.
+    let sha = if rec.expected_digest.is_some() || policy.compute_sha256 {
+        let (mut h, from) = hash.unwrap_or_else(|| (Sha256::new(), 0));
+        let permit = storage::io_gate::read().await;
+        let h = blocking(move || part.hash_range(&mut h, from, total).map(|()| h)).await?;
+        drop(permit);
+        let d: [u8; 32] = h.finalize().into();
+        rec.actual_sha256 = Some(d.to_vec());
+        Some(d)
+    } else {
+        None
+    };
+    let verified = match (&rec.expected_digest, sha) {
+        (Some(d), Some(sha)) if d.value != sha => {
             rec.state = RecordState::Failed;
             journal_commit(journal, &rec).await?;
             return Err(DownloadError::Integrity {
@@ -894,8 +991,8 @@ async fn finish(
                 actual: proto::hex_encode(&sha),
             });
         }
-        Some(_) => true,
-        None => false,
+        (Some(_), Some(_)) => true,
+        _ => false,
     };
     rec.state = RecordState::Finalizing;
     journal_commit(journal, &rec).await?;
@@ -965,7 +1062,7 @@ async fn stream_unknown(
     drop(permit);
     drop(part);
     rec.identity.total = Some(off);
-    finish(rec, journal, progress, policy, false).await
+    finish(rec, journal, progress, policy, false, None).await
 }
 
 // ---------------------------------------------------------------------------
@@ -989,8 +1086,11 @@ enum FirstConn {
     None,
 }
 
+/// Running SHA-256 over the contiguous prefix `[0, n)`.
+type HashState = (Sha256, u64);
+
 enum EngineEnd {
-    Complete,
+    Complete { hash: Option<HashState> },
     Stopped { durable: u64 },
 }
 
@@ -1425,6 +1525,10 @@ async fn engine(
     let mut last_tick = Instant::now();
     let mut last_commit = Instant::now();
     let mut inflight: Option<tokio::task::JoinHandle<Result<Vec<SegSnap>, DownloadError>>> = None;
+    let mut written_at_commit = sh.table().written_bytes();
+    // Hash frontier: hash the contiguous prefix while downloading.
+    let mut frontier = (rec.expected_digest.is_some() || policy.compute_sha256)
+        .then(|| tokio::spawn(hash_frontier(sh.clone())));
 
     // Spawn the first worker from the probe/validation connection.
     let primary_ep = endpoints
@@ -1496,14 +1600,22 @@ async fn engine(
             if let Some(h) = inflight.take()
                 && let Ok(Ok(snap)) = h.await
             {
-                sh.table().mark_durable(&snap);
+                let mut t = sh.table();
+                t.mark_durable(&snap);
+                t.compact();
             }
             if let Some(e) = fatal.take() {
+                if let Some(f) = frontier.take() {
+                    f.abort();
+                }
                 commit(&sh, journal, rec, RecordState::Paused).await?;
                 remember_host(journal, &host, ramp.learned(false, learned)).await;
                 return Err(e);
             }
             if stopping {
+                if let Some(f) = frontier.take() {
+                    f.abort();
+                }
                 commit(&sh, journal, rec, RecordState::Paused).await?;
                 remember_host(journal, &host, ramp.learned(false, learned)).await;
                 return Ok(EngineEnd::Stopped {
@@ -1513,7 +1625,11 @@ async fn engine(
             if sh.table().fully_written() {
                 commit(&sh, journal, rec, RecordState::Downloading).await?;
                 remember_host(journal, &host, ramp.learned(true, learned)).await;
-                return Ok(EngineEnd::Complete);
+                let hash = match frontier.take() {
+                    Some(h) => h.await.ok().flatten(),
+                    None => None,
+                };
+                return Ok(EngineEnd::Complete { hash });
             }
             if backoffs.is_empty() && faults_no_progress >= 8 {
                 commit(&sh, journal, rec, RecordState::Paused).await?;
@@ -1678,7 +1794,14 @@ async fn engine(
                     v.segments = views;
                     v.connections = conns;
                 });
-                if inflight.is_none() && now.duration_since(last_commit) >= policy.commit_interval {
+                // Commit on time, or early after COMMIT_DIRTY bytes so each fsync flushes
+                // a bounded amount (fast links would otherwise build multi-GB bursts).
+                let written_now = sh.table().written_bytes();
+                if inflight.is_none()
+                    && (now.duration_since(last_commit) >= policy.commit_interval
+                        || written_now.saturating_sub(written_at_commit) >= COMMIT_DIRTY)
+                {
+                    written_at_commit = written_now;
                     // Periodic commits run in the background: a slow fsync (busy disk,
                     // lots of dirty pages) must not stall work assignment.
                     let snap = sh.table().snapshot();
@@ -1699,7 +1822,11 @@ async fn engine(
                 inflight = None;
                 last_commit = Instant::now();
                 match done {
-                    Ok(Ok(snap)) => sh.table().mark_durable(&snap),
+                    Ok(Ok(snap)) => {
+                        let mut t = sh.table();
+                        t.mark_durable(&snap);
+                        t.compact();
+                    }
                     Ok(Err(e)) => {
                         fatal.get_or_insert(e);
                         let _ = stop_tx.send(true);
@@ -1716,6 +1843,33 @@ async fn engine(
                 let _ = stop_tx.send(true);
             }
         }
+    }
+}
+
+/// Background hashing of the contiguous written prefix. Reads at most 64 MiB per
+/// step through the read gate with adaptive pacing; returns the state when the whole
+/// file is hashed (or `None` on a read error, in which case `finish` starts over).
+async fn hash_frontier(sh: Arc<Shared>) -> Option<HashState> {
+    let mut h = Sha256::new();
+    let mut upto = 0u64;
+    loop {
+        let target = sh.table().contiguous_written();
+        if target > upto {
+            let to = target.min(upto + (64 << 20));
+            let part = sh.part.clone();
+            let permit = storage::io_gate::read().await;
+            let r =
+                tokio::task::spawn_blocking(move || part.hash_range(&mut h, upto, to).map(|()| h))
+                    .await;
+            drop(permit);
+            h = r.ok()?.ok()?;
+            upto = to;
+            continue;
+        }
+        if upto >= sh.total {
+            return Some((h, upto));
+        }
+        sleep(Duration::from_millis(500)).await;
     }
 }
 
@@ -1851,6 +2005,9 @@ async fn flush(sh: &Shared, buf: &mut Buffer) -> Result<(), WorkerEnd> {
             buf.since = None;
             Ok(())
         }
+        Ok(Err(e)) if e.kind() == io::ErrorKind::StorageFull => {
+            Err(WorkerEnd::Fatal(DownloadError::DiskFull(e.to_string())))
+        }
         Ok(Err(e)) => Err(WorkerEnd::Fatal(DownloadError::Io(e))),
         Err(e) => Err(WorkerEnd::Fatal(DownloadError::Io(io::Error::other(
             e.to_string(),
@@ -1869,7 +2026,9 @@ async fn worker(
 ) -> Result<(), WorkerEnd> {
     let mut stop = sh.stop.clone();
     let mut after: Option<u64> = None;
-    let mut buf = Buffer::new(sh.buffer_size);
+    // Buffer memory comes from one budget for the whole process.
+    let (_buf_permit, buf_cap) = storage::io_gate::buffer(sh.buffer_size);
+    let mut buf = Buffer::new(buf_cap);
     loop {
         if *stop.borrow() {
             return Ok(());
@@ -2077,7 +2236,9 @@ async fn commit(
     rec.state = state;
     rec.segments = SegmentTable::coalesce(&snap);
     journal_commit(journal, rec).await?;
-    sh.table().mark_durable(&snap);
+    let mut t = sh.table();
+    t.mark_durable(&snap);
+    t.compact();
     Ok(())
 }
 

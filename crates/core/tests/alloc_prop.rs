@@ -151,6 +151,7 @@ impl Model {
                     }
                 }
                 self.t.mark_durable(&snap);
+                self.t.compact();
                 self.persisted = SegmentTable::coalesce(&snap);
             }
             Op::Crash => {

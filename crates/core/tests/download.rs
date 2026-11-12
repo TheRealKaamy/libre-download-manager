@@ -85,6 +85,11 @@ async fn get_with(
     Run { out, view }
 }
 
+fn sha256_file(p: &std::path::Path) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(std::fs::read(p).unwrap()).into()
+}
+
 fn completed(r: &Run) -> &download::Completed {
     match &r.out {
         Ok(Outcome::Completed(c)) => c,
@@ -96,7 +101,7 @@ fn assert_content(c: &download::Completed, size: u64, seed: u64, version: u64) {
     assert_eq!(c.bytes, size);
     assert_eq!(std::fs::metadata(&c.path).unwrap().len(), size);
     assert_eq!(
-        c.sha256,
+        sha256_file(&c.path),
         content::sha256(size, seed, version),
         "content mismatch"
     );

@@ -54,6 +54,9 @@ struct GetArgs {
     /// Expected SHA-256 (hex); the download fails if it doesn't match.
     #[arg(long)]
     sha256: Option<String>,
+    /// Compute and print the SHA-256 even without an expected value.
+    #[arg(long)]
+    print_sha256: bool,
     /// Extra request header, e.g. -H 'Referer: https://example.com/'. Repeatable.
     #[arg(short = 'H', long = "header")]
     headers: Vec<String>,
@@ -201,6 +204,7 @@ async fn get(a: GetArgs) -> anyhow::Result<ExitCode> {
         trust_sample: a.trust_sample,
         restart_if_changed: a.restart,
         overwrite: a.overwrite,
+        compute_sha256: a.print_sha256,
         commit_interval: Duration::from_millis(a.commit_interval_ms.max(200)),
         buffer_size: a.buffer_kib.clamp(64, 16 * 1024) * 1024,
         ..Policy::default()
@@ -256,7 +260,9 @@ async fn get(a: GetArgs) -> anyhow::Result<ExitCode> {
                     if c.verified { ", SHA-256 verified" } else { "" },
                     if c.resumed { ", resumed" } else { "" },
                 );
-                eprintln!("sha256: {}", proto::hex_encode(&c.sha256));
+                if let Some(h) = c.sha256 {
+                    eprintln!("sha256: {}", proto::hex_encode(&h));
+                }
             }
             println!("{}", c.path.display());
             Ok(ExitCode::SUCCESS)
