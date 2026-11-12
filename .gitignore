@@ -1,1 +1,7 @@
 /target
+**/*.rs.bk
+*.part
+/bench-out/
+/extension/node_modules/
+/extension/dist/
+
