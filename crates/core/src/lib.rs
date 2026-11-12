@@ -8,6 +8,7 @@
 )]
 
 pub mod alloc;
+pub mod download;
 pub mod journal;
 pub mod proto;
 pub mod storage;

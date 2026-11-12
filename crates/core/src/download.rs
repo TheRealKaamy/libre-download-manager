@@ -1,0 +1,2062 @@
+//! The download coordinator.
+//!
+//! [`run`] drives one download to completion or a graceful pause. It owns the state
+//! machine, the probe, resume validation, worker placement, the adaptive connection
+//! target, journal commits, and finalization. Workers own one connection each and
+//! stream claimed bytes into the `.part` file.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use bytes::Bytes;
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
+use tracing::{debug, info, warn};
+use url::Url;
+
+use crate::alloc::{AllocConfig, Assignment, Estimates, SegId, SegSnap, SegmentTable, WorkerId};
+use crate::journal::{Journal, JournalError, JournalRecord, RecordState, SourceRecord};
+use crate::proto::{
+    self, DigestAlgo, DigestOrigin, ExpectedDigest, Identity, IdentityDiff, parse_content_range,
+};
+use crate::storage::{self, PartFile};
+use crate::transport::{HttpConfig, HttpConn, HttpTransport, ResponseHead, TransportError};
+
+/// Size of the sample of saved bytes that a resume asks for again, to check
+/// the file is still the same.
+pub const SAMPLE_BYTES: u64 = 64 << 10;
+
+/// What to download.
+#[derive(Debug, Clone)]
+pub struct DownloadRequest {
+    /// Stable journal key (the host uses its download id; the CLI derives one).
+    pub key: String,
+    pub url: Url,
+    pub dest_dir: PathBuf,
+    /// Overrides the server-suggested name.
+    pub file_name: Option<String>,
+    /// Extra headers sent with every request (Referer, Cookie and so on).
+    pub headers: Vec<(String, String)>,
+    /// Expected SHA-256 supplied by the user.
+    pub expected_sha256: Option<Vec<u8>>,
+}
+
+/// Settings for one download.
+#[derive(Debug, Clone)]
+pub struct Policy {
+    /// Cap on connections (the user setting).
+    pub max_connections: u32,
+    /// Adaptive target (default) vs fixed at the cap.
+    pub adaptive: bool,
+    pub alloc: AllocConfig,
+    pub drain_max: u64,
+    pub commit_interval: Duration,
+    pub stall_timeout: Duration,
+    pub ignore_mtime: bool,
+    pub max_redirects: u32,
+    /// Download-level attempts before giving up on transient failures.
+    pub max_attempts: u32,
+    /// Explicit consent to restart from zero when the file changed or resuming is
+    /// impossible. Without it, the engine never restarts silently.
+    pub restart_if_changed: bool,
+    /// Resume when validators changed but the overlap sample matches.
+    pub trust_sample: bool,
+    /// Replace an existing destination instead of numbering.
+    pub overwrite: bool,
+    pub user_agent: String,
+    pub buffer_size: usize,
+    pub http: HttpConfig,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            max_connections: 16,
+            adaptive: true,
+            alloc: AllocConfig::default(),
+            drain_max: 256 << 10,
+            commit_interval: Duration::from_secs(3),
+            stall_timeout: Duration::from_secs(20),
+            ignore_mtime: false,
+            max_redirects: 10,
+            max_attempts: 5,
+            restart_if_changed: false,
+            trust_sample: false,
+            overwrite: false,
+            user_agent: concat!("rdm/", env!("CARGO_PKG_VERSION")).to_string(),
+            buffer_size: 1 << 20,
+            http: HttpConfig::default(),
+        }
+    }
+}
+
+/// How a run ended without error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Completed(Completed),
+    /// Stopped on request; resumable from the journal.
+    Paused {
+        durable: u64,
+        total: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completed {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub sha256: [u8; 32],
+    /// An expected digest existed and matched.
+    pub verified: bool,
+    /// This run resumed earlier progress.
+    pub resumed: bool,
+}
+
+/// Why a download stopped. `Display` is user-facing.
+#[derive(Debug, thiserror::Error)]
+pub enum DownloadError {
+    #[error(
+        "the file on the server has changed ({0}); restart the download or refresh its address"
+    )]
+    FileChanged(String),
+    #[error("the server can't resume this download ({0}); restart it explicitly")]
+    NotResumable(String),
+    #[error("the link is gone or has expired (HTTP {0}); refresh the download address")]
+    Gone(u16),
+    #[error("the server requires authentication (HTTP {0})")]
+    Auth(u16),
+    #[error("the server answered HTTP {0}")]
+    Http(u16),
+    #[error("protocol error: {0}")]
+    Protocol(String),
+    #[error("too many redirects")]
+    Redirects,
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+    #[error("disk error: {0}")]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Journal(#[from] JournalError),
+    #[error("integrity check failed: expected SHA-256 {expected}, got {actual}")]
+    Integrity { expected: String, actual: String },
+    #[error("no progress: {0}")]
+    Stalled(String),
+    #[error("giving up after {attempts} attempts: {last}")]
+    RetriesExhausted { attempts: u32, last: String },
+}
+
+impl DownloadError {
+    /// Worth retrying the whole download.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Transport(_) | Self::Stalled(_) => true,
+            Self::Http(code) => *code == 429 || *code >= 500,
+            _ => false,
+        }
+    }
+}
+
+/// Lifecycle phase shown to the UI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Probing,
+    Downloading,
+    Finalizing,
+    Completed,
+    Paused,
+    Retrying,
+}
+
+/// Progress for the UI. Sent at most 5 times a second, and only while running.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DownloadView {
+    pub phase: Phase,
+    pub file_name: Option<String>,
+    pub total: Option<u64>,
+    pub received: u64,
+    pub durable: u64,
+    pub speed: f64,
+    pub eta: Option<Duration>,
+    pub resumable: bool,
+    pub live: u32,
+    pub target: u32,
+    pub cap: u32,
+    pub attempt: u32,
+    pub segments: Vec<SegmentView>,
+    pub connections: Vec<ConnView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentView {
+    pub start: u64,
+    pub end: u64,
+    pub cursor: u64,
+    pub durable: u64,
+    pub claimers: Vec<WorkerId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConnView {
+    pub id: WorkerId,
+    pub peer: SocketAddr,
+    pub bytes: u64,
+    pub speed: f64,
+}
+
+/// Run a download until it completes, pauses (`stop` set to `true`), or fails.
+pub async fn run(
+    req: DownloadRequest,
+    policy: Policy,
+    journal: Arc<dyn Journal>,
+    progress: watch::Sender<DownloadView>,
+    stop: watch::Receiver<bool>,
+) -> Result<Outcome, DownloadError> {
+    let transport = HttpTransport::new(policy.http.clone())?;
+    let mut attempt = 0u32;
+    let mut rng = Jitter::new();
+    // Re-resolving is allowed again whenever the previous attempt made durable progress.
+    let mut resolved_at_durable: Option<u64> = None;
+    let mut re_resolves = 0u32;
+    loop {
+        attempt += 1;
+        progress.send_modify(|v| v.attempt = attempt);
+        let r = attempt_once(&req, &policy, &journal, &transport, &progress, stop.clone()).await;
+        match r {
+            // A signed redirect target may expire mid-download: resume re-resolves the
+            // ORIGINAL URL, so try that once before reporting the link as gone.
+            Err(DownloadError::Gone(code)) if !*stop.borrow() && re_resolves < 20 => {
+                let durable = journal_load(&journal, &req.key)
+                    .await?
+                    .map_or(0, |r| r.durable_bytes());
+                if resolved_at_durable.is_some_and(|d| durable <= d) {
+                    return Err(DownloadError::Gone(code));
+                }
+                resolved_at_durable = Some(durable);
+                re_resolves += 1;
+                attempt = attempt.saturating_sub(1);
+                info!(
+                    code,
+                    durable, "link refused mid-download; re-resolving from the original URL"
+                );
+            }
+            Err(e) if e.is_transient() && attempt < policy.max_attempts && !*stop.borrow() => {
+                let cap = Duration::from_secs(600)
+                    .min(Duration::from_secs(5) * 2u32.pow(attempt.min(10)));
+                let delay = rng.upto(cap);
+                warn!(%e, attempt, ?delay, "download attempt failed; retrying");
+                progress.send_modify(|v| v.phase = Phase::Retrying);
+                let mut s = stop.clone();
+                tokio::select! {
+                    _ = sleep(delay) => {}
+                    _ = until_stopped(&mut s) => {}
+                }
+                if *stop.borrow() {
+                    let rec = journal_load(&journal, &req.key).await?;
+                    return Ok(Outcome::Paused {
+                        durable: rec.as_ref().map_or(0, JournalRecord::durable_bytes),
+                        total: rec.and_then(|r| r.identity.total),
+                    });
+                }
+            }
+            Err(e) if e.is_transient() => {
+                return Err(DownloadError::RetriesExhausted {
+                    attempts: attempt,
+                    last: e.to_string(),
+                });
+            }
+            other => return other,
+        }
+    }
+}
+
+async fn attempt_once(
+    req: &DownloadRequest,
+    policy: &Policy,
+    journal: &Arc<dyn Journal>,
+    transport: &HttpTransport,
+    progress: &watch::Sender<DownloadView>,
+    stop: watch::Receiver<bool>,
+) -> Result<Outcome, DownloadError> {
+    if let Some(rec) = journal_load(journal, &req.key).await? {
+        match rec.state {
+            RecordState::Completed if rec.dest_path.exists() => {
+                let sha = rec
+                    .actual_sha256
+                    .as_deref()
+                    .and_then(|s| <[u8; 32]>::try_from(s).ok())
+                    .unwrap_or([0; 32]);
+                return Ok(Outcome::Completed(Completed {
+                    path: rec.dest_path.clone(),
+                    bytes: rec.identity.total.unwrap_or(0),
+                    sha256: sha,
+                    verified: rec.expected_digest.is_some(),
+                    resumed: true,
+                }));
+            }
+            RecordState::Finalizing if !rec.part_path.exists() && rec.dest_path.exists() => {
+                let mut rec = rec;
+                rec.state = RecordState::Completed;
+                journal_commit(journal, &rec).await?;
+                return Box::pin(attempt_once(
+                    req, policy, journal, transport, progress, stop,
+                ))
+                .await;
+            }
+            RecordState::Completed => {
+                // The finished file was removed: start over.
+                journal_remove(journal, &req.key).await?;
+            }
+            _ if rec.part_path.exists() => {
+                match resume(req, policy, journal, transport, progress, stop.clone(), rec).await {
+                    Err(e @ (DownloadError::FileChanged(_) | DownloadError::NotResumable(_)))
+                        if policy.restart_if_changed =>
+                    {
+                        info!(%e, "restarting from zero with the user's consent");
+                        if let Some(rec) = journal_load(journal, &req.key).await? {
+                            let _ = std::fs::remove_file(&rec.part_path);
+                        }
+                        journal_remove(journal, &req.key).await?;
+                    }
+                    other => return other,
+                }
+            }
+            _ => {
+                // Journal without a part file: nothing to resume.
+                journal_remove(journal, &req.key).await?;
+            }
+        }
+    }
+    fresh(req, policy, journal, transport, progress, stop).await
+}
+
+// ---------------------------------------------------------------------------
+// probe
+
+struct Opened {
+    conn: HttpConn,
+    head: ResponseHead,
+    final_url: Url,
+    addrs: Vec<SocketAddr>,
+    latency: f64,
+}
+
+fn base_headers(req: &DownloadRequest, policy: &Policy) -> HeaderMap {
+    let mut h = HeaderMap::new();
+    if let Ok(v) = HeaderValue::from_str(&policy.user_agent) {
+        h.insert(header::USER_AGENT, v);
+    }
+    h.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
+    // Ranges of a compressed response don't line up with the file's bytes, so
+    // always ask for the file as it is.
+    h.insert(
+        header::ACCEPT_ENCODING,
+        HeaderValue::from_static("identity"),
+    );
+    for (k, v) in &req.headers {
+        if let (Ok(k), Ok(v)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
+        ) {
+            if k == header::ACCEPT_ENCODING || k == header::RANGE || k == header::HOST {
+                continue;
+            }
+            h.insert(k, v);
+        }
+    }
+    if let Some(auth) = basic_auth_from_url(&req.url) {
+        h.insert(header::AUTHORIZATION, auth);
+    }
+    h
+}
+
+fn basic_auth_from_url(url: &Url) -> Option<HeaderValue> {
+    if url.username().is_empty() {
+        return None;
+    }
+    let user = String::from_utf8(proto::percent_decode_bytes(url.username())).ok()?;
+    let pass = String::from_utf8(proto::percent_decode_bytes(url.password().unwrap_or(""))).ok()?;
+    let token = base64_encode(format!("{user}:{pass}").as_bytes());
+    HeaderValue::from_str(&format!("Basic {token}")).ok()
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in input.chunks(3) {
+        let b = [
+            c[0],
+            c.get(1).copied().unwrap_or(0),
+            c.get(2).copied().unwrap_or(0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// GET with redirects. Credentials are dropped when a redirect goes to another site.
+async fn open(
+    transport: &HttpTransport,
+    url: &Url,
+    headers: &HeaderMap,
+    max_redirects: u32,
+) -> Result<Opened, DownloadError> {
+    let mut url = url.clone();
+    let mut headers = headers.clone();
+    let origin = url.origin();
+    for _ in 0..=max_redirects {
+        let addrs = transport.resolve(&url).await?;
+        let t0 = Instant::now();
+        let mut conn = None;
+        let mut last = None;
+        for a in &addrs {
+            match transport.connect(&url, *a).await {
+                Ok(c) => {
+                    conn = Some(c);
+                    break;
+                }
+                Err(e) => last = Some(e),
+            }
+        }
+        let Some(mut conn) = conn else {
+            return Err(last.map_or(
+                DownloadError::Protocol("no address".into()),
+                DownloadError::from,
+            ));
+        };
+        let head = conn.get(&url, &headers).await?;
+        let latency = t0.elapsed().as_secs_f64();
+        if head.status.is_redirection()
+            && let Some(loc) = head.header(header::LOCATION) {
+                let next = url
+                    .join(loc)
+                    .map_err(|e| DownloadError::Protocol(format!("bad Location: {e}")))?;
+                debug!(from = %url, to = %next, status = %head.status, "redirect");
+                conn.abandon();
+                if next.origin() != origin {
+                    headers.remove(header::AUTHORIZATION);
+                    headers.remove(header::COOKIE);
+                }
+                url = next;
+                continue;
+            }
+        return Ok(Opened {
+            conn,
+            head,
+            final_url: url,
+            addrs,
+            latency,
+        });
+    }
+    Err(DownloadError::Redirects)
+}
+
+fn status_error(status: StatusCode) -> DownloadError {
+    match status.as_u16() {
+        401 | 407 => DownloadError::Auth(status.as_u16()),
+        403 | 404 | 410 => DownloadError::Gone(status.as_u16()),
+        s => DownloadError::Http(s),
+    }
+}
+
+fn expected_digest(req: &DownloadRequest, head: &ResponseHead) -> Option<ExpectedDigest> {
+    if let Some(v) = &req.expected_sha256 {
+        return Some(ExpectedDigest {
+            algo: DigestAlgo::Sha256,
+            value: v.clone(),
+            origin: DigestOrigin::User,
+        });
+    }
+    if let Some(v) = head
+        .headers
+        .get("repr-digest")
+        .and_then(|v| v.to_str().ok())
+        .and_then(proto::parse_digest_field)
+    {
+        return Some(ExpectedDigest {
+            algo: DigestAlgo::Sha256,
+            value: v,
+            origin: DigestOrigin::ReprDigest,
+        });
+    }
+    if head.status == StatusCode::OK
+        && let Some(v) = head
+            .headers
+            .get("content-digest")
+            .and_then(|v| v.to_str().ok())
+            .and_then(proto::parse_digest_field)
+        {
+            return Some(ExpectedDigest {
+                algo: DigestAlgo::Sha256,
+                value: v,
+                origin: DigestOrigin::ContentDigest,
+            });
+        }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// fresh start
+
+async fn fresh(
+    req: &DownloadRequest,
+    policy: &Policy,
+    journal: &Arc<dyn Journal>,
+    transport: &HttpTransport,
+    progress: &watch::Sender<DownloadView>,
+    stop: watch::Receiver<bool>,
+) -> Result<Outcome, DownloadError> {
+    progress.send_modify(|v| v.phase = Phase::Probing);
+    let headers = base_headers(req, policy);
+    let mut probe_headers = headers.clone();
+    probe_headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-"));
+    let opened = open(transport, &req.url, &probe_headers, policy.max_redirects).await?;
+    let head = &opened.head;
+    let identity = Identity::from_response(head.status, &head.headers);
+
+    // Classify.
+    let (total, resumable) = match head.status {
+        StatusCode::PARTIAL_CONTENT => {
+            let cr = head
+                .header(header::CONTENT_RANGE)
+                .and_then(parse_content_range)
+                .ok_or_else(|| {
+                    DownloadError::Protocol("206 without a valid Content-Range".into())
+                })?;
+            if cr.range.map(|r| r.0) != Some(0) {
+                return Err(DownloadError::Protocol(
+                    "probe answered a range not starting at 0".into(),
+                ));
+            }
+            (
+                cr.total,
+                cr.total.is_some() && identity.content_encoding.is_none(),
+            )
+        }
+        StatusCode::OK => (identity.total, false),
+        StatusCode::RANGE_NOT_SATISFIABLE
+            if head
+                .header(header::CONTENT_RANGE)
+                .and_then(parse_content_range)
+                .and_then(|c| c.total)
+                == Some(0) =>
+        {
+            (Some(0), false)
+        }
+        s => return Err(status_error(s)),
+    };
+
+    let name = req
+        .file_name
+        .clone()
+        .or_else(|| identity.cd_filename.clone())
+        .or_else(|| proto::filename_from_url(&opened.final_url))
+        .map(|n| proto::sanitize_filename(&n))
+        .unwrap_or_else(|| "download".into());
+    std::fs::create_dir_all(&req.dest_dir)?;
+    let dest = if policy.overwrite {
+        req.dest_dir.join(&name)
+    } else {
+        storage::unique_path(&req.dest_dir, &name)
+    };
+    let part_path = storage::part_path_for(&dest);
+    progress.send_modify(|v| {
+        v.file_name = Some(name.clone());
+        v.total = total;
+        v.resumable = resumable;
+    });
+    info!(url = %opened.final_url, ?total, resumable, dest = %dest.display(), "probe accepted");
+
+    let part = {
+        let p = part_path.clone();
+        blocking(move || PartFile::create(&p, total)).await?
+    };
+    let mut rec = JournalRecord {
+        key: req.key.clone(),
+        state: RecordState::Downloading,
+        sources: vec![SourceRecord {
+            original_url: req.url.to_string(),
+            final_url: Some(opened.final_url.to_string()),
+            headers: req.headers.clone(),
+        }],
+        part_path: part_path.clone(),
+        dest_path: dest.clone(),
+        resumable,
+        identity: identity.clone(),
+        expected_digest: expected_digest(req, head),
+        actual_sha256: None,
+        segments: total
+            .filter(|t| *t > 0)
+            .map(|t| {
+                vec![SegSnap {
+                    start: 0,
+                    end: t,
+                    mark: 0,
+                }]
+            })
+            .unwrap_or_default(),
+    };
+    journal_commit(journal, &rec).await?;
+
+    let Some(total) = total else {
+        // Unknown length: one sequential stream, not resumable.
+        return stream_unknown(opened, part, rec, journal, progress, stop, policy).await;
+    };
+    if total == 0 {
+        drop(part);
+        return finish(rec, journal, progress, policy, false).await;
+    }
+
+    let mut table = SegmentTable::new(total, policy.alloc.clone());
+    let probe_assign = table.assign_probe(PROBE_WORKER);
+    let mut pol = policy.clone();
+    if !resumable {
+        // Single connection; a replacement connection could not use ranges anyway.
+        pol.max_connections = 1;
+        pol.adaptive = false;
+    }
+    let first = match probe_assign {
+        Some(Assignment::Continue { seg, from, to }) => FirstConn::Streaming {
+            conn: opened.conn,
+            active: Active {
+                seg,
+                pos: from,
+                req_end: to,
+            },
+        },
+        _ => FirstConn::Idle(opened.conn),
+    };
+    let ctx = EngineCtx {
+        url: opened.final_url.clone(),
+        addrs: opened.addrs.clone(),
+        headers,
+        identity,
+        total,
+        resumable,
+        latency: opened.latency,
+    };
+    let end = engine(
+        ctx,
+        table,
+        Arc::new(part),
+        first,
+        &pol,
+        journal,
+        &mut rec,
+        progress,
+        stop,
+    )
+    .await?;
+    match end {
+        EngineEnd::Complete => finish(rec, journal, progress, policy, false).await,
+        EngineEnd::Stopped { durable } => Ok(Outcome::Paused {
+            durable,
+            total: Some(total),
+        }),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// resume
+
+async fn resume(
+    req: &DownloadRequest,
+    policy: &Policy,
+    journal: &Arc<dyn Journal>,
+    transport: &HttpTransport,
+    progress: &watch::Sender<DownloadView>,
+    stop: watch::Receiver<bool>,
+    mut rec: JournalRecord,
+) -> Result<Outcome, DownloadError> {
+    progress.send_modify(|v| {
+        v.phase = Phase::Probing;
+        v.file_name = rec
+            .dest_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        v.total = rec.identity.total;
+        v.resumable = rec.resumable;
+    });
+    if rec.state == RecordState::Finalizing || (rec.resumable && is_fully_durable(&rec)) {
+        return finish(rec, journal, progress, policy, true).await;
+    }
+    if !rec.resumable {
+        return Err(DownloadError::NotResumable(
+            "the server did not support resuming when this download started".into(),
+        ));
+    }
+    let total = rec
+        .identity
+        .total
+        .ok_or_else(|| DownloadError::NotResumable("unknown size".into()))?;
+    let table = SegmentTable::restore(total, &rec.segments, policy.alloc.clone())
+        .map_err(|e| DownloadError::Protocol(format!("journal: {e}")))?;
+    let part = {
+        let p = rec.part_path.clone();
+        Arc::new(blocking(move || PartFile::open(&p, Some(total))).await?)
+    };
+
+    // Validating probe: re-resolve from the ORIGINAL URL (signed targets expire),
+    // asking for a sample of bytes we already have durably.
+    let (a, k) = rec
+        .segments
+        .iter()
+        .find(|s| s.mark > s.start)
+        .map(|s| (s.start, SAMPLE_BYTES.min(s.mark - s.start)))
+        .unwrap_or((0, 0));
+    let headers = base_headers(req, policy);
+    let mut ph = headers.clone();
+    let range = if k > 0 {
+        format!("bytes={a}-{}", a + k - 1)
+    } else {
+        "bytes=0-0".to_string()
+    };
+    ph.insert(
+        header::RANGE,
+        HeaderValue::from_str(&range).map_err(|e| DownloadError::Protocol(e.to_string()))?,
+    );
+    let original = rec
+        .sources
+        .first()
+        .map(|s| s.original_url.clone())
+        .unwrap_or_else(|| req.url.to_string());
+    let original = Url::parse(&original).map_err(|e| DownloadError::Protocol(e.to_string()))?;
+    let mut opened = open(transport, &original, &ph, policy.max_redirects).await?;
+    let head = opened.head.clone();
+    match head.status {
+        StatusCode::PARTIAL_CONTENT => {}
+        StatusCode::OK => {
+            opened.conn.abandon();
+            return Err(DownloadError::NotResumable(
+                "the server now ignores range requests".into(),
+            ));
+        }
+        StatusCode::RANGE_NOT_SATISFIABLE => {
+            return Err(DownloadError::FileChanged("the file is now shorter".into()));
+        }
+        s => return Err(status_error(s)),
+    }
+    let now = Identity::from_response(head.status, &head.headers);
+    let cr = head
+        .header(header::CONTENT_RANGE)
+        .and_then(parse_content_range);
+    if now.total != Some(total) {
+        return Err(DownloadError::FileChanged(format!(
+            "size was {total}, now {}",
+            now.total.map_or("unknown".to_string(), |t| t.to_string())
+        )));
+    }
+    let want_start = if k > 0 { a } else { 0 };
+    if cr.and_then(|c| c.range).map(|r| r.0) != Some(want_start) {
+        return Err(DownloadError::Protocol(
+            "server answered a different range".into(),
+        ));
+    }
+    // Read the sample (at most 64 KiB) and compare it with what we have on disk.
+    let mut sample = Vec::new();
+    while let Some(c) = timeout(policy.stall_timeout, opened.conn.chunk())
+        .await
+        .map_err(|_| DownloadError::Stalled("sample read timed out".into()))??
+    {
+        sample.extend_from_slice(&c);
+        if sample.len() as u64 > k.max(1) {
+            break;
+        }
+    }
+    let sample_match = if k > 0 {
+        let p = part.clone();
+        let local = blocking(move || {
+            let mut local = vec![0u8; k as usize];
+            p.read_at(a, &mut local).map(|()| local)
+        })
+        .await?;
+        Some(sample == local)
+    } else {
+        None
+    };
+    let diff = rec.identity.compare(&now, policy.ignore_mtime);
+    let accept = match (diff, sample_match) {
+        (IdentityDiff::Same, Some(false)) => false,
+        (IdentityDiff::Same, _) => true,
+        (IdentityDiff::NeedsSample, Some(true)) => true,
+        (IdentityDiff::NeedsSample, None) => true, // nothing durable to compare; validators agree on size
+        (IdentityDiff::ValidatorChanged, Some(true)) => policy.trust_sample,
+        _ => false,
+    };
+    if !accept {
+        let detail = match (diff, sample_match) {
+            (IdentityDiff::SizeChanged, _) => "size changed".to_string(),
+            (_, Some(true)) => {
+                "validators changed, but a sample of the downloaded data still matches".into()
+            }
+            (_, Some(false)) => "downloaded data no longer matches the server's".into(),
+            _ => "validators changed".into(),
+        };
+        return Err(DownloadError::FileChanged(detail));
+    }
+    info!(
+        durable = rec.durable_bytes(),
+        total,
+        ?diff,
+        ?sample_match,
+        "resume validated"
+    );
+    // Adopt current validators (they matched or were explicitly trusted).
+    rec.identity.etag = now.etag.or(rec.identity.etag);
+    rec.identity.last_modified = now.last_modified.or(rec.identity.last_modified);
+    if let Some(s) = rec.sources.first_mut() {
+        s.final_url = Some(opened.final_url.to_string());
+    }
+    rec.state = RecordState::Downloading;
+    journal_commit(journal, &rec).await?;
+
+    let first = if opened.conn.is_reusable() {
+        FirstConn::Idle(opened.conn)
+    } else {
+        FirstConn::None
+    };
+    let ctx = EngineCtx {
+        url: opened.final_url.clone(),
+        addrs: opened.addrs.clone(),
+        headers,
+        identity: rec.identity.clone(),
+        total,
+        resumable: true,
+        latency: opened.latency,
+    };
+    let end = engine(
+        ctx, table, part, first, policy, journal, &mut rec, progress, stop,
+    )
+    .await?;
+    match end {
+        EngineEnd::Complete => finish(rec, journal, progress, policy, true).await,
+        EngineEnd::Stopped { durable } => Ok(Outcome::Paused {
+            durable,
+            total: Some(total),
+        }),
+    }
+}
+
+fn is_fully_durable(rec: &JournalRecord) -> bool {
+    rec.identity.total.is_some_and(|t| t == rec.durable_bytes())
+}
+
+// ---------------------------------------------------------------------------
+// finalize
+
+async fn finish(
+    mut rec: JournalRecord,
+    journal: &Arc<dyn Journal>,
+    progress: &watch::Sender<DownloadView>,
+    policy: &Policy,
+    resumed: bool,
+) -> Result<Outcome, DownloadError> {
+    progress.send_modify(|v| v.phase = Phase::Finalizing);
+    let total = rec.identity.total.unwrap_or(0);
+    let part = {
+        let p = rec.part_path.clone();
+        blocking(move || PartFile::open(&p, None)).await?
+    };
+    let len = part.len()?;
+    if len != total {
+        return Err(DownloadError::Protocol(format!(
+            "part file has {len} bytes, expected {total}"
+        )));
+    }
+    let sha = blocking(move || part.sha256(total)).await?;
+    rec.actual_sha256 = Some(sha.to_vec());
+    let verified = match &rec.expected_digest {
+        Some(d) if d.value != sha => {
+            rec.state = RecordState::Failed;
+            journal_commit(journal, &rec).await?;
+            return Err(DownloadError::Integrity {
+                expected: proto::hex_encode(&d.value),
+                actual: proto::hex_encode(&sha),
+            });
+        }
+        Some(_) => true,
+        None => false,
+    };
+    rec.state = RecordState::Finalizing;
+    journal_commit(journal, &rec).await?;
+    let (pp, dp, ow) = (
+        rec.part_path.clone(),
+        rec.dest_path.clone(),
+        policy.overwrite,
+    );
+    let final_path = blocking(move || storage::finalize(&pp, &dp, ow)).await?;
+    rec.dest_path = final_path.clone();
+    rec.state = RecordState::Completed;
+    rec.segments = vec![SegSnap {
+        start: 0,
+        end: total,
+        mark: total,
+    }];
+    journal_commit(journal, &rec).await?;
+    progress.send_modify(|v| {
+        v.phase = Phase::Completed;
+        v.durable = total;
+        v.received = total;
+    });
+    info!(path = %final_path.display(), bytes = total, verified, "download complete");
+    Ok(Outcome::Completed(Completed {
+        path: final_path,
+        bytes: total,
+        sha256: sha,
+        verified,
+        resumed,
+    }))
+}
+
+/// Unknown length (chunked / close-delimited): stream sequentially.
+async fn stream_unknown(
+    mut opened: Opened,
+    part: PartFile,
+    mut rec: JournalRecord,
+    journal: &Arc<dyn Journal>,
+    progress: &watch::Sender<DownloadView>,
+    mut stop: watch::Receiver<bool>,
+    policy: &Policy,
+) -> Result<Outcome, DownloadError> {
+    progress.send_modify(|v| v.phase = Phase::Downloading);
+    let part = Arc::new(part);
+    let mut off = 0u64;
+    loop {
+        let c = tokio::select! {
+            c = timeout(policy.stall_timeout, opened.conn.chunk()) => c,
+            _ = until_stopped(&mut stop) => {
+                return Ok(Outcome::Paused { durable: 0, total: None });
+            }
+        };
+        match c.map_err(|_| DownloadError::Stalled("no data".into()))?? {
+            Some(data) => {
+                let p = part.clone();
+                let n = data.len() as u64;
+                blocking(move || p.write_at(off, &data)).await?;
+                off += n;
+                progress.send_modify(|v| v.received = off);
+            }
+            None => break,
+        }
+    }
+    let p = part.clone();
+    blocking(move || p.sync_data()).await?;
+    drop(part);
+    rec.identity.total = Some(off);
+    finish(rec, journal, progress, policy, false).await
+}
+
+// ---------------------------------------------------------------------------
+// engine: coordinator + workers
+
+const PROBE_WORKER: WorkerId = 1;
+
+struct EngineCtx {
+    url: Url,
+    addrs: Vec<SocketAddr>,
+    headers: HeaderMap,
+    identity: Identity,
+    total: u64,
+    resumable: bool,
+    latency: f64,
+}
+
+enum FirstConn {
+    Streaming { conn: HttpConn, active: Active },
+    Idle(HttpConn),
+    None,
+}
+
+enum EngineEnd {
+    Complete,
+    Stopped { durable: u64 },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Active {
+    seg: SegId,
+    pos: u64,
+    /// Exclusive end of the bytes this response will deliver.
+    req_end: u64,
+}
+
+struct Shared {
+    table: Mutex<SegmentTable>,
+    part: Arc<PartFile>,
+    url: Url,
+    headers: HeaderMap,
+    if_range: Option<HeaderValue>,
+    identity: Identity,
+    total: u64,
+    transport: HttpTransport,
+    stall: Duration,
+    drain_max: u64,
+    buffer_size: usize,
+    stop: watch::Receiver<bool>,
+    primary: SocketAddr,
+}
+
+impl Shared {
+    fn table(&self) -> MutexGuard<'_, SegmentTable> {
+        self.table.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn range_headers(&self, from: u64, to: u64) -> HeaderMap {
+        let mut h = self.headers.clone();
+        if let Ok(v) = HeaderValue::from_str(&format!("bytes={from}-{}", to - 1)) {
+            h.insert(header::RANGE, v);
+        }
+        if let Some(ir) = &self.if_range {
+            h.insert(header::IF_RANGE, ir.clone());
+        }
+        h
+    }
+
+    /// Check a range response before any byte is claimed.
+    fn validate(&self, head: &ResponseHead, from: u64, peer: SocketAddr) -> Result<u64, WorkerEnd> {
+        let primary = peer == self.primary;
+        let changed = |why: String| {
+            if primary {
+                WorkerEnd::Fatal(DownloadError::FileChanged(why))
+            } else {
+                WorkerEnd::Fault(Fault::EndpointBad(why))
+            }
+        };
+        match head.status {
+            StatusCode::PARTIAL_CONTENT => {}
+            StatusCode::OK if self.if_range.is_some() => {
+                return Err(changed("If-Range did not match".into()));
+            }
+            StatusCode::OK => return Err(WorkerEnd::Fault(Fault::NoRange)),
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+                let retry_after = head
+                    .header(header::RETRY_AFTER)
+                    .and_then(|v| v.trim().parse::<u64>().ok());
+                return Err(WorkerEnd::Fault(Fault::Throttled(
+                    head.status.as_u16(),
+                    retry_after,
+                )));
+            }
+            s if s.is_client_error() => return Err(WorkerEnd::Fatal(status_error(s))),
+            s => return Err(WorkerEnd::Fault(Fault::Transient(format!("HTTP {s}")))),
+        }
+        let cr = head
+            .header(header::CONTENT_RANGE)
+            .and_then(parse_content_range)
+            .ok_or_else(|| changed("missing Content-Range".into()))?;
+        let Some((start, end)) = cr.range else {
+            return Err(changed("unsatisfied range".into()));
+        };
+        if start != from {
+            return Err(changed(format!("asked for offset {from}, got {start}")));
+        }
+        if cr.total != Some(self.total) {
+            return Err(changed(format!("total {:?} != {}", cr.total, self.total)));
+        }
+        if head
+            .header(header::CONTENT_ENCODING)
+            .is_some_and(|e| !e.trim().eq_ignore_ascii_case("identity"))
+        {
+            return Err(changed("encoded range".into()));
+        }
+        if let (Some(want), Some(got)) = (
+            self.identity.strong_etag(),
+            head.header(header::ETAG).and_then(proto::ETag::parse),
+        )
+            && want.tag != got.tag {
+                return Err(changed("ETag changed".into()));
+            }
+        Ok(end + 1)
+    }
+}
+
+#[derive(Debug)]
+enum Fault {
+    Connect(TransportError),
+    Throttled(u16, Option<u64>),
+    Transient(String),
+    Stall,
+    NoRange,
+    EndpointBad(String),
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Fault::Connect(e) => write!(f, "{e}"),
+            Fault::Throttled(s, _) => write!(f, "server throttled (HTTP {s})"),
+            Fault::Transient(m) => write!(f, "{m}"),
+            Fault::Stall => write!(f, "connection stalled"),
+            Fault::NoRange => write!(f, "server ignored the range request"),
+            Fault::EndpointBad(m) => write!(f, "inconsistent server endpoint: {m}"),
+        }
+    }
+}
+
+enum WorkerEnd {
+    Fault(Fault),
+    Fatal(DownloadError),
+}
+
+enum Ev {
+    Ready {
+        w: WorkerId,
+        after: Option<u64>,
+        reply: oneshot::Sender<Assignment>,
+    },
+    Latency {
+        secs: f64,
+    },
+    Fault {
+        w: WorkerId,
+        fault: Fault,
+    },
+    Fatal {
+        err: DownloadError,
+    },
+    Exited {
+        w: WorkerId,
+    },
+}
+
+struct WorkerInfo {
+    ep: usize,
+    bytes: Arc<AtomicU64>,
+    last_bytes: u64,
+    rate: f64,
+    first_byte_at: Option<Instant>,
+}
+
+struct Endpoint {
+    addr: SocketAddr,
+    live: u32,
+    fails: u32,
+    quarantined_until: Option<Instant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RampPhase {
+    Ramp,
+    Probing,
+    Saturated,
+    Fixed,
+}
+
+/// Adaptive connection target.
+struct Ramp {
+    cap: u32,
+    target: u32,
+    phase: RampPhase,
+    prev_target: u32,
+    prev_thr: Option<f64>,
+    window_start: Instant,
+    window_bytes: u64,
+    sat_since: Instant,
+}
+
+const G_RAMP: f64 = 0.10;
+const G_HOLD: f64 = 0.05;
+
+impl Ramp {
+    fn new(cap: u32, adaptive: bool, now: Instant) -> Self {
+        let cap = cap.clamp(1, 32);
+        let (target, phase) = if adaptive {
+            (cap.min(2), RampPhase::Ramp)
+        } else {
+            (cap, RampPhase::Fixed)
+        };
+        Self {
+            cap,
+            target,
+            phase: if target == cap && adaptive {
+                RampPhase::Saturated
+            } else {
+                phase
+            },
+            prev_target: target,
+            prev_thr: None,
+            window_start: now,
+            window_bytes: 0,
+            sat_since: now,
+        }
+    }
+
+    fn tick(&mut self, now: Instant, claimed: u64, live: u32, latency: f64) {
+        if self.phase == RampPhase::Fixed {
+            return;
+        }
+        let w = Duration::from_secs_f64((4.0 * latency).max(2.0));
+        let el = now.duration_since(self.window_start);
+        if el < w {
+            return;
+        }
+        let thr = claimed.saturating_sub(self.window_bytes) as f64 / el.as_secs_f64();
+        let reached = live >= self.target;
+        self.window_start = now;
+        self.window_bytes = claimed;
+        match self.phase {
+            RampPhase::Ramp if reached => match self.prev_thr {
+                Some(p) if thr < p * (1.0 + G_RAMP) => {
+                    self.target = self.prev_target;
+                    self.phase = RampPhase::Saturated;
+                    self.sat_since = now;
+                }
+                _ => {
+                    self.prev_thr = Some(thr);
+                    self.prev_target = self.target;
+                    self.target = (self.target * 2).min(self.cap);
+                    if self.target == self.prev_target {
+                        self.phase = RampPhase::Saturated;
+                        self.sat_since = now;
+                    }
+                }
+            },
+            RampPhase::Probing if reached => {
+                if self.prev_thr.is_none_or(|p| thr < p * (1.0 + G_HOLD)) {
+                    self.target = self.prev_target;
+                }
+                self.phase = RampPhase::Saturated;
+                self.sat_since = now;
+            }
+            RampPhase::Saturated
+                if now.duration_since(self.sat_since) >= Duration::from_secs(60) =>
+            {
+                if self.target < self.cap && reached {
+                    self.prev_thr = Some(thr);
+                    self.prev_target = self.target;
+                    self.target = (self.target + (self.target / 4).max(1)).min(self.cap);
+                    self.phase = RampPhase::Probing;
+                } else {
+                    self.sat_since = now;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn throttle(&mut self, live: u32, now: Instant) {
+        self.target = live.saturating_sub(1).max(1);
+        self.cap = self.cap.min(self.target);
+        self.prev_target = self.target;
+        if self.phase != RampPhase::Fixed {
+            self.phase = RampPhase::Saturated;
+        } else {
+            self.target = self.cap;
+        }
+        self.sat_since = now;
+    }
+}
+
+/// Full-jitter random delays (no external RNG needed).
+struct Jitter(u64);
+
+impl Jitter {
+    fn new() -> Self {
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(7);
+        Self(seed | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn upto(&mut self, max: Duration) -> Duration {
+        let ms = max.as_millis().max(1) as u64;
+        Duration::from_millis(self.next() % ms)
+    }
+}
+
+async fn until_stopped(rx: &mut watch::Receiver<bool>) {
+    loop {
+        if *rx.borrow_and_update() {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn engine(
+    ctx: EngineCtx,
+    table: SegmentTable,
+    part: Arc<PartFile>,
+    first: FirstConn,
+    policy: &Policy,
+    journal: &Arc<dyn Journal>,
+    rec: &mut JournalRecord,
+    progress: &watch::Sender<DownloadView>,
+    mut ext_stop: watch::Receiver<bool>,
+) -> Result<EngineEnd, DownloadError> {
+    let transport = HttpTransport::new(policy.http.clone())?;
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let primary = match &first {
+        FirstConn::Streaming { conn, .. } | FirstConn::Idle(conn) => conn.peer(),
+        FirstConn::None => ctx
+            .addrs
+            .first()
+            .copied()
+            .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0))),
+    };
+    let sh = Arc::new(Shared {
+        table: Mutex::new(table),
+        part,
+        url: ctx.url.clone(),
+        headers: ctx.headers.clone(),
+        if_range: ctx
+            .identity
+            .if_range()
+            .and_then(|v| HeaderValue::from_str(&v).ok()),
+        identity: ctx.identity.clone(),
+        total: ctx.total,
+        transport,
+        stall: policy.stall_timeout,
+        drain_max: policy.drain_max,
+        buffer_size: policy.buffer_size.max(64 << 10),
+        stop: stop_rx,
+        primary,
+    });
+    let mut endpoints: Vec<Endpoint> = ctx
+        .addrs
+        .iter()
+        .map(|a| Endpoint {
+            addr: *a,
+            live: 0,
+            fails: 0,
+            quarantined_until: None,
+        })
+        .collect();
+    if !endpoints.iter().any(|e| e.addr == primary) {
+        endpoints.insert(
+            0,
+            Endpoint {
+                addr: primary,
+                live: 0,
+                fails: 0,
+                quarantined_until: None,
+            },
+        );
+    }
+    let (ev_tx, mut ev_rx) = mpsc::channel::<Ev>(256);
+    let mut workers: HashMap<WorkerId, WorkerInfo> = HashMap::new();
+    let mut next_w: WorkerId = PROBE_WORKER + 1;
+    let now = Instant::now();
+    let mut ramp = Ramp::new(
+        if ctx.resumable {
+            policy.max_connections
+        } else {
+            1
+        },
+        policy.adaptive && ctx.resumable,
+        now,
+    );
+    let mut latency = ctx.latency.max(0.001);
+    let mut backoffs: Vec<Instant> = Vec::new();
+    let mut fault_streak = 0u32;
+    let mut faults_no_progress = 0u32;
+    let mut no_range = 0u32;
+    let mut last_fault = String::new();
+    let mut fatal: Option<DownloadError> = None;
+    let mut stopping = false;
+    let mut jitter = Jitter::new();
+    let mut last_claimed = sh.table().claimed_bytes();
+    let mut speed = Ewma::new(1.0);
+    let mut speed_slow = Ewma::new(5.0);
+    let mut last_tick = Instant::now();
+    let mut last_commit = Instant::now();
+
+    // Spawn the first worker from the probe/validation connection.
+    let primary_ep = endpoints
+        .iter()
+        .position(|e| e.addr == primary)
+        .unwrap_or(0);
+    match first {
+        FirstConn::Streaming { conn, active } => {
+            spawn_worker(
+                PROBE_WORKER,
+                primary_ep,
+                &mut endpoints,
+                Some(conn),
+                Some(active),
+                &sh,
+                &ev_tx,
+                &mut workers,
+            );
+            if let Some(i) = workers.get_mut(&PROBE_WORKER) {
+                i.first_byte_at = Some(Instant::now());
+            }
+        }
+        FirstConn::Idle(conn) => {
+            spawn_worker(
+                PROBE_WORKER,
+                primary_ep,
+                &mut endpoints,
+                Some(conn),
+                None,
+                &sh,
+                &ev_tx,
+                &mut workers,
+            );
+        }
+        FirstConn::None => {}
+    }
+    progress.send_modify(|v| {
+        v.phase = Phase::Downloading;
+        v.cap = ramp.cap;
+    });
+
+    let mut tick = interval(Duration::from_millis(250));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        // Fill free slots.
+        let now = Instant::now();
+        backoffs.retain(|t| *t > now);
+        if !stopping && fatal.is_none() && faults_no_progress < 8 {
+            let est = estimates(&workers, latency);
+            loop {
+                let used = workers.len() as u32 + backoffs.len() as u32;
+                if used >= ramp.target {
+                    break;
+                }
+                let has_work = {
+                    let t = sh.table();
+                    !t.fully_claimed() && t.has_work_for_new(&est)
+                };
+                if !has_work {
+                    break;
+                }
+                let ep = choose_endpoint(&mut endpoints, now, primary_ep);
+                let w = next_w;
+                next_w += 1;
+                spawn_worker(w, ep, &mut endpoints, None, None, &sh, &ev_tx, &mut workers);
+            }
+        }
+        if workers.is_empty() {
+            if let Some(e) = fatal.take() {
+                commit(&sh, journal, rec, RecordState::Paused).await?;
+                return Err(e);
+            }
+            if stopping {
+                commit(&sh, journal, rec, RecordState::Paused).await?;
+                return Ok(EngineEnd::Stopped {
+                    durable: sh.table().durable_bytes(),
+                });
+            }
+            if sh.table().fully_written() {
+                commit(&sh, journal, rec, RecordState::Downloading).await?;
+                return Ok(EngineEnd::Complete);
+            }
+            if backoffs.is_empty() && faults_no_progress >= 8 {
+                commit(&sh, journal, rec, RecordState::Paused).await?;
+                return Err(DownloadError::Stalled(last_fault));
+            }
+        }
+
+        tokio::select! {
+            ev = ev_rx.recv() => {
+                let Some(ev) = ev else { continue };
+                match ev {
+                    Ev::Ready { w, after, reply } => {
+                        let a = if stopping || fatal.is_some() || (workers.len() as u32 > ramp.target && after.is_some()) {
+                            sh.table().release(w);
+                            Assignment::Retire
+                        } else {
+                            let est = estimates(&workers, latency);
+                            sh.table().assign(w, &est, after)
+                        };
+                        if after.is_some() {
+                            fault_streak = 0;
+                        }
+                        let _ = reply.send(a);
+                    }
+                    Ev::Latency { secs } => {
+                        latency = 0.7 * latency + 0.3 * secs;
+                    }
+                    Ev::Fault { w, fault } => {
+                        sh.table().release(w);
+                        let ep = workers.get(&w).map(|i| i.ep);
+                        debug!(w, %fault, "worker fault");
+                        last_fault = fault.to_string();
+                        fault_streak += 1;
+                        faults_no_progress += 1;
+                        let mut delay = jitter.upto(Duration::from_secs(60).min(Duration::from_millis(500) * 2u32.pow(fault_streak.min(7))));
+                        match &fault {
+                            Fault::Throttled(_, ra) => {
+                                ramp.throttle(workers.len() as u32, Instant::now());
+                                if let Some(s) = ra {
+                                    delay = delay.max(Duration::from_secs((*s).min(600)));
+                                }
+                            }
+                            Fault::Connect(e) => {
+                                if let Some(ep) = ep {
+                                    endpoints[ep].fails += 1;
+                                    if endpoints[ep].fails >= 3 {
+                                        endpoints[ep].quarantined_until = Some(Instant::now() + Duration::from_secs(300));
+                                    }
+                                }
+                                if e.is_refusal() {
+                                    ramp.throttle(workers.len() as u32, Instant::now());
+                                }
+                            }
+                            Fault::EndpointBad(why) => {
+                                if let Some(ep) = ep {
+                                    warn!(addr = %endpoints[ep].addr, why, "quarantining endpoint");
+                                    endpoints[ep].quarantined_until = Some(Instant::now() + Duration::from_secs(86_400));
+                                }
+                                delay = Duration::ZERO;
+                            }
+                            Fault::NoRange => {
+                                no_range += 1;
+                                if no_range >= 2 {
+                                    fatal = Some(DownloadError::NotResumable("the server stopped honoring range requests".into()));
+                                    let _ = stop_tx.send(true);
+                                }
+                            }
+                            Fault::Stall | Fault::Transient(_) => {}
+                        }
+                        backoffs.push(Instant::now() + delay);
+                    }
+                    Ev::Fatal { err } => {
+                        warn!(%err, "fatal download error");
+                        if fatal.is_none() {
+                            fatal = Some(err);
+                        }
+                        let _ = stop_tx.send(true);
+                    }
+                    Ev::Exited { w } => {
+                        if let Some(i) = workers.remove(&w) {
+                            endpoints[i.ep].live = endpoints[i.ep].live.saturating_sub(1);
+                        }
+                    }
+                }
+            }
+            _ = tick.tick() => {
+                let now = Instant::now();
+                let dt = now.duration_since(last_tick).as_secs_f64().max(1e-3);
+                last_tick = now;
+                for i in workers.values_mut() {
+                    let b = i.bytes.load(Ordering::Relaxed);
+                    let d = b.saturating_sub(i.last_bytes);
+                    if d > 0 && i.first_byte_at.is_none() {
+                        i.first_byte_at = Some(now);
+                    }
+                    i.last_bytes = b;
+                    let alpha = 1.0 - (-dt / 3.0f64).exp();
+                    i.rate += alpha * (d as f64 / dt - i.rate);
+                }
+                let (claimed, durable, views, total) = {
+                    let t = sh.table();
+                    let views = t.segments().iter().map(|s| SegmentView {
+                        start: s.start, end: s.end, cursor: s.cursor, durable: s.durable, claimers: s.claimers.clone(),
+                    }).collect::<Vec<_>>();
+                    (t.claimed_bytes(), t.durable_bytes(), views, t.total())
+                };
+                if claimed > last_claimed {
+                    faults_no_progress = 0;
+                }
+                let inst = claimed.saturating_sub(last_claimed) as f64 / dt;
+                last_claimed = claimed;
+                speed.update(inst, dt);
+                speed_slow.update(inst, dt);
+                ramp.tick(now, claimed, workers.len() as u32, latency);
+                let conns = workers.iter().map(|(id, i)| ConnView {
+                    id: *id,
+                    peer: endpoints[i.ep].addr,
+                    bytes: i.bytes.load(Ordering::Relaxed),
+                    speed: i.rate,
+                }).collect();
+                let eta = (speed_slow.value > 1.0).then(|| Duration::from_secs_f64(total.saturating_sub(claimed) as f64 / speed_slow.value));
+                progress.send_modify(|v| {
+                    v.received = claimed;
+                    v.durable = durable;
+                    v.speed = speed.value;
+                    v.eta = eta;
+                    v.live = workers.len() as u32;
+                    v.target = ramp.target;
+                    v.cap = ramp.cap;
+                    v.segments = views;
+                    v.connections = conns;
+                });
+                if now.duration_since(last_commit) >= policy.commit_interval {
+                    commit(&sh, journal, rec, RecordState::Downloading).await?;
+                    last_commit = Instant::now();
+                }
+            }
+            _ = until_stopped(&mut ext_stop), if !stopping => {
+                info!("stop requested; flushing and pausing");
+                stopping = true;
+                let _ = stop_tx.send(true);
+            }
+        }
+    }
+}
+
+struct Ewma {
+    tau: f64,
+    value: f64,
+}
+
+impl Ewma {
+    fn new(tau: f64) -> Self {
+        Self { tau, value: 0.0 }
+    }
+
+    fn update(&mut self, x: f64, dt: f64) {
+        let a = 1.0 - (-dt / self.tau).exp();
+        self.value += a * (x - self.value);
+    }
+}
+
+fn estimates(workers: &HashMap<WorkerId, WorkerInfo>, latency: f64) -> Estimates {
+    let now = Instant::now();
+    let rates: HashMap<WorkerId, f64> = workers
+        .iter()
+        .filter(|(_, i)| {
+            i.first_byte_at
+                .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(1))
+                && i.rate > 0.0
+        })
+        .map(|(w, i)| (*w, i.rate))
+        .collect();
+    let mut v: Vec<f64> = rates.values().copied().collect();
+    v.sort_by(f64::total_cmp);
+    let new_rate = (!v.is_empty()).then(|| v[v.len() / 2]);
+    Estimates {
+        rates,
+        new_rate,
+        latency,
+    }
+}
+
+fn choose_endpoint(eps: &mut [Endpoint], now: Instant, primary: usize) -> usize {
+    let healthy = |e: &Endpoint| e.quarantined_until.is_none_or(|t| t <= now);
+    eps.iter()
+        .enumerate()
+        .filter(|(_, e)| healthy(e))
+        .min_by_key(|(i, e)| (e.live, *i))
+        .map(|(i, _)| i)
+        .unwrap_or(primary)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_worker(
+    w: WorkerId,
+    ep: usize,
+    endpoints: &mut [Endpoint],
+    conn: Option<HttpConn>,
+    active: Option<Active>,
+    sh: &Arc<Shared>,
+    ev: &mpsc::Sender<Ev>,
+    workers: &mut HashMap<WorkerId, WorkerInfo>,
+) {
+    let bytes = Arc::new(AtomicU64::new(0));
+    endpoints[ep].live += 1;
+    workers.insert(
+        w,
+        WorkerInfo {
+            ep,
+            bytes: bytes.clone(),
+            last_bytes: 0,
+            rate: 0.0,
+            first_byte_at: None,
+        },
+    );
+    let addr = endpoints[ep].addr;
+    let sh = sh.clone();
+    let ev = ev.clone();
+    tokio::spawn(async move {
+        let r = worker(w, addr, conn, active, &sh, &ev, &bytes).await;
+        match r {
+            Ok(()) => {}
+            Err(WorkerEnd::Fault(fault)) => {
+                let _ = ev.send(Ev::Fault { w, fault }).await;
+            }
+            Err(WorkerEnd::Fatal(err)) => {
+                let _ = ev.send(Ev::Fatal { err }).await;
+            }
+        }
+        let _ = ev.send(Ev::Exited { w }).await;
+    });
+}
+
+/// A worker's write buffer: one contiguous run of claimed bytes.
+struct Buffer {
+    off: u64,
+    data: Vec<u8>,
+    since: Option<Instant>,
+    cap: usize,
+}
+
+const FLUSH_AGE: Duration = Duration::from_secs(2);
+
+impl Buffer {
+    fn new(cap: usize) -> Self {
+        Self {
+            off: 0,
+            data: Vec::with_capacity(cap),
+            since: None,
+            cap,
+        }
+    }
+
+    fn end(&self) -> u64 {
+        self.off + self.data.len() as u64
+    }
+}
+
+async fn flush(sh: &Shared, buf: &mut Buffer) -> Result<(), WorkerEnd> {
+    if buf.data.is_empty() {
+        return Ok(());
+    }
+    let off = buf.off;
+    let data = std::mem::take(&mut buf.data);
+    let len = data.len() as u64;
+    let part = sh.part.clone();
+    let r = tokio::task::spawn_blocking(move || part.write_at(off, &data).map(|()| data)).await;
+    match r {
+        Ok(Ok(mut data)) => {
+            sh.table().write_done(off, len);
+            data.clear();
+            buf.data = data;
+            buf.since = None;
+            Ok(())
+        }
+        Ok(Err(e)) => Err(WorkerEnd::Fatal(DownloadError::Io(e))),
+        Err(e) => Err(WorkerEnd::Fatal(DownloadError::Io(io::Error::other(
+            e.to_string(),
+        )))),
+    }
+}
+
+async fn worker(
+    w: WorkerId,
+    addr: SocketAddr,
+    mut conn: Option<HttpConn>,
+    mut current: Option<Active>,
+    sh: &Shared,
+    ev: &mpsc::Sender<Ev>,
+    bytes: &AtomicU64,
+) -> Result<(), WorkerEnd> {
+    let mut stop = sh.stop.clone();
+    let mut after: Option<u64> = None;
+    let mut buf = Buffer::new(sh.buffer_size);
+    loop {
+        if *stop.borrow() {
+            return Ok(());
+        }
+        let active = match current.take() {
+            Some(a) => a,
+            None => {
+                // Connect before asking for work: splits happen at connect time.
+                let t0 = Instant::now();
+                let mut fresh = false;
+                if !conn.as_ref().is_some_and(HttpConn::is_reusable) {
+                    drop(conn.take());
+                    let c = tokio::select! {
+                        r = sh.transport.connect(&sh.url, addr) => r.map_err(|e| WorkerEnd::Fault(Fault::Connect(e)))?,
+                        _ = until_stopped(&mut stop) => return Ok(()),
+                    };
+                    conn = Some(c);
+                    fresh = true;
+                }
+                let (tx, rx) = oneshot::channel();
+                if ev
+                    .send(Ev::Ready {
+                        w,
+                        after: after.take(),
+                        reply: tx,
+                    })
+                    .await
+                    .is_err()
+                {
+                    return Ok(());
+                }
+                let Ok(a) = rx.await else { return Ok(()) };
+                let (seg, from, to) = match a {
+                    Assignment::Retire => return Ok(()),
+                    Assignment::Continue { seg, from, to } | Assignment::Race { seg, from, to } => {
+                        (seg, from, to)
+                    }
+                };
+                let headers = sh.range_headers(from, to);
+                let mut attempt = 0;
+                let head = loop {
+                    let Some(c) = conn.as_mut() else {
+                        return Err(WorkerEnd::Fault(Fault::Transient("no connection".into())));
+                    };
+                    let r = tokio::select! {
+                        r = c.get(&sh.url, &headers) => r,
+                        _ = until_stopped(&mut stop) => { sh.table().release(w); return Ok(()) }
+                    };
+                    match r {
+                        Ok(h) => break h,
+                        // A kept-alive connection may have been closed by the server: reconnect once.
+                        Err(_) if !fresh && attempt == 0 => {
+                            attempt += 1;
+                            let c = sh.transport.connect(&sh.url, addr).await.map_err(|e| {
+                                sh.table().release(w);
+                                WorkerEnd::Fault(Fault::Connect(e))
+                            })?;
+                            conn = Some(c);
+                            fresh = true;
+                        }
+                        Err(e) => {
+                            sh.table().release(w);
+                            return Err(WorkerEnd::Fault(Fault::Transient(e.to_string())));
+                        }
+                    }
+                };
+                if fresh {
+                    let _ = ev
+                        .send(Ev::Latency {
+                            secs: t0.elapsed().as_secs_f64(),
+                        })
+                        .await;
+                }
+                let req_end = match sh.validate(&head, from, addr) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        if let Some(c) = conn.as_mut() {
+                            c.abandon();
+                        }
+                        sh.table().release(w);
+                        return Err(e);
+                    }
+                };
+                Active {
+                    seg,
+                    pos: from,
+                    req_end,
+                }
+            }
+        };
+
+        let Some(c) = conn.as_mut() else {
+            return Err(WorkerEnd::Fault(Fault::Transient("no connection".into())));
+        };
+        let res = stream(w, c, active, sh, &mut buf, bytes, &mut stop).await;
+        // Faults flush too: every claimed byte came from a checked response.
+        flush(sh, &mut buf).await?;
+        match res {
+            Ok(StreamEnd::RangeDone { pos }) => {
+                let surplus = active.req_end.saturating_sub(pos);
+                if surplus > sh.drain_max {
+                    c.abandon();
+                } else {
+                    // Drain the rest of this response so the connection can be reused.
+                    loop {
+                        match timeout(sh.stall, c.chunk()).await {
+                            Ok(Ok(Some(_))) => {}
+                            Ok(Ok(None)) => break,
+                            _ => {
+                                c.abandon();
+                                break;
+                            }
+                        }
+                    }
+                }
+                let seg_end = sh.table().segment(active.seg).map(|s| s.end);
+                after = seg_end;
+            }
+            Ok(StreamEnd::Stopped) => {
+                c.abandon();
+                return Ok(());
+            }
+            Err(e) => {
+                c.abandon();
+                sh.table().release(w);
+                return Err(e);
+            }
+        }
+    }
+}
+
+enum StreamEnd {
+    RangeDone { pos: u64 },
+    Stopped,
+}
+
+async fn stream(
+    w: WorkerId,
+    c: &mut HttpConn,
+    active: Active,
+    sh: &Shared,
+    buf: &mut Buffer,
+    bytes: &AtomicU64,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<StreamEnd, WorkerEnd> {
+    let mut pos = active.pos;
+    loop {
+        let r = tokio::select! {
+            r = timeout(sh.stall, c.chunk()) => r,
+            _ = until_stopped(stop) => return Ok(StreamEnd::Stopped),
+        };
+        let data: Bytes = match r {
+            Err(_) => return Err(WorkerEnd::Fault(Fault::Stall)),
+            Ok(Err(e)) => return Err(WorkerEnd::Fault(Fault::Transient(e.to_string()))),
+            Ok(Ok(None)) => {
+                if pos < active.req_end {
+                    return Err(WorkerEnd::Fault(Fault::Transient(
+                        "connection closed early".into(),
+                    )));
+                }
+                // Response ended (short 206): the rest of the segment becomes an orphan.
+                return Ok(StreamEnd::RangeDone { pos });
+            }
+            Ok(Ok(Some(d))) => d,
+        };
+        let n = data.len() as u64;
+        let claim = sh.table().claim(w, active.seg, pos, n);
+        if let Some((off, len)) = claim.take {
+            if !buf.data.is_empty() && off != buf.end() {
+                flush(sh, buf).await?;
+            }
+            if buf.data.is_empty() {
+                buf.off = off;
+                buf.since = Some(Instant::now());
+            }
+            let s = (off - pos) as usize;
+            buf.data.extend_from_slice(&data[s..s + len as usize]);
+            bytes.fetch_add(len, Ordering::Relaxed);
+            if buf.data.len() >= buf.cap || buf.since.is_some_and(|t| t.elapsed() >= FLUSH_AGE) {
+                flush(sh, buf).await?;
+            }
+        }
+        pos += n;
+        if claim.done {
+            return Ok(StreamEnd::RangeDone { pos });
+        }
+    }
+}
+
+/// Journal commit, always in this order: snapshot, sync_data, commit, mark
+/// durable. The order is what makes a crash safe: the journal never counts bytes
+/// that aren't on disk yet.
+async fn commit(
+    sh: &Shared,
+    journal: &Arc<dyn Journal>,
+    rec: &mut JournalRecord,
+    state: RecordState,
+) -> Result<(), DownloadError> {
+    let snap = sh.table().snapshot();
+    let part = sh.part.clone();
+    blocking(move || part.sync_data()).await?;
+    rec.state = state;
+    rec.segments = SegmentTable::coalesce(&snap);
+    journal_commit(journal, rec).await?;
+    sh.table().mark_durable(&snap);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// blocking helpers
+
+async fn blocking<T, F>(f: F) -> Result<T, DownloadError>
+where
+    F: FnOnce() -> io::Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| DownloadError::Io(io::Error::other(e.to_string())))?
+        .map_err(DownloadError::Io)
+}
+
+async fn journal_load(
+    j: &Arc<dyn Journal>,
+    key: &str,
+) -> Result<Option<JournalRecord>, DownloadError> {
+    let (j, key) = (j.clone(), key.to_string());
+    tokio::task::spawn_blocking(move || j.load(&key))
+        .await
+        .map_err(|e| DownloadError::Io(io::Error::other(e.to_string())))?
+        .map_err(DownloadError::from)
+}
+
+async fn journal_commit(j: &Arc<dyn Journal>, rec: &JournalRecord) -> Result<(), DownloadError> {
+    let (j, rec) = (j.clone(), rec.clone());
+    tokio::task::spawn_blocking(move || j.commit(&rec))
+        .await
+        .map_err(|e| DownloadError::Io(io::Error::other(e.to_string())))?
+        .map_err(DownloadError::from)
+}
+
+async fn journal_remove(j: &Arc<dyn Journal>, key: &str) -> Result<(), DownloadError> {
+    let (j, key) = (j.clone(), key.to_string());
+    tokio::task::spawn_blocking(move || j.remove(&key))
+        .await
+        .map_err(|e| DownloadError::Io(io::Error::other(e.to_string())))?
+        .map_err(DownloadError::from)
+}
+
+/// A stable key for CLI downloads: destination directory + URL (+ explicit name).
+pub fn cli_key(dest_dir: &Path, url: &Url, file_name: Option<&str>) -> String {
+    let dir = std::fs::canonicalize(dest_dir).unwrap_or_else(|_| dest_dir.to_path_buf());
+    format!("cli|{}|{}|{}", dir.display(), url, file_name.unwrap_or(""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ramp_doubles_while_gaining_then_saturates() {
+        let t0 = Instant::now();
+        let mut r = Ramp::new(16, true, t0);
+        assert_eq!(r.target, 2);
+        let mut claimed = 0u64;
+        let mut now = t0;
+        // Throughput scales with connections up to 8, then flat.
+        for _ in 0..10 {
+            now += Duration::from_secs(2);
+            claimed += 2 * 1_000_000 * u64::from(r.target.min(8));
+            r.tick(now, claimed, r.target, 0.05);
+        }
+        assert_eq!(r.target, 8);
+        assert_eq!(r.phase, RampPhase::Saturated);
+        r.throttle(8, now);
+        assert_eq!(r.target, 7);
+        assert_eq!(r.cap, 7);
+    }
+
+    #[test]
+    fn fixed_mode_stays_at_cap() {
+        let mut r = Ramp::new(8, false, Instant::now());
+        assert_eq!(r.target, 8);
+        r.tick(Instant::now() + Duration::from_secs(10), 1, 8, 0.1);
+        assert_eq!(r.target, 8);
+    }
+
+    #[test]
+    fn jitter_bounds() {
+        let mut j = Jitter::new();
+        for _ in 0..1000 {
+            assert!(j.upto(Duration::from_millis(100)) < Duration::from_millis(100));
+        }
+    }
+}

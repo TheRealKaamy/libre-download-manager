@@ -312,6 +312,7 @@ async fn signed_urls_expire_and_reissue() {
         4,
         "signed and /file share the key"
     );
+    assert_eq!(srv.stats("s.bin").expired, 3);
 }
 
 #[tokio::test]

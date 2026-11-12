@@ -173,6 +173,8 @@ async fn route(req: Request<Incoming>, ctx: ConnCtx, st: Arc<State>) -> Response
             }
         };
         if !valid {
+            let key = faults.id.clone().unwrap_or_else(|| percent_decode(name));
+            st.lock().keys.entry(key).or_default().expired += 1;
             let code = status(faults.expired_status.unwrap_or(403));
             return text(code, "link expired");
         }

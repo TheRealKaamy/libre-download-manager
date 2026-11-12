@@ -56,6 +56,8 @@ pub struct KeyStats {
     pub bytes_sent: u64,
     pub version: u64,
     pub statuses: BTreeMap<u16, u64>,
+    /// Requests refused because their signed token had expired.
+    pub expired: u64,
     pub log: Vec<ReqLog>,
 }
 
@@ -79,6 +81,7 @@ pub(crate) struct KeyState {
     pub peak_active: u32,
     pub bytes_sent: u64,
     pub statuses: BTreeMap<u16, u64>,
+    pub expired: u64,
     pub log: Vec<ReqLog>,
     pub agg: Option<Arc<AggBucket>>,
 }
@@ -235,6 +238,7 @@ impl KeyState {
             bytes_sent: self.bytes_sent,
             version: self.version,
             statuses: self.statuses.clone(),
+            expired: self.expired,
             log: self.log.clone(),
         }
     }
