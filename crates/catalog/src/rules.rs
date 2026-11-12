@@ -126,9 +126,10 @@ fn extension(name: &str) -> Option<String> {
 impl Match {
     pub fn matches(&self, cx: &Context<'_>) -> bool {
         if let Some(h) = &self.host
-            && !glob_match(h, cx.host) {
-                return false;
-            }
+            && !glob_match(h, cx.host)
+        {
+            return false;
+        }
         if !self.extensions.is_empty() {
             match extension(cx.file_name) {
                 Some(e) if self.extensions.iter().any(|x| x.eq_ignore_ascii_case(&e)) => {}
@@ -151,9 +152,10 @@ impl Match {
             }
         }
         if let Some(o) = &self.origin
-            && cx.origin != Some(o.as_str()) {
-                return false;
-            }
+            && cx.origin != Some(o.as_str())
+        {
+            return false;
+        }
         true
     }
 }

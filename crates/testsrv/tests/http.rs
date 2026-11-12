@@ -535,3 +535,39 @@ async fn admin_bump_and_reset() {
     assert_eq!(srv.stats("z").requests, 0);
     assert_eq!(srv.version("z"), 0);
 }
+
+#[tokio::test]
+async fn conditional_requests() {
+    let srv = TestServer::start().await.unwrap();
+    let a = srv.http_addr(0);
+    let r = get(a, "/file/cg?size=100", &[]).await;
+    let (etag, lm) = (
+        r.header("etag").unwrap().to_string(),
+        r.header("last-modified").unwrap().to_string(),
+    );
+    assert_eq!(
+        get(a, "/file/cg?size=100", &[("if-none-match", &etag)])
+            .await
+            .status,
+        304
+    );
+    assert_eq!(
+        get(a, "/file/cg?size=100", &[("if-modified-since", &lm)])
+            .await
+            .status,
+        304
+    );
+    srv.bump("cg");
+    assert_eq!(
+        get(a, "/file/cg?size=100", &[("if-none-match", &etag)])
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        get(a, "/file/cg?size=100", &[("if-modified-since", &lm)])
+            .await
+            .status,
+        200
+    );
+}

@@ -405,6 +405,32 @@ async fn build(
         b = b.header("repr-digest", format!("sha-256=:{}:", content::base64(&d)));
     }
 
+    // Conditional GET (RFC 9110, section 13): If-None-Match (weak comparison) takes precedence
+    // over If-Modified-Since.
+    let not_modified = match get(header::IF_NONE_MATCH) {
+        Some(inm) => etag.as_deref().is_some_and(|e| {
+            let bare = |t: &str| t.trim().trim_start_matches("W/").to_string();
+            inm.split(',')
+                .any(|c| c.trim() == "*" || bare(c) == bare(e))
+        }),
+        None => match (get(header::IF_MODIFIED_SINCE), &last_modified) {
+            (Some(ims), Some(lm)) => match (
+                httpdate::parse_http_date(ims),
+                httpdate::parse_http_date(lm),
+            ) {
+                (Ok(a), Ok(b)) => b <= a,
+                _ => false,
+            },
+            _ => false,
+        },
+    };
+    if not_modified {
+        drop(guard);
+        return b
+            .status(StatusCode::NOT_MODIFIED)
+            .body(empty())
+            .unwrap_or_else(|_| internal());
+    }
     if req.method() == Method::HEAD {
         if ranges_ok && f.head_no_ranges != Some(true) {
             b = b.header(header::ACCEPT_RANGES, "bytes");

@@ -2309,6 +2309,71 @@ async fn remember_host(j: &Arc<dyn Journal>, host: &str, learned: Option<Option<
     }
 }
 
+/// Result of a synchronization check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteState {
+    Unchanged,
+    /// The resource differs from the recorded identity (reason for logs/UI).
+    Changed(String),
+}
+
+/// Has the resource changed since `known` was recorded? One small conditional request
+/// (`If-None-Match` / `If-Modified-Since`, `Range: bytes=0-0`): 304 means unchanged,
+/// otherwise size and validators are compared (used by sync queues).
+pub async fn check_remote(
+    url: &Url,
+    headers: &[(String, String)],
+    known: &Identity,
+    policy: &Policy,
+) -> Result<RemoteState, DownloadError> {
+    let transport = HttpTransport::new(policy.http.clone())?;
+    let req = DownloadRequest {
+        key: String::new(),
+        url: url.clone(),
+        dest_dir: PathBuf::new(),
+        file_name: None,
+        headers: headers.to_vec(),
+        expected_sha256: None,
+    };
+    let mut h = base_headers(&req, policy);
+    h.insert(header::RANGE, HeaderValue::from_static("bytes=0-0"));
+    if let Some(e) = known
+        .etag
+        .as_ref()
+        .and_then(|e| HeaderValue::from_str(&e.header_value()).ok())
+    {
+        h.insert(header::IF_NONE_MATCH, e);
+    }
+    if let Some(lm) = known
+        .last_modified
+        .as_ref()
+        .and_then(|v| HeaderValue::from_str(v).ok())
+    {
+        h.insert(header::IF_MODIFIED_SINCE, lm);
+    }
+    let mut opened = open(&transport, url, &h, policy.max_redirects).await?;
+    opened.conn.abandon();
+    let status = opened.head.status;
+    if status == StatusCode::NOT_MODIFIED {
+        return Ok(RemoteState::Unchanged);
+    }
+    if !status.is_success() {
+        return Err(status_error(status));
+    }
+    let now = Identity::from_response(status, &opened.head.headers);
+    Ok(match known.compare(&now, false) {
+        IdentityDiff::Same => RemoteState::Unchanged,
+        IdentityDiff::SizeChanged => RemoteState::Changed("size changed".into()),
+        IdentityDiff::ValidatorChanged => RemoteState::Changed("validators changed".into()),
+        // Weak or missing validators and the same size: we can't tell cheaply. Treat as
+        // changed only when the server gave us nothing to compare.
+        IdentityDiff::NeedsSample if known.etag.is_none() && known.last_modified.is_none() => {
+            RemoteState::Changed("no validators; size alone can't prove sameness".into())
+        }
+        IdentityDiff::NeedsSample => RemoteState::Unchanged,
+    })
+}
+
 /// A stable key for CLI downloads: destination directory + URL (+ explicit name).
 pub fn cli_key(dest_dir: &Path, url: &Url, file_name: Option<&str>) -> String {
     let dir = std::fs::canonicalize(dest_dir).unwrap_or_else(|_| dest_dir.to_path_buf());

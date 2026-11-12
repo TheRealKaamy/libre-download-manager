@@ -667,3 +667,26 @@ async fn learned_host_cap_is_used_next_time() {
         "second download still probed past the cap"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_remote_detects_changes() {
+    use rdm_core::download::{RemoteState, check_remote};
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("check");
+    let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
+    let url = srv.url("/file/sy.bin?size=1MiB");
+    let r = get(&url, &dir, policy(), j.clone()).await;
+    completed(&r);
+    let key = format!("{dir:?}|{url}");
+    let known = j.load(&key).unwrap().unwrap().identity;
+    let u = Url::parse(&url).unwrap();
+    assert_eq!(
+        check_remote(&u, &[], &known, &policy()).await.unwrap(),
+        RemoteState::Unchanged
+    );
+    srv.bump("sy.bin");
+    assert!(matches!(
+        check_remote(&u, &[], &known, &policy()).await.unwrap(),
+        RemoteState::Changed(_)
+    ));
+}
