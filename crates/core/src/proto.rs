@@ -1,0 +1,529 @@
+//! HTTP protocol helpers: Content-Range, Content-Disposition (RFC 6266/8187), entity
+//! tags, digest headers (RFC 9530), and the download identity.
+
+use http::{HeaderMap, StatusCode, header};
+
+/// Parsed `Content-Range: bytes a-b/total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentRange {
+    /// Inclusive first byte, or `None` for `bytes */total`.
+    pub range: Option<(u64, u64)>,
+    /// `None` for `*`.
+    pub total: Option<u64>,
+}
+
+pub fn parse_content_range(v: &str) -> Option<ContentRange> {
+    let rest = v.trim().strip_prefix("bytes")?.trim_start();
+    let (r, total) = rest.split_once('/')?;
+    let total = match total.trim() {
+        "*" => None,
+        t => Some(t.parse().ok()?),
+    };
+    let range = match r.trim() {
+        "*" => None,
+        r => {
+            let (a, b) = r.split_once('-')?;
+            let (a, b): (u64, u64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+            if b < a || total.is_some_and(|t| b >= t) {
+                return None;
+            }
+            Some((a, b))
+        }
+    };
+    Some(ContentRange { range, total })
+}
+
+/// An entity tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ETag {
+    pub weak: bool,
+    /// Including the quotes, as sent.
+    pub tag: String,
+}
+
+impl ETag {
+    pub fn parse(v: &str) -> Option<Self> {
+        let v = v.trim();
+        let (weak, tag) = match v.strip_prefix("W/") {
+            Some(t) => (true, t),
+            None => (false, v),
+        };
+        if tag.len() < 2 || !tag.starts_with('"') || !tag.ends_with('"') {
+            return None;
+        }
+        Some(Self {
+            weak,
+            tag: tag.to_string(),
+        })
+    }
+
+    /// The header value form.
+    pub fn header_value(&self) -> String {
+        if self.weak {
+            format!("W/{}", self.tag)
+        } else {
+            self.tag.clone()
+        }
+    }
+}
+
+/// Filename from `Content-Disposition`. `filename*` (RFC 8187) wins over `filename`.
+pub fn content_disposition_filename(v: &str) -> Option<String> {
+    let mut plain = None;
+    let mut ext = None;
+    for part in split_params(v).into_iter().skip(1) {
+        let Some((k, val)) = part.split_once('=') else {
+            continue;
+        };
+        let k = k.trim().to_ascii_lowercase();
+        let val = val.trim();
+        match k.as_str() {
+            "filename*" => ext = decode_ext_value(val),
+            "filename" => plain = Some(unquote(val)),
+            _ => {}
+        }
+    }
+    ext.or(plain).filter(|s| !s.is_empty())
+}
+
+/// Split on `;` outside quoted strings.
+fn split_params(v: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut escape = false;
+    for c in v.chars() {
+        if escape {
+            cur.push(c);
+            escape = false;
+            continue;
+        }
+        match c {
+            '\\' if quoted => {
+                cur.push(c);
+                escape = true;
+            }
+            '"' => {
+                quoted = !quoted;
+                cur.push(c);
+            }
+            ';' if !quoted => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out
+}
+
+fn unquote(v: &str) -> String {
+    let v = v.trim();
+    if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+        let inner = &v[1..v.len() - 1];
+        let mut out = String::new();
+        let mut esc = false;
+        for c in inner.chars() {
+            if esc {
+                out.push(c);
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    } else {
+        v.to_string()
+    }
+}
+
+/// RFC 8187 `charset'lang'pct-encoded`. UTF-8 and ISO-8859-1 are supported.
+fn decode_ext_value(v: &str) -> Option<String> {
+    let mut it = v.splitn(3, '\'');
+    let charset = it.next()?.to_ascii_lowercase();
+    let _lang = it.next()?;
+    let bytes = percent_decode_bytes(it.next()?);
+    match charset.as_str() {
+        "utf-8" => String::from_utf8(bytes).ok(),
+        "iso-8859-1" => Some(bytes.iter().map(|&b| b as char).collect()),
+        _ => None,
+    }
+}
+
+pub fn percent_decode_bytes(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let h = |c: u8| (c as char).to_digit(16);
+            if let (Some(x), Some(y)) = (h(b[i + 1]), h(b[i + 2])) {
+                out.push((x * 16 + y) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Supported digest algorithms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigestAlgo {
+    Sha256,
+}
+
+/// An expected digest and where it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedDigest {
+    pub algo: DigestAlgo,
+    pub value: Vec<u8>,
+    pub origin: DigestOrigin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigestOrigin {
+    User,
+    ReprDigest,
+    ContentDigest,
+}
+
+/// `Repr-Digest` / `Content-Digest` (RFC 9530 structured dictionary):
+/// `sha-256=:BASE64:, sha-512=:...:`. Only sha-256 is used for now.
+pub fn parse_digest_field(v: &str) -> Option<Vec<u8>> {
+    for member in v.split(',') {
+        let (k, val) = member.trim().split_once('=')?;
+        if k.trim().eq_ignore_ascii_case("sha-256") {
+            let val = val.trim().strip_prefix(':')?.strip_suffix(':')?;
+            let bytes = base64_decode(val)?;
+            return (bytes.len() == 32).then_some(bytes);
+        }
+    }
+    None
+}
+
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut acc = 0u32;
+    let mut bits = 0;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+pub fn hex_encode(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// What makes "the same file": its size and the server's validators (ETag,
+/// Last-Modified).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Identity {
+    pub total: Option<u64>,
+    pub etag: Option<ETag>,
+    pub last_modified: Option<String>,
+    pub content_type: Option<String>,
+    pub content_encoding: Option<String>,
+    pub cd_filename: Option<String>,
+}
+
+impl Identity {
+    /// Identity from a response (status decides how `total` is read).
+    pub fn from_response(status: StatusCode, h: &HeaderMap) -> Self {
+        let get =
+            |n: header::HeaderName| h.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let total = if status == StatusCode::PARTIAL_CONTENT
+            || status == StatusCode::RANGE_NOT_SATISFIABLE
+        {
+            get(header::CONTENT_RANGE)
+                .and_then(|v| parse_content_range(&v))
+                .and_then(|c| c.total)
+        } else if get(header::TRANSFER_ENCODING).is_some_and(|t| t.contains("chunked")) {
+            None
+        } else {
+            get(header::CONTENT_LENGTH).and_then(|v| v.trim().parse().ok())
+        };
+        Self {
+            total,
+            etag: get(header::ETAG).and_then(|v| ETag::parse(&v)),
+            last_modified: get(header::LAST_MODIFIED),
+            content_type: get(header::CONTENT_TYPE),
+            content_encoding: get(header::CONTENT_ENCODING)
+                .filter(|e| !e.trim().eq_ignore_ascii_case("identity")),
+            cd_filename: get(header::CONTENT_DISPOSITION)
+                .and_then(|v| content_disposition_filename(&v)),
+        }
+    }
+
+    pub fn strong_etag(&self) -> Option<&ETag> {
+        self.etag.as_ref().filter(|e| !e.weak)
+    }
+
+    /// Value for `If-Range` (strong ETag only; dates are weak validators in practice).
+    pub fn if_range(&self) -> Option<String> {
+        self.strong_etag().map(ETag::header_value)
+    }
+
+    /// Compare a later response's identity against the recorded one.
+    pub fn compare(&self, now: &Identity, ignore_mtime: bool) -> IdentityDiff {
+        if self.total != now.total {
+            return IdentityDiff::SizeChanged;
+        }
+        let etag_changed = match (&self.etag, &now.etag) {
+            (Some(a), Some(b)) => a.tag != b.tag || a.weak != b.weak,
+            _ => false,
+        };
+        let lm_changed = match (&self.last_modified, &now.last_modified) {
+            (Some(a), Some(b)) => a != b,
+            _ => false,
+        };
+        let weaker = (self.strong_etag().is_some() && now.strong_etag().is_none())
+            || (self.last_modified.is_some() && now.last_modified.is_none());
+        if etag_changed || (lm_changed && !ignore_mtime) {
+            IdentityDiff::ValidatorChanged
+        } else if lm_changed || weaker || self.strong_etag().is_none() {
+            IdentityDiff::NeedsSample
+        } else {
+            IdentityDiff::Same
+        }
+    }
+}
+
+/// Result of comparing identities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityDiff {
+    /// Same size and strong validators match.
+    Same,
+    /// Same size, but validators are weak/absent/ignored: verify an overlap sample.
+    NeedsSample,
+    /// Same size, ETag (or LM without the ignore setting) changed.
+    ValidatorChanged,
+    SizeChanged,
+}
+
+/// Make a server-provided name safe for every supported OS.
+pub fn sanitize_filename(name: &str) -> String {
+    // Keep only the last path component; servers may send "../../x" or "C:\\x".
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut s: String = base
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            // Bidi overrides/isolates can disguise extensions ("exe.txt" shown reversed).
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' => '_',
+            c => c,
+        })
+        .collect();
+    // Windows: no trailing dots or spaces.
+    while s.ends_with('.') || s.ends_with(' ') {
+        s.pop();
+    }
+    let s = s.trim_start().to_string();
+    let mut s = if s.is_empty() || s == "." || s == ".." {
+        "download".to_string()
+    } else {
+        s
+    };
+    // Windows reserved device names, with or without an extension.
+    let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+    const RESERVED: &[&str] = &["CON", "PRN", "AUX", "NUL"];
+    let is_reserved = RESERVED.contains(&stem.as_str())
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    if is_reserved {
+        s.insert(0, '_');
+    }
+    truncate_name(&s, 240)
+}
+
+/// Truncate to at most `max` bytes (and at most `max` UTF-16 units), keeping the extension.
+fn truncate_name(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let (stem, ext) = match s.rfind('.') {
+        Some(i) if i > 0 && s.len() - i <= 16 => (&s[..i], &s[i..]),
+        _ => (s, ""),
+    };
+    let mut out = String::new();
+    for c in stem.chars() {
+        if out.len() + c.len_utf8() + ext.len() > max {
+            break;
+        }
+        out.push(c);
+    }
+    out.push_str(ext);
+    out
+}
+
+/// Fallback name from a URL path: last non-empty segment, percent-decoded.
+pub fn filename_from_url(url: &url::Url) -> Option<String> {
+    let seg = url.path_segments()?.rev().find(|s| !s.is_empty())?;
+    String::from_utf8(percent_decode_bytes(seg))
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_range() {
+        assert_eq!(
+            parse_content_range("bytes 0-99/1000"),
+            Some(ContentRange {
+                range: Some((0, 99)),
+                total: Some(1000)
+            })
+        );
+        assert_eq!(parse_content_range("bytes 0-99/*").unwrap().total, None);
+        assert_eq!(parse_content_range("bytes */1000").unwrap().range, None);
+        assert_eq!(parse_content_range("bytes 5-1/10"), None);
+        assert_eq!(parse_content_range("bytes 0-10/10"), None);
+        assert_eq!(parse_content_range("items 0-1/2"), None);
+    }
+
+    #[test]
+    fn disposition() {
+        assert_eq!(
+            content_disposition_filename("attachment; filename=\"a b.zip\"").as_deref(),
+            Some("a b.zip")
+        );
+        assert_eq!(
+            content_disposition_filename(
+                "attachment; filename=\"x.bin\"; filename*=UTF-8''%E2%82%AC%20rates.txt"
+            )
+            .as_deref(),
+            Some("€ rates.txt")
+        );
+        assert_eq!(
+            content_disposition_filename("attachment; filename=plain.txt").as_deref(),
+            Some("plain.txt")
+        );
+        assert_eq!(
+            content_disposition_filename("attachment; filename=\"semi;colon.txt\"").as_deref(),
+            Some("semi;colon.txt")
+        );
+        assert_eq!(content_disposition_filename("inline").as_deref(), None);
+        assert_eq!(
+            content_disposition_filename("attachment; filename*=iso-8859-1'en'%A3%20rates")
+                .as_deref(),
+            Some("£ rates")
+        );
+    }
+
+    #[test]
+    fn sanitize() {
+        assert_eq!(sanitize_filename("../../etc/passwd"), "passwd");
+        assert_eq!(sanitize_filename("..\\..\\boot.ini"), "boot.ini");
+        assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_filename("com1"), "_com1");
+        assert_eq!(sanitize_filename("COM10.txt"), "COM10.txt");
+        assert_eq!(sanitize_filename("a:b*c?.txt"), "a_b_c_.txt");
+        assert_eq!(sanitize_filename("name. . "), "name");
+        assert_eq!(sanitize_filename(".."), "download");
+        assert_eq!(sanitize_filename(""), "download");
+        assert_eq!(sanitize_filename("evil\u{202E}gpj.exe"), "evil_gpj.exe");
+        let long = format!("{}.tar.gz", "x".repeat(400));
+        let t = sanitize_filename(&long);
+        assert!(t.len() <= 240 && t.ends_with(".gz"), "{t}");
+    }
+
+    #[test]
+    fn etags_and_identity() {
+        let e = ETag::parse("W/\"abc\"").unwrap();
+        assert!(e.weak);
+        assert_eq!(e.header_value(), "W/\"abc\"");
+        assert!(ETag::parse("abc").is_none());
+
+        let base = Identity {
+            total: Some(10),
+            etag: ETag::parse("\"a\""),
+            last_modified: Some("x".into()),
+            ..Identity::default()
+        };
+        assert_eq!(base.compare(&base, false), IdentityDiff::Same);
+        let other_etag = Identity {
+            etag: ETag::parse("\"b\""),
+            ..base.clone()
+        };
+        assert_eq!(
+            base.compare(&other_etag, false),
+            IdentityDiff::ValidatorChanged
+        );
+        let other_lm = Identity {
+            last_modified: Some("y".into()),
+            ..base.clone()
+        };
+        assert_eq!(
+            base.compare(&other_lm, false),
+            IdentityDiff::ValidatorChanged
+        );
+        assert_eq!(base.compare(&other_lm, true), IdentityDiff::NeedsSample);
+        let no_etag = Identity {
+            etag: None,
+            ..base.clone()
+        };
+        assert_eq!(base.compare(&no_etag, false), IdentityDiff::NeedsSample);
+        let bigger = Identity {
+            total: Some(11),
+            ..base.clone()
+        };
+        assert_eq!(base.compare(&bigger, false), IdentityDiff::SizeChanged);
+    }
+
+    #[test]
+    fn digests_and_codecs() {
+        assert_eq!(base64_decode("Zm9vYmFy").unwrap(), b"foobar");
+        assert_eq!(base64_decode("Zg==").unwrap(), b"f");
+        let d = [7u8; 32];
+        let b64 = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+        assert_eq!(
+            parse_digest_field(&format!("sha-512=:AA==:, sha-256=:{b64}:")),
+            Some(d.to_vec())
+        );
+        assert_eq!(hex_decode(&hex_encode(&d)), Some(d.to_vec()));
+        assert_eq!(hex_decode("zz"), None);
+    }
+
+    #[test]
+    fn url_names() {
+        let u = url::Url::parse("https://h/a/b%20c.iso?x=1").unwrap();
+        assert_eq!(filename_from_url(&u).as_deref(), Some("b c.iso"));
+        let u = url::Url::parse("https://h/dir/").unwrap();
+        assert_eq!(filename_from_url(&u).as_deref(), Some("dir"));
+    }
+}

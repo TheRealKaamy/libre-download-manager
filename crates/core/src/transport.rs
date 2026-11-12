@@ -1,0 +1,432 @@
+//! HTTP(S) transport on hyper's low-level connection API.
+//!
+//! One [`HttpConn`] is exactly one TCP (+TLS) connection, owned by one worker. The
+//! engine therefore controls reuse, drain vs close, endpoint (IP) choice and timing.
+//! Segmented downloads offer only `http/1.1` in ALPN, so every worker really has its
+//! own TCP connection.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use http::{HeaderMap, HeaderValue, Request, StatusCode, Version, header};
+use http_body_util::{BodyExt, Empty};
+use hyper::body::Incoming;
+use hyper::client::conn::http1::{self, SendRequest};
+use hyper_util::rt::TokioIo;
+use rustls::ClientConfig;
+use rustls::pki_types::{CertificateDer, ServerName};
+use tokio::net::TcpStream;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+use url::Url;
+
+/// Transport failures. `Display` is user-facing.
+#[derive(Debug, thiserror::Error)]
+pub enum TransportError {
+    #[error("unsupported URL scheme {0:?}")]
+    Scheme(String),
+    #[error("URL has no host")]
+    NoHost,
+    #[error("cannot resolve {host}: {msg}")]
+    Dns { host: String, msg: String },
+    #[error("connection to {addr} failed: {source}")]
+    Connect { addr: SocketAddr, source: io::Error },
+    #[error("connection to {0} timed out")]
+    ConnectTimeout(SocketAddr),
+    #[error("TLS handshake with {addr} failed: {source}")]
+    Tls { addr: SocketAddr, source: io::Error },
+    #[error("TLS configuration: {0}")]
+    TlsConfig(String),
+    #[error("HTTP error: {0}")]
+    Http(String),
+    #[error("no response within {0:?}")]
+    ResponseTimeout(Duration),
+}
+
+impl TransportError {
+    /// Connection refused or reset at connect time: the server may be pushing back.
+    pub fn is_refusal(&self) -> bool {
+        matches!(self, TransportError::Connect { source, .. }
+            if matches!(source.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset))
+    }
+}
+
+/// Which roots TLS trusts.
+#[derive(Debug, Clone, Default)]
+pub enum TlsRoots {
+    /// The operating system's trust store (rustls-platform-verifier).
+    #[default]
+    Platform,
+    /// Only these roots (tests, pinned private servers).
+    Custom(Vec<CertificateDer<'static>>),
+}
+
+/// Transport configuration.
+#[derive(Debug, Clone)]
+pub struct HttpConfig {
+    pub connect_timeout: Duration,
+    pub first_byte_timeout: Duration,
+    pub tls_roots: TlsRoots,
+    /// Resolver override: addresses for a `(host, port)` (tests, `--resolve`).
+    pub resolve: HashMap<(String, u16), Vec<SocketAddr>>,
+}
+
+impl Default for HttpConfig {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(15),
+            first_byte_timeout: Duration::from_secs(30),
+            tls_roots: TlsRoots::Platform,
+            resolve: HashMap::new(),
+        }
+    }
+}
+
+/// Creates connections. Cheap to clone; TLS session resumption is shared because all
+/// connections use the same `ClientConfig`.
+#[derive(Clone)]
+pub struct HttpTransport {
+    cfg: HttpConfig,
+    tls: Arc<ClientConfig>,
+}
+
+impl std::fmt::Debug for HttpTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpTransport")
+            .field("cfg", &self.cfg)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HttpTransport {
+    pub fn new(cfg: HttpConfig) -> Result<Self, TransportError> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let builder = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| TransportError::TlsConfig(e.to_string()))?;
+        let mut tls = match &cfg.tls_roots {
+            TlsRoots::Platform => {
+                use rustls_platform_verifier::BuilderVerifierExt;
+                builder
+                    .with_platform_verifier()
+                    .map_err(|e| TransportError::TlsConfig(e.to_string()))?
+                    .with_no_client_auth()
+            }
+            TlsRoots::Custom(certs) => {
+                let mut roots = rustls::RootCertStore::empty();
+                for c in certs {
+                    roots
+                        .add(c.clone())
+                        .map_err(|e| TransportError::TlsConfig(e.to_string()))?;
+                }
+                builder.with_root_certificates(roots).with_no_client_auth()
+            }
+        };
+        // Segmented mode: never let ALPN pick h2, so each worker gets its own TCP
+        // connection.
+        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Ok(Self {
+            cfg,
+            tls: Arc::new(tls),
+        })
+    }
+
+    pub fn config(&self) -> &HttpConfig {
+        &self.cfg
+    }
+
+    /// All addresses for the URL's host (override first, then the system resolver).
+    pub async fn resolve(&self, url: &Url) -> Result<Vec<SocketAddr>, TransportError> {
+        let host = url
+            .host_str()
+            .ok_or(TransportError::NoHost)?
+            .trim_matches(['[', ']'])
+            .to_string();
+        let port = url
+            .port_or_known_default()
+            .ok_or_else(|| TransportError::Scheme(url.scheme().into()))?;
+        if let Some(a) = self.cfg.resolve.get(&(host.clone(), port)) {
+            return Ok(a.clone());
+        }
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|e| TransportError::Dns {
+                host: host.clone(),
+                msg: e.to_string(),
+            })?
+            .collect();
+        if addrs.is_empty() {
+            return Err(TransportError::Dns {
+                host,
+                msg: "no addresses".into(),
+            });
+        }
+        Ok(order_happy_eyeballs(addrs))
+    }
+
+    /// Open a connection to `addr` for `url`'s origin (TCP, then TLS for https).
+    pub async fn connect(&self, url: &Url, addr: SocketAddr) -> Result<HttpConn, TransportError> {
+        let tls = match url.scheme() {
+            "http" => false,
+            "https" => true,
+            s => return Err(TransportError::Scheme(s.into())),
+        };
+        let host = url
+            .host_str()
+            .ok_or(TransportError::NoHost)?
+            .trim_matches(['[', ']'])
+            .to_string();
+        let started = Instant::now();
+        let tcp = match timeout(self.cfg.connect_timeout, TcpStream::connect(addr)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(source)) => return Err(TransportError::Connect { addr, source }),
+            Err(_) => return Err(TransportError::ConnectTimeout(addr)),
+        };
+        let _ = tcp.set_nodelay(true);
+        let (sender, task) = if tls {
+            let name = ServerName::try_from(host.clone())
+                .map_err(|e| TransportError::TlsConfig(e.to_string()))?;
+            let connector = tokio_rustls::TlsConnector::from(self.tls.clone());
+            let stream = match timeout(self.cfg.connect_timeout, connector.connect(name, tcp)).await
+            {
+                Ok(Ok(s)) => s,
+                Ok(Err(source)) => return Err(TransportError::Tls { addr, source }),
+                Err(_) => return Err(TransportError::ConnectTimeout(addr)),
+            };
+            handshake(TokioIo::new(stream)).await?
+        } else {
+            handshake(TokioIo::new(tcp)).await?
+        };
+        Ok(HttpConn {
+            sender,
+            task,
+            body: None,
+            peer: addr,
+            authority: authority(url),
+            connect_time: started.elapsed(),
+            requests: 0,
+            broken: false,
+            first_byte_timeout: self.cfg.first_byte_timeout,
+        })
+    }
+}
+
+async fn handshake<I>(io: I) -> Result<(SendRequest<Empty<Bytes>>, JoinHandle<()>), TransportError>
+where
+    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+{
+    let (sender, conn) = http1::handshake::<_, Empty<Bytes>>(io)
+        .await
+        .map_err(|e| TransportError::Http(e.to_string()))?;
+    let task = tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    Ok((sender, task))
+}
+
+/// Interleave address families, IPv6 first (RFC 8305, section 4).
+fn order_happy_eyeballs(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let (v6, v4): (Vec<_>, Vec<_>) = addrs.into_iter().partition(|a| a.is_ipv6());
+    let mut out = Vec::with_capacity(v6.len() + v4.len());
+    let (mut a, mut b) = (v6.into_iter(), v4.into_iter());
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => break,
+            (x, y) => out.extend(x.into_iter().chain(y)),
+        }
+    }
+    out
+}
+
+fn authority(url: &Url) -> String {
+    let host = url.host_str().unwrap_or("");
+    match url.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_string(),
+    }
+}
+
+/// Response status line + headers.
+#[derive(Debug, Clone)]
+pub struct ResponseHead {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub version: Version,
+    /// Time from sending the request to receiving the headers.
+    pub ttfb: Duration,
+}
+
+impl ResponseHead {
+    pub fn header(&self, name: header::HeaderName) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+}
+
+/// One HTTP/1.1 connection.
+pub struct HttpConn {
+    sender: SendRequest<Empty<Bytes>>,
+    task: JoinHandle<()>,
+    body: Option<Incoming>,
+    peer: SocketAddr,
+    authority: String,
+    /// TCP + TLS time of this connection.
+    pub connect_time: Duration,
+    requests: u32,
+    broken: bool,
+    first_byte_timeout: Duration,
+}
+
+impl std::fmt::Debug for HttpConn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpConn")
+            .field("peer", &self.peer)
+            .field("requests", &self.requests)
+            .field("broken", &self.broken)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HttpConn {
+    pub fn peer(&self) -> SocketAddr {
+        self.peer
+    }
+
+    /// Requests sent on this connection so far.
+    pub fn requests(&self) -> u32 {
+        self.requests
+    }
+
+    /// Whether another request can be sent on this connection.
+    pub fn is_reusable(&self) -> bool {
+        !self.broken && self.body.is_none() && !self.sender.is_closed()
+    }
+
+    /// Send a GET for `url` (must share this connection's origin) with `headers`.
+    pub async fn get(
+        &mut self,
+        url: &Url,
+        headers: &HeaderMap,
+    ) -> Result<ResponseHead, TransportError> {
+        if self.body.is_some() {
+            // An unread body makes the connection unusable for HTTP/1.1.
+            self.abandon();
+        }
+        if self.broken {
+            return Err(TransportError::Http("connection is closed".into()));
+        }
+        self.sender.ready().await.map_err(|e| {
+            self.broken = true;
+            TransportError::Http(e.to_string())
+        })?;
+        let pq = match url.query() {
+            Some(q) => format!("{}?{q}", url.path()),
+            None => url.path().to_string(),
+        };
+        let mut req = Request::get(pq)
+            .body(Empty::new())
+            .map_err(|e| TransportError::Http(e.to_string()))?;
+        let h = req.headers_mut();
+        if let Ok(v) = HeaderValue::from_str(&self.authority) {
+            h.insert(header::HOST, v);
+        }
+        for (k, v) in headers {
+            h.append(k, v.clone());
+        }
+        let sent = Instant::now();
+        self.requests += 1;
+        let resp = match timeout(self.first_byte_timeout, self.sender.send_request(req)).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                self.broken = true;
+                return Err(TransportError::Http(e.to_string()));
+            }
+            Err(_) => {
+                self.broken = true;
+                return Err(TransportError::ResponseTimeout(self.first_byte_timeout));
+            }
+        };
+        let (parts, body) = resp.into_parts();
+        if parts
+            .headers
+            .get(header::CONNECTION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("close"))
+        {
+            // hyper closes after this response; don't try to reuse.
+            self.broken = true;
+        }
+        self.body = Some(body);
+        Ok(ResponseHead {
+            status: parts.status,
+            headers: parts.headers,
+            version: parts.version,
+            ttfb: sent.elapsed(),
+        })
+    }
+
+    /// Next body chunk; `Ok(None)` at the end of the response.
+    pub async fn chunk(&mut self) -> Result<Option<Bytes>, TransportError> {
+        let Some(body) = self.body.as_mut() else {
+            return Ok(None);
+        };
+        loop {
+            match body.frame().await {
+                None => {
+                    self.body = None;
+                    return Ok(None);
+                }
+                Some(Err(e)) => {
+                    self.body = None;
+                    self.broken = true;
+                    return Err(TransportError::Http(e.to_string()));
+                }
+                Some(Ok(frame)) => {
+                    if let Ok(d) = frame.into_data()
+                        && !d.is_empty()
+                    {
+                        return Ok(Some(d));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Stop reading the current response. HTTP/1.1 can't skip a body, so the
+    /// connection is closed.
+    pub fn abandon(&mut self) {
+        self.body = None;
+        self.broken = true;
+    }
+}
+
+impl Drop for HttpConn {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn happy_eyeballs_interleaves() {
+        let a: Vec<SocketAddr> = [
+            "1.1.1.1:80",
+            "[::1]:80",
+            "2.2.2.2:80",
+            "[::2]:80",
+            "3.3.3.3:80",
+        ]
+        .iter()
+        .map(|s| s.parse().unwrap())
+        .collect();
+        let o = order_happy_eyeballs(a);
+        let fam: Vec<bool> = o.iter().map(|x| x.is_ipv6()).collect();
+        assert_eq!(fam, vec![true, false, true, false, false]);
+    }
+}
