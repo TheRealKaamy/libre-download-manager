@@ -1,0 +1,12 @@
+[package]
+name = "rdm-sched"
+description = "Queues, scheduler, sync queues, quotas, conditions, completion actions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

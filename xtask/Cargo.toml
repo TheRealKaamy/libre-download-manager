@@ -1,0 +1,12 @@
+[package]
+name = "xtask"
+description = "Project automation: bench, crash harness, packaging, NMH install helpers"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+
+[lints]
+workspace = true

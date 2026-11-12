@@ -1,0 +1,19 @@
+[package]
+name = "rdm-host"
+description = "The rdm host process: engine + IPC server + tray + GUI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "rdm"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+rdm-core.workspace = true
+rdm-ipc.workspace = true
