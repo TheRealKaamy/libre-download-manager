@@ -1,111 +1,17 @@
 //! GUI behaviour against a fake host: toolbar enablement,
 //! keyboard selection, delete flow, filter, virtualization, zero idle repaint.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+mod common;
+
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use common::{Fake, item, snapshot};
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use rdm_gui::RdmApp;
-use rdm_ipc::api::{
-    Client, HostInfo, Incoming, ItemStatus, ItemView, Phase, ProgressView, QueueKind, QueueView,
-    Reply, Request, Snapshot,
-};
-
-#[derive(Default)]
-struct Shared {
-    sent: Vec<Request>,
-    inbox: Vec<Incoming>,
-    wakes: usize,
-}
-
-/// Answers `List` with a fixed snapshot, settings with null, everything else `Ok`.
-#[derive(Clone)]
-struct Fake {
-    snap: Arc<Snapshot>,
-    s: Arc<Mutex<Shared>>,
-    wakes: Arc<AtomicUsize>,
-}
-
-impl Client for Fake {
-    fn send(&self, tag: u64, req: Request) {
-        let result = match &req {
-            Request::List => Ok(Reply::Snapshot(Box::new((*self.snap).clone()))),
-            Request::GetSetting { .. } => Ok(Reply::Value(serde_json::Value::Null)),
-            _ => Ok(Reply::Ok),
-        };
-        let mut s = self.s.lock().unwrap();
-        s.sent.push(req);
-        s.inbox.push(Incoming::Reply { tag, result });
-    }
-
-    fn try_recv(&self) -> Option<Incoming> {
-        let mut s = self.s.lock().unwrap();
-        if s.inbox.is_empty() {
-            None
-        } else {
-            Some(s.inbox.remove(0))
-        }
-    }
-
-    fn set_waker(&self, _w: Box<dyn Fn() + Send + Sync>) {
-        self.wakes.fetch_add(1, Ordering::SeqCst);
-        self.s.lock().unwrap().wakes += 1;
-    }
-}
-
-fn item(id: i64, name: &str, status: ItemStatus, added: i64) -> ItemView {
-    ItemView {
-        id,
-        url: format!("http://example.invalid/{name}"),
-        name: name.into(),
-        dest_dir: "/tmp".into(),
-        path: Some(format!("/tmp/{name}")),
-        category: None,
-        description: None,
-        status,
-        total: Some(1000),
-        done: if status == ItemStatus::Completed {
-            1000
-        } else {
-            200
-        },
-        resumable: true,
-        added_unix: added,
-        last_try_unix: None,
-        last_error: None,
-        queue: Some(1),
-        referer: None,
-    }
-}
-
-fn snapshot(items: Vec<ItemView>, progress: Vec<ProgressView>) -> Snapshot {
-    Snapshot {
-        seq: 1,
-        info: HostInfo {
-            version: "test".into(),
-            protocol: 1,
-            default_dir: "/tmp".into(),
-        },
-        items,
-        queues: vec![QueueView {
-            id: 1,
-            name: "main".into(),
-            kind: QueueKind::Download,
-            builtin: true,
-            max_parallel: 4,
-            retry_cap: None,
-            schedule: None,
-            actions: serde_json::json!([]),
-            running: false,
-            items: vec![],
-        }],
-        categories: vec![],
-        progress,
-    }
-}
+use rdm_ipc::api::{ItemStatus, Phase, ProgressView, Request, Snapshot};
 
 fn three() -> Snapshot {
     // Newest first: c (downloading), b (completed), a (paused).
@@ -133,11 +39,7 @@ fn three() -> Snapshot {
 }
 
 fn harness(snap: Snapshot) -> (Harness<'static, RdmApp>, Fake) {
-    let fake = Fake {
-        snap: Arc::new(snap),
-        s: Arc::default(),
-        wakes: Arc::default(),
-    };
+    let fake = Fake::new(snap);
     let app = RdmApp::new(Box::new(fake.clone()));
     let mut h = Harness::builder()
         .with_size(egui::vec2(1200.0, 700.0))
@@ -147,7 +49,7 @@ fn harness(snap: Snapshot) -> (Harness<'static, RdmApp>, Fake) {
 }
 
 fn sent(f: &Fake) -> Vec<Request> {
-    f.s.lock().unwrap().sent.clone()
+    f.sent()
 }
 
 fn disabled(h: &Harness<'_, RdmApp>, label: &str) -> bool {

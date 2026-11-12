@@ -63,3 +63,8 @@ srv:
 # Download through the CLI, e.g. `just get http://127.0.0.1:8080/file/x.bin?size=64MiB&rate=1MB`.
 get URL *ARGS:
     cargo run -q -p rdm-cli -- get '{{URL}}' -o target/downloads --state-dir target/cli-state {{ARGS}}
+
+# Offscreen GUI renders (kittest + wgpu, no window): PNGs in target/gui-renders/.
+# `just renders menu` renders only scenes whose name contains "menu".
+renders ONLY="":
+    RDM_RENDER_ONLY='{{ONLY}}' cargo test -q -p rdm-gui --test render -- --ignored --nocapture

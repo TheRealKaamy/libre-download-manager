@@ -1,0 +1,295 @@
+//! Shared fixtures for the GUI tests: a fake host and snapshot builders.
+#![allow(dead_code)]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use rdm_ipc::api::{
+    CategoryView, Client, HostInfo, Incoming, ItemStatus, ItemView, Phase, ProgressView, QueueKind,
+    QueueView, Reply, Request, Snapshot, Span,
+};
+
+#[derive(Default)]
+pub struct Shared {
+    pub sent: Vec<Request>,
+    pub inbox: Vec<Incoming>,
+    pub wakes: usize,
+}
+
+/// Answers `List` with a fixed snapshot, settings with null, everything else `Ok`.
+#[derive(Clone)]
+pub struct Fake {
+    pub snap: Arc<Snapshot>,
+    pub s: Arc<Mutex<Shared>>,
+    pub wakes: Arc<AtomicUsize>,
+}
+
+impl Fake {
+    pub fn new(snap: Snapshot) -> Self {
+        Self {
+            snap: Arc::new(snap),
+            s: Arc::default(),
+            wakes: Arc::default(),
+        }
+    }
+
+    pub fn sent(&self) -> Vec<Request> {
+        self.s.lock().unwrap().sent.clone()
+    }
+}
+
+impl Client for Fake {
+    fn send(&self, tag: u64, req: Request) {
+        let result = match &req {
+            Request::List => Ok(Reply::Snapshot(Box::new((*self.snap).clone()))),
+            Request::GetSetting { .. } => Ok(Reply::Value(serde_json::Value::Null)),
+            _ => Ok(Reply::Ok),
+        };
+        let mut s = self.s.lock().unwrap();
+        s.sent.push(req);
+        s.inbox.push(Incoming::Reply { tag, result });
+    }
+
+    fn try_recv(&self) -> Option<Incoming> {
+        let mut s = self.s.lock().unwrap();
+        if s.inbox.is_empty() {
+            None
+        } else {
+            Some(s.inbox.remove(0))
+        }
+    }
+
+    fn set_waker(&self, _w: Box<dyn Fn() + Send + Sync>) {
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+        self.s.lock().unwrap().wakes += 1;
+    }
+}
+
+pub fn item(id: i64, name: &str, status: ItemStatus, added: i64) -> ItemView {
+    ItemView {
+        id,
+        url: format!("http://example.invalid/{name}"),
+        name: name.into(),
+        dest_dir: "/tmp".into(),
+        path: Some(format!("/tmp/{name}")),
+        category: None,
+        description: None,
+        status,
+        total: Some(1000),
+        done: if status == ItemStatus::Completed {
+            1000
+        } else {
+            200
+        },
+        resumable: true,
+        added_unix: added,
+        last_try_unix: None,
+        last_error: None,
+        queue: Some(1),
+        referer: None,
+    }
+}
+
+pub fn queue(id: i64, name: &str, kind: QueueKind, builtin: bool) -> QueueView {
+    QueueView {
+        id,
+        name: name.into(),
+        kind,
+        builtin,
+        max_parallel: 4,
+        retry_cap: None,
+        schedule: None,
+        actions: serde_json::json!([]),
+        running: false,
+        items: vec![],
+    }
+}
+
+pub fn snapshot(items: Vec<ItemView>, progress: Vec<ProgressView>) -> Snapshot {
+    Snapshot {
+        seq: 1,
+        info: HostInfo {
+            version: "test".into(),
+            protocol: 1,
+            default_dir: "/tmp".into(),
+        },
+        items,
+        queues: vec![queue(1, "main", QueueKind::Download, true)],
+        categories: vec![],
+        progress,
+    }
+}
+
+/// Live progress with `n` evenly split segments, each `frac` done.
+pub fn progress(id: i64, total: u64, frac: f64, n: u64, speed: f64) -> ProgressView {
+    let seg = total / n;
+    let spans: Vec<Span> = (0..n)
+        .map(|i| {
+            let start = i * seg;
+            let end = if i + 1 == n { total } else { start + seg };
+            let cursor = start + ((end - start) as f64 * frac) as u64;
+            Span {
+                start,
+                end,
+                cursor,
+                durable: cursor,
+                live: 1,
+            }
+        })
+        .collect();
+    let received = spans.iter().map(|s| s.cursor - s.start).sum();
+    ProgressView {
+        id,
+        phase: Phase::Downloading,
+        name: None,
+        total: Some(total),
+        received,
+        durable: received,
+        speed,
+        eta_secs: Some(((total - received) as f64 / speed) as u64),
+        resumable: true,
+        live: n as u32,
+        attempt: 1,
+        spans,
+    }
+}
+
+/// A realistic list for renders: categories, three queues, every status.
+pub fn demo() -> Snapshot {
+    const MB: u64 = 1_000_000;
+    let now = jiff::Timestamp::now().as_second();
+    let it = |id: i64, name: &str, host: &str, cat: Option<&str>, st, total, done, ago| {
+        let mut i = item(id, name, st, now - ago);
+        i.url = format!("https://{host}/files/{name}");
+        i.category = cat.map(str::to_string);
+        i.total = total;
+        i.done = done;
+        i
+    };
+    use ItemStatus::*;
+    let mut items = vec![
+        it(
+            1,
+            "rdm-0.1.0-x86_64.AppImage",
+            "releases.example.org",
+            Some("Programs"),
+            Queued,
+            None,
+            0,
+            60,
+        ),
+        it(
+            2,
+            "backup-photos-2026-10.tar.zst",
+            "nas.example.lan",
+            Some("Compressed"),
+            Queued,
+            Some(4_200 * MB),
+            0,
+            120,
+        ),
+        it(
+            3,
+            "dataset-weather-2025.parquet.zip",
+            "data.example.org",
+            Some("Compressed"),
+            Downloading,
+            Some(210 * MB),
+            0,
+            300,
+        ),
+        it(
+            4,
+            "conference-talk-2026-keynote.mp4",
+            "media.example.com",
+            Some("Video"),
+            Downloading,
+            Some(181 * MB),
+            0,
+            600,
+        ),
+        it(
+            5,
+            "ubuntu-26.04-desktop-amd64.iso",
+            "cdimage.example.com",
+            Some("Programs"),
+            Downloading,
+            Some(6_100 * MB),
+            0,
+            900,
+        ),
+        it(
+            6,
+            "podcast-episode-142.mp3",
+            "cdn.example.fm",
+            Some("Music"),
+            Completed,
+            Some(126 * MB / 10),
+            126 * MB / 10,
+            3_600,
+        ),
+        it(
+            7,
+            "lecture-notes-week-9.pdf",
+            "uni.example.edu",
+            Some("Documents"),
+            Paused,
+            Some(8 * MB),
+            3 * MB,
+            86_400,
+        ),
+        it(
+            8,
+            "expired-link.zip",
+            "share.example.net",
+            Some("Compressed"),
+            Failed,
+            Some(40 * MB),
+            0,
+            2 * 86_400,
+        ),
+        it(
+            9,
+            "font-pack.zip",
+            "fonts.example.org",
+            Some("Compressed"),
+            Completed,
+            Some(22 * MB),
+            22 * MB,
+            3 * 86_400,
+        ),
+        it(
+            10,
+            "screenshot-2026-11-01.png",
+            "img.example.com",
+            None,
+            Completed,
+            Some(2 * MB),
+            2 * MB,
+            5 * 86_400,
+        ),
+    ];
+    items[7].last_error = Some("HTTP 410 Gone".into());
+    items[1].queue = Some(3);
+    let progress = vec![
+        progress(3, 210 * MB, 0.24, 16, 892e3),
+        progress(4, 181 * MB, 0.37, 16, 1.75e6),
+        progress(5, 6_100 * MB, 0.34, 16, 2.46e6),
+    ];
+    let mut s = snapshot(items, progress);
+    s.queues[0].running = true;
+    s.queues.push(queue(2, "sync", QueueKind::Sync, true));
+    let mut nightly = queue(3, "nightly", QueueKind::Download, false);
+    nightly.schedule = Some(serde_json::json!({"start": "23:30"}));
+    s.queues.push(nightly);
+    s.categories = ["Compressed", "Documents", "Music", "Video", "Programs"]
+        .into_iter()
+        .map(|n| CategoryView {
+            name: n.into(),
+            extensions: vec![],
+            folder: None,
+        })
+        .collect();
+    s.info.default_dir = "/home/user/Downloads".into();
+    s
+}
