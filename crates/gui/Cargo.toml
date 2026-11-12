@@ -11,9 +11,18 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+egui-phosphor.workspace = true
+jiff.workspace = true
+open.workspace = true
+url.workspace = true
+serde_json.workspace = true
 rdm-ipc.workspace = true
 eframe.workspace = true
 egui.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
+serde_json.workspace = true
 
 [[example]]
 name = "lifecycle"

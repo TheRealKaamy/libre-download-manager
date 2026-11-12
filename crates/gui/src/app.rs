@@ -1,0 +1,721 @@
+//! `RdmApp`: event intake, actions, keyboard, and the main window layout
+//! Panels live in sibling modules as `impl RdmApp`.
+
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use egui::{Key, Modifiers};
+use rdm_ipc::api::{
+    AddOutcome, AddRequest, ApiError, Client, DuplicateChoice, Event, Incoming, ItemId,
+    NoticeLevel, QueueId, Reply, Request,
+};
+
+use crate::dialogs::{AddUrl, Confirm, Duplicate};
+use crate::store::{Col, Store, View, shown};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Density {
+    Compact,
+    Comfortable,
+}
+
+/// Something the user asked for; executed after the frame's UI pass.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    AddUrl(Option<String>),
+    Resume,
+    Stop,
+    StopAll,
+    Delete,
+    DeleteCompleted,
+    StartQueue(QueueId),
+    StopQueue(QueueId),
+    Open(ItemId),
+    OpenFolder(ItemId),
+    CopyUrl(ItemId),
+    MoveToQueue(Option<QueueId>),
+    SelectAll,
+    ToggleSidebar,
+    FocusFilter { all: bool },
+    Quit,
+}
+
+/// What a pending request was for.
+#[derive(Debug)]
+pub(crate) enum Pending {
+    List,
+    Setting(&'static str),
+    Add(AddRequest),
+    Other(&'static str),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Notice {
+    pub level: NoticeLevel,
+    pub text: String,
+    pub until: Instant,
+}
+
+pub struct RdmApp {
+    pub(crate) client: Box<dyn Client>,
+    pub(crate) store: Store,
+    next_tag: u64,
+    pending: HashMap<u64, Pending>,
+    // selection
+    pub(crate) sel: BTreeSet<ItemId>,
+    pub(crate) anchor: Option<ItemId>,
+    pub(crate) cursor: Option<ItemId>,
+    pub(crate) scroll_to_cursor: bool,
+    // view state
+    pub(crate) density: Density,
+    pub(crate) sidebar_open: bool,
+    pub(crate) columns: Vec<Col>,
+    pub(crate) widths: HashMap<Col, f32>,
+    pub(crate) filter_text: String,
+    pub(crate) focus_filter: bool,
+    pub(crate) list_viewport: (f32, f32),
+    // dialogs and feedback
+    pub(crate) add_url: Option<AddUrl>,
+    pub(crate) duplicate: Option<Duplicate>,
+    pub(crate) confirm_delete: Option<Confirm>,
+    pub(crate) notices: VecDeque<Notice>,
+    pub(crate) speed_hist: VecDeque<(Instant, f64)>,
+    pub(crate) actions: Vec<Action>,
+    pub(crate) now: jiff::Zoned,
+    pub(crate) pending_theme: Option<egui::ThemePreference>,
+    installed: bool,
+}
+
+impl std::fmt::Debug for RdmApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RdmApp").finish_non_exhaustive()
+    }
+}
+
+pub const DEFAULT_COLUMNS: [Col; 8] = [
+    Col::Name,
+    Col::Size,
+    Col::Progress,
+    Col::Speed,
+    Col::Eta,
+    Col::Status,
+    Col::Queue,
+    Col::Added,
+];
+
+pub fn default_width(c: Col) -> f32 {
+    match c {
+        Col::Name => 260.0,
+        Col::Size => 84.0,
+        Col::Progress => 180.0,
+        Col::Speed => 92.0,
+        Col::Eta => 78.0,
+        Col::Status => 150.0,
+        Col::Queue => 84.0,
+        Col::Added | Col::LastTry => 118.0,
+        Col::Description => 180.0,
+        Col::Url => 240.0,
+    }
+}
+
+const NOTICE_FOR: Duration = Duration::from_secs(6);
+pub(crate) const THEME_KEY: &str = "ui.theme";
+pub(crate) const DENSITY_KEY: &str = "ui.density";
+
+pub(crate) fn theme_from_str(s: &str) -> Option<egui::ThemePreference> {
+    match s {
+        "system" => Some(egui::ThemePreference::System),
+        "light" => Some(egui::ThemePreference::Light),
+        "dark" => Some(egui::ThemePreference::Dark),
+        _ => None,
+    }
+}
+
+pub(crate) fn theme_str(t: egui::ThemePreference) -> &'static str {
+    match t {
+        egui::ThemePreference::System => "system",
+        egui::ThemePreference::Light => "light",
+        egui::ThemePreference::Dark => "dark",
+    }
+}
+
+impl RdmApp {
+    /// Create the app. Theme and repaint waker are installed on the first frame.
+    pub fn new(client: Box<dyn Client>) -> Self {
+        let mut app = Self {
+            client,
+            store: Store::new(),
+            next_tag: 1,
+            pending: HashMap::new(),
+            sel: BTreeSet::new(),
+            anchor: None,
+            cursor: None,
+            scroll_to_cursor: false,
+            density: Density::Compact,
+            sidebar_open: true,
+            columns: DEFAULT_COLUMNS.to_vec(),
+            widths: HashMap::new(),
+            filter_text: String::new(),
+            focus_filter: false,
+            list_viewport: (0.0, 0.0),
+            add_url: None,
+            duplicate: None,
+            confirm_delete: None,
+            notices: VecDeque::new(),
+            speed_hist: VecDeque::new(),
+            actions: Vec::new(),
+            now: jiff::Zoned::now(),
+            pending_theme: None,
+            installed: false,
+        };
+        app.request(Request::List, Pending::List);
+        for key in [THEME_KEY, DENSITY_KEY] {
+            app.request(
+                Request::GetSetting { key: key.into() },
+                Pending::Setting(key),
+            );
+        }
+        app.pending_theme = std::env::var("RDM_THEME")
+            .ok()
+            .as_deref()
+            .and_then(theme_from_str);
+        app
+    }
+
+    fn install(&mut self, ctx: &egui::Context) {
+        if self.installed {
+            return;
+        }
+        self.installed = true;
+        crate::theme::install(ctx);
+        let c2 = ctx.clone();
+        self.client
+            .set_waker(Box::new(move || c2.request_repaint()));
+    }
+
+    /// Save a UI preference.
+    pub(crate) fn save_setting(&mut self, key: &'static str, value: &str) {
+        self.request(
+            Request::SetSetting {
+                key: key.into(),
+                value: serde_json::Value::String(value.into()),
+            },
+            Pending::Other("Couldn't save the setting"),
+        );
+    }
+
+    pub(crate) fn request(&mut self, req: Request, what: Pending) {
+        let tag = self.next_tag;
+        self.next_tag += 1;
+        self.pending.insert(tag, what);
+        self.client.send(tag, req);
+    }
+
+    pub(crate) fn notify(&mut self, level: NoticeLevel, text: impl Into<String>) {
+        self.notices.push_back(Notice {
+            level,
+            text: text.into(),
+            until: Instant::now() + NOTICE_FOR,
+        });
+        while self.notices.len() > 3 {
+            self.notices.pop_front();
+        }
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn selection(&self) -> &BTreeSet<ItemId> {
+        &self.sel
+    }
+
+    /// Drain everything the host sent since the last frame.
+    pub fn intake(&mut self) {
+        while let Some(m) = self.client.try_recv() {
+            match m {
+                Incoming::Event(e) => {
+                    if let Event::Progress(_) = &e.event {
+                        self.sample_speed();
+                    }
+                    match &e.event {
+                        Event::Notice { level, text, .. } => self.notify(*level, text.clone()),
+                        Event::Quitting => self.act(Action::Quit),
+                        Event::ItemRemoved(id) => {
+                            self.sel.remove(id);
+                            if self.cursor == Some(*id) {
+                                self.cursor = None;
+                            }
+                        }
+                        _ => {}
+                    }
+                    if self.store.apply(&e) {
+                        self.request(Request::List, Pending::List);
+                    }
+                }
+                Incoming::Reply { tag, result } => {
+                    let what = self.pending.remove(&tag);
+                    self.on_reply(what, result);
+                }
+            }
+        }
+    }
+
+    fn on_reply(&mut self, what: Option<Pending>, result: Result<Reply, ApiError>) {
+        match (what, result) {
+            (Some(Pending::Setting(key)), Ok(Reply::Value(v))) => {
+                let v = v.as_str().unwrap_or_default();
+                if key == THEME_KEY
+                    && std::env::var_os("RDM_THEME").is_none()
+                    && let Some(t) = theme_from_str(v)
+                {
+                    self.pending_theme = Some(t);
+                }
+                if key == DENSITY_KEY {
+                    self.density = if v == "comfortable" {
+                        Density::Comfortable
+                    } else {
+                        Density::Compact
+                    };
+                }
+            }
+            (Some(Pending::List), Ok(Reply::Snapshot(s))) => {
+                self.store.apply_snapshot(*s);
+                let items = &self.store.items;
+                self.sel.retain(|id| items.contains_key(id));
+            }
+            (Some(Pending::Add(req)), Ok(Reply::Added(out))) => match out {
+                AddOutcome::Added(id) | AddOutcome::Existing(id) => {
+                    self.add_url = None;
+                    self.duplicate = None;
+                    self.select_only(id);
+                }
+                AddOutcome::Duplicate {
+                    existing,
+                    path_exists,
+                } => {
+                    let name = existing
+                        .and_then(|id| self.store.items.get(&id))
+                        .map(|i| i.name.clone());
+                    self.duplicate = Some(Duplicate::new(req, existing, name, path_exists));
+                }
+            },
+            (Some(Pending::Add(_)), Err(e)) => {
+                if let Some(a) = &mut self.add_url {
+                    a.error = Some(e.message);
+                    a.busy = false;
+                } else {
+                    self.notify(NoticeLevel::Error, e.message);
+                }
+                self.duplicate = None;
+            }
+            (Some(Pending::Other(what)), Err(e)) => {
+                self.notify(NoticeLevel::Error, format!("{what}: {}", e.message));
+            }
+            (_, Err(e)) => self.notify(NoticeLevel::Error, e.message),
+            _ => {}
+        }
+    }
+
+    fn sample_speed(&mut self) {
+        let now = Instant::now();
+        if self
+            .speed_hist
+            .back()
+            .is_some_and(|(t, _)| now.duration_since(*t) < Duration::from_millis(900))
+        {
+            return;
+        }
+        // Progress events arrive before the store applies them; sample next frame's
+        // total instead of this partial one by reading after apply in `ui`.
+        self.speed_hist.push_back((now, f64::NAN));
+        while self
+            .speed_hist
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(60))
+        {
+            self.speed_hist.pop_front();
+        }
+    }
+
+    pub(crate) fn fill_speed_sample(&mut self) {
+        let total = self.store.total_speed();
+        if let Some(last) = self.speed_hist.back_mut()
+            && last.1.is_nan()
+        {
+            last.1 = total;
+        }
+        if self.store.progress.is_empty() {
+            self.speed_hist.clear();
+        }
+    }
+
+    // -- selection -----------------------------------------------------------------
+
+    pub(crate) fn select_only(&mut self, id: ItemId) {
+        self.sel.clear();
+        self.sel.insert(id);
+        self.anchor = Some(id);
+        self.cursor = Some(id);
+        self.scroll_to_cursor = true;
+    }
+
+    /// Click semantics: plain = only this; command = toggle; shift = range from anchor.
+    pub(crate) fn click_row(&mut self, id: ItemId, m: Modifiers) {
+        if m.shift {
+            let rows = self.store.index().to_vec();
+            let a = self.anchor.and_then(|a| rows.iter().position(|x| *x == a));
+            let b = rows.iter().position(|x| *x == id);
+            if let (Some(a), Some(b)) = (a, b) {
+                if !m.command {
+                    self.sel.clear();
+                }
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                self.sel.extend(rows[lo..=hi].iter().copied());
+                self.cursor = Some(id);
+                return;
+            }
+        }
+        if m.command {
+            if !self.sel.remove(&id) {
+                self.sel.insert(id);
+            }
+            self.anchor = Some(id);
+            self.cursor = Some(id);
+            return;
+        }
+        self.select_only(id);
+    }
+
+    /// Arrow/Page/Home/End movement; `extend` keeps the anchor (Shift).
+    pub(crate) fn move_cursor(&mut self, delta: isize, extend: bool) {
+        let rows = self.store.index().to_vec();
+        if rows.is_empty() {
+            return;
+        }
+        let cur = self.cursor.and_then(|c| rows.iter().position(|x| *x == c));
+        let next = match cur {
+            None if delta >= 0 => 0,
+            None => rows.len() - 1,
+            Some(i) => (i as isize + delta).clamp(0, rows.len() as isize - 1) as usize,
+        };
+        let id = rows[next];
+        if extend {
+            let anchor = self.anchor.unwrap_or(id);
+            self.anchor = Some(anchor);
+            self.click_row(id, Modifiers::SHIFT);
+        } else {
+            self.select_only(id);
+        }
+        self.scroll_to_cursor = true;
+    }
+
+    pub(crate) fn selected_shown(
+        &self,
+    ) -> impl Iterator<Item = (ItemId, crate::store::Shown)> + '_ {
+        self.sel.iter().filter_map(|id| {
+            let it = self.store.items.get(id)?;
+            Some((*id, shown(it, self.store.progress.get(id))))
+        })
+    }
+
+    pub(crate) fn can_resume(&self) -> bool {
+        self.selected_shown()
+            .any(|(_, s)| !s.is_active() && s != crate::store::Shown::Completed)
+    }
+
+    pub(crate) fn can_stop(&self) -> bool {
+        self.selected_shown()
+            .any(|(_, s)| s.is_active() || s == crate::store::Shown::Queued)
+    }
+
+    pub(crate) fn any_active(&self) -> bool {
+        !self.store.progress.is_empty()
+    }
+
+    /// The queue the toolbar's Start/Stop queue buttons act on.
+    pub(crate) fn focused_queue(&self) -> Option<QueueId> {
+        match self.store.view() {
+            View::Queue(q) => Some(*q),
+            _ => self
+                .store
+                .queues
+                .iter()
+                .find(|q| q.builtin && q.name == "main")
+                .map(|q| q.id),
+        }
+    }
+
+    // -- actions -------------------------------------------------------------------
+
+    pub(crate) fn act(&mut self, a: Action) {
+        self.actions.push(a);
+    }
+
+    pub(crate) fn run_actions(&mut self, ctx: &egui::Context) {
+        for a in std::mem::take(&mut self.actions) {
+            self.run_action(a, ctx);
+        }
+    }
+
+    fn run_action(&mut self, a: Action, ctx: &egui::Context) {
+        match a {
+            Action::AddUrl(prefill) => {
+                if self.add_url.is_none() {
+                    let queue = self.focused_queue();
+                    self.add_url = Some(AddUrl::new(prefill.unwrap_or_default(), queue));
+                }
+            }
+            Action::Resume => {
+                let ids: Vec<ItemId> = self
+                    .selected_shown()
+                    .filter(|(_, s)| !s.is_active() && *s != crate::store::Shown::Completed)
+                    .map(|(id, _)| id)
+                    .collect();
+                if !ids.is_empty() {
+                    self.request(Request::Start { ids }, Pending::Other("Couldn't resume"));
+                }
+            }
+            Action::Stop => {
+                let ids: Vec<ItemId> = self.sel.iter().copied().collect();
+                if !ids.is_empty() {
+                    self.request(Request::Pause { ids }, Pending::Other("Couldn't stop"));
+                }
+            }
+            Action::StopAll => self.request(Request::PauseAll, Pending::Other("Couldn't stop")),
+            Action::Delete => {
+                if !self.sel.is_empty() {
+                    let ids: Vec<ItemId> = self.sel.iter().copied().collect();
+                    let unfinished = ids
+                        .iter()
+                        .filter_map(|id| self.store.items.get(id))
+                        .filter(|i| i.status != rdm_ipc::api::ItemStatus::Completed)
+                        .count();
+                    self.confirm_delete = Some(Confirm::delete(ids, unfinished));
+                }
+            }
+            Action::DeleteCompleted => self.request(
+                Request::RemoveCompleted,
+                Pending::Other("Couldn't remove finished downloads"),
+            ),
+            Action::StartQueue(id) => self.request(
+                Request::StartQueue { id },
+                Pending::Other("Couldn't start the queue"),
+            ),
+            Action::StopQueue(id) => self.request(
+                Request::StopQueue { id },
+                Pending::Other("Couldn't stop the queue"),
+            ),
+            Action::Open(id) => {
+                if let Some(p) = self.store.items.get(&id).and_then(|i| i.path.clone())
+                    && let Err(e) = open::that_detached(&p)
+                {
+                    self.notify(NoticeLevel::Error, format!("Couldn't open {p}: {e}"));
+                }
+            }
+            Action::OpenFolder(id) => {
+                if let Some(it) = self.store.items.get(&id) {
+                    let dir = it
+                        .path
+                        .as_deref()
+                        .and_then(|p| std::path::Path::new(p).parent())
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_else(|| it.dest_dir.clone().into());
+                    if let Err(e) = open::that_detached(&dir) {
+                        self.notify(
+                            NoticeLevel::Error,
+                            format!("Couldn't open {}: {e}", dir.display()),
+                        );
+                    }
+                }
+            }
+            Action::CopyUrl(id) => {
+                if let Some(it) = self.store.items.get(&id) {
+                    ctx.copy_text(it.url.clone());
+                }
+            }
+            Action::MoveToQueue(to) => {
+                let ids: Vec<ItemId> = self.sel.iter().copied().collect();
+                if !ids.is_empty() {
+                    self.request(
+                        Request::MoveToQueue { ids, to },
+                        Pending::Other("Couldn't move to the queue"),
+                    );
+                }
+            }
+            Action::SelectAll => {
+                self.sel = self.store.index().iter().copied().collect();
+            }
+            Action::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
+            Action::FocusFilter { all } => {
+                self.focus_filter = true;
+                if all {
+                    let f = self.filter_text.clone();
+                    self.store.set_filter(&f, true);
+                }
+            }
+            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    pub(crate) fn send_add(&mut self, req: AddRequest) {
+        self.request(Request::Add(req.clone()), Pending::Add(req));
+    }
+
+    pub(crate) fn resolve_duplicate(&mut self, choice: Option<DuplicateChoice>) {
+        let Some(d) = self.duplicate.take() else {
+            return;
+        };
+        match choice {
+            Some(c) => self.send_add(AddRequest {
+                on_duplicate: Some(c),
+                ..d.request
+            }),
+            None => {
+                if let Some(a) = &mut self.add_url {
+                    a.busy = false;
+                }
+            }
+        }
+    }
+
+    /// Global shortcuts, only when no text field has focus.
+    fn keyboard(&mut self, ctx: &egui::Context) {
+        let typing = ctx.egui_wants_keyboard_input();
+        let modal =
+            self.add_url.is_some() || self.duplicate.is_some() || self.confirm_delete.is_some();
+        let page = ((self.list_viewport.1 / self.row_h()).floor() as isize - 1).max(1);
+        let mut paste = None;
+        ctx.input(|i| {
+            for e in &i.events {
+                if let egui::Event::Paste(t) = e
+                    && !typing
+                    && !modal
+                {
+                    paste = Some(t.trim().to_string());
+                }
+            }
+        });
+        if let Some(t) = paste
+            && (t.starts_with("http://") || t.starts_with("https://"))
+        {
+            self.act(Action::AddUrl(Some(t)));
+        }
+        let cmd = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
+        if cmd(Key::N) && !modal {
+            self.act(Action::AddUrl(None));
+        }
+        if cmd(Key::F) {
+            self.act(Action::FocusFilter { all: false });
+        }
+        if cmd(Key::Q) {
+            self.act(Action::Quit);
+        }
+        if cmd(Key::B) {
+            self.act(Action::ToggleSidebar);
+        }
+        if typing || modal {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F3)) {
+            self.act(Action::FocusFilter { all: true });
+        }
+        if cmd(Key::A) {
+            self.act(Action::SelectAll);
+        }
+        let (shift, plain) = (Modifiers::SHIFT, Modifiers::NONE);
+        for (k, d) in [
+            (Key::ArrowDown, 1),
+            (Key::ArrowUp, -1),
+            (Key::PageDown, page),
+            (Key::PageUp, -page),
+            (Key::Home, isize::MIN / 2),
+            (Key::End, isize::MAX / 2),
+        ] {
+            // Shift first: `consume_key` matches logically, so the plain variant
+            // would also swallow Shift+key.
+            if ctx.input_mut(|i| i.consume_key(shift, k)) {
+                self.move_cursor(d, true);
+            }
+            if ctx.input_mut(|i| i.consume_key(plain, k)) {
+                self.move_cursor(d, false);
+            }
+        }
+        if ctx.input_mut(|i| i.consume_key(plain, Key::Space)) {
+            if self.can_stop() && !self.can_resume() {
+                self.act(Action::Stop);
+            } else {
+                self.act(Action::Resume);
+            }
+        }
+        if ctx.input_mut(|i| i.consume_key(plain, Key::Delete)) {
+            self.act(Action::Delete);
+        }
+        if ctx.input_mut(|i| i.consume_key(plain, Key::Enter))
+            && let Some(id) = self.cursor
+        {
+            self.activate(id);
+        }
+        if ctx.input_mut(|i| i.consume_key(plain, Key::Escape)) && !self.filter_text.is_empty() {
+            self.filter_text.clear();
+            self.store.set_filter("", false);
+        }
+    }
+
+    /// Double-click / Enter: open a finished file; otherwise resume it.
+    pub(crate) fn activate(&mut self, id: ItemId) {
+        let Some(it) = self.store.items.get(&id) else {
+            return;
+        };
+        if it.status == rdm_ipc::api::ItemStatus::Completed {
+            self.act(Action::Open(id));
+        } else if !shown(it, self.store.progress.get(&id)).is_active() {
+            self.select_only(id);
+            self.act(Action::Resume);
+        }
+    }
+
+    pub(crate) fn row_h(&self) -> f32 {
+        match self.density {
+            Density::Compact => crate::theme::ROW_H,
+            Density::Comfortable => crate::theme::ROW_H_COMFY,
+        }
+    }
+
+    /// One frame of the main window.
+    pub fn frame(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.install(&ctx);
+        self.intake();
+        if let Some(t) = self.pending_theme.take() {
+            ctx.set_theme(t);
+        }
+        self.fill_speed_sample();
+        self.now = jiff::Zoned::now();
+        self.keyboard(&ctx);
+        self.notices.retain(|n| n.until > Instant::now());
+
+        self.menu_bar(ui);
+        self.toolbar(ui);
+        self.status_bar(ui);
+        if self.sidebar_open {
+            self.sidebar(ui);
+        }
+        self.list(ui);
+        self.dialogs(&ctx);
+        self.run_actions(&ctx);
+
+        // Timed UI only: notice expiry and a deferred live re-sort. Nothing when idle.
+        let mut next: Option<Duration> = self
+            .notices
+            .iter()
+            .map(|n| n.until.saturating_duration_since(Instant::now()))
+            .min();
+        if let Some(d) = self.store.resort_due_in() {
+            next = Some(next.map_or(d, |n| n.min(d)));
+        }
+        if let Some(d) = next {
+            ctx.request_repaint_after(d + Duration::from_millis(20));
+        }
+    }
+}

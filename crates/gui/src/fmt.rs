@@ -1,0 +1,117 @@
+//! Human-readable sizes, speeds, durations and dates.
+
+/// Decimal units (MB = 10^6), as file managers on Linux/macOS and our quota use.
+pub fn size(b: u64) -> String {
+    const U: [&str; 6] = ["B", "kB", "MB", "GB", "TB", "PB"];
+    if b < 1000 {
+        return format!("{b} B");
+    }
+    let mut v = b as f64;
+    let mut i = 0;
+    while v >= 1000.0 && i < U.len() - 1 {
+        v /= 1000.0;
+        i += 1;
+    }
+    if v >= 100.0 {
+        format!("{v:.0} {}", U[i])
+    } else if v >= 10.0 {
+        format!("{v:.1} {}", U[i])
+    } else {
+        format!("{v:.2} {}", U[i])
+    }
+}
+
+pub fn speed(bps: f64) -> String {
+    if !bps.is_finite() || bps < 1.0 {
+        return "—".into();
+    }
+    format!("{}/s", size(bps as u64))
+}
+
+/// `0:42`, `12:05`, `1:02:03`, `3 d 4 h`.
+pub fn eta(secs: u64) -> String {
+    let (d, h, m, s) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
+    if d > 0 {
+        format!("{d} d {h} h")
+    } else if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+pub fn percent(done: u64, total: Option<u64>) -> Option<f32> {
+    let t = total.filter(|t| *t > 0)?;
+    Some((done.min(t) as f64 / t as f64 * 100.0) as f32)
+}
+
+/// "Today 14:02", "Yesterday 09:10", "Mon 08:00" (within a week), else "2026-11-02".
+pub fn relative_date(unix: i64, now: &jiff::Zoned) -> String {
+    let Ok(ts) = jiff::Timestamp::from_second(unix) else {
+        return String::new();
+    };
+    let t = ts.to_zoned(now.time_zone().clone());
+    // Date minus date is a span in whole days.
+    let days = (now.date() - t.date()).get_days();
+    let hm = t.strftime("%H:%M");
+    if days == 0 {
+        format!("Today {hm}")
+    } else if days == 1 {
+        format!("Yesterday {hm}")
+    } else if (2..7).contains(&days) {
+        format!("{} {hm}", t.strftime("%a"))
+    } else {
+        t.strftime("%Y-%m-%d").to_string()
+    }
+}
+
+pub fn full_date(unix: i64, now: &jiff::Zoned) -> String {
+    jiff::Timestamp::from_second(unix)
+        .map(|ts| {
+            ts.to_zoned(now.time_zone().clone())
+                .strftime("%Y-%m-%d %H:%M:%S %Z")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(size(999), "999 B");
+        assert_eq!(size(1_000), "1.00 kB");
+        assert_eq!(size(5_900_000_000), "5.90 GB");
+        assert_eq!(size(812_000_000), "812 MB");
+        assert_eq!(size(41_200_000), "41.2 MB");
+    }
+
+    #[test]
+    fn etas() {
+        assert_eq!(eta(42), "0:42");
+        assert_eq!(eta(725), "12:05");
+        assert_eq!(eta(3723), "1:02:03");
+        assert_eq!(eta(3 * 86_400 + 4 * 3600), "3 d 4 h");
+    }
+
+    #[test]
+    fn dates() {
+        let tz = jiff::tz::TimeZone::UTC;
+        let now = jiff::Timestamp::from_second(1_763_000_000)
+            .unwrap()
+            .to_zoned(tz);
+        let n = now.timestamp().as_second();
+        assert!(relative_date(n - 60, &now).starts_with("Today "));
+        assert!(relative_date(n - 86_400, &now).starts_with("Yesterday "));
+        assert_eq!(relative_date(n - 40 * 86_400, &now).len(), 10);
+    }
+
+    #[test]
+    fn percents() {
+        assert_eq!(percent(50, Some(200)), Some(25.0));
+        assert_eq!(percent(5, None), None);
+        assert_eq!(percent(500, Some(200)), Some(100.0));
+    }
+}

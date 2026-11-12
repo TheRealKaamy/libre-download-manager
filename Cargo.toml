@@ -50,6 +50,7 @@ eframe = { version = "0.36", default-features = false, features = ["accesskit", 
 egui = "0.36"
 egui-phosphor = { version = "0.14", default-features = false, features = ["regular"] }
 egui_kittest = "0.36"
+open = "5.3"
 
 # errors / logging / cli
 thiserror = "2"

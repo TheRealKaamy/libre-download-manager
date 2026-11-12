@@ -1,8 +1,52 @@
 //! egui/eframe user interface, hosted by the `rdm` binary.
+//! Talks to the host only through [`rdm_ipc::api::Client`].
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
+mod app;
+mod chrome;
+mod dialogs;
+pub mod fmt;
+mod list;
+mod sidebar;
+pub mod store;
+pub mod theme;
+pub mod widgets;
+
+pub use app::{Action, Density, RdmApp};
 use rdm_ipc::api::Client;
 
-/// Run a GUI session until its last window closes (not built yet).
-pub fn run(_client: Box<dyn Client>) -> Result<(), String> {
-    Err("the GUI isn't built yet; run `rdm --headless`".into())
+struct Shell {
+    app: RdmApp,
+}
+
+impl eframe::App for Shell {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.app.frame(ui);
+    }
+}
+
+/// Run a GUI session until the main window closes.
+pub fn run(client: Box<dyn Client>) -> Result<(), String> {
+    let opts = eframe::NativeOptions {
+        run_and_return: true,
+        viewport: egui::ViewportBuilder::default()
+            .with_title("rdm")
+            .with_app_id("rdm")
+            .with_inner_size([1120.0, 700.0])
+            .with_min_inner_size([640.0, 400.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "rdm",
+        opts,
+        Box::new(move |_cc| {
+            Ok(Box::new(Shell {
+                app: RdmApp::new(client),
+            }))
+        }),
+    )
+    .map_err(|e| e.to_string())
 }

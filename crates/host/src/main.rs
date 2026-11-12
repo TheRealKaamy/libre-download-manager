@@ -12,12 +12,15 @@ use rdm_host::{Host, HostConfig, LocalClient};
 struct Args {
     headless: bool,
     state_dir: Option<PathBuf>,
+    /// Start this queue on launch (`-s`, `/s`).
+    start_queue: Option<String>,
 }
 
 fn args() -> anyhow::Result<Args> {
     let mut a = Args {
         headless: false,
         state_dir: None,
+        start_queue: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -26,8 +29,12 @@ fn args() -> anyhow::Result<Args> {
             "--state-dir" => {
                 a.state_dir = Some(it.next().context("--state-dir needs a path")?.into())
             }
+            "-s" | "/s" | "--start-queue" => a.start_queue = Some("main".into()),
+            x if x.starts_with("--start-queue=") => {
+                a.start_queue = Some(x["--start-queue=".len()..].to_string())
+            }
             "-h" | "--help" => {
-                println!("usage: rdm [--headless] [--state-dir DIR]");
+                println!("usage: rdm [--headless] [--state-dir DIR] [-s | --start-queue[=NAME]]");
                 std::process::exit(0);
             }
             other => anyhow::bail!("unknown argument {other:?} (try --help)"),
@@ -68,19 +75,52 @@ fn main() -> anyhow::Result<()> {
         )
     };
 
+    if let Some(name) = &a.start_queue {
+        let q = host
+            .catalog()
+            .queue_by_name(name)?
+            .with_context(|| format!("no queue named {name:?}"))?;
+        rt.block_on(host.handle(rdm_ipc::api::Request::StartQueue { id: q.id }))
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
+
     if a.headless {
         rt.block_on(async {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = host.quit_requested() => {}
-            }
+            quit_signal(&host).await;
             host.shutdown().await;
         });
         return Ok(());
     }
 
+    // Ctrl-C / SIGTERM / a client's Quit: pause everything (commits the journal),
+    // which also tells the GUI to close.
+    let h2 = host.clone();
+    rt.spawn(async move {
+        quit_signal(&h2).await;
+        h2.shutdown().await;
+    });
     let client = LocalClient::connect(host.clone(), rt.handle());
     let r = rdm_gui::run(Box::new(client));
     rt.block_on(host.shutdown());
     r.map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Ctrl-C, SIGTERM (logout, `kill`), or a client's `host.quit`.
+async fn quit_signal(host: &Host) {
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term => {}
+        _ = host.quit_requested() => {}
+    }
 }
