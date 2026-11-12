@@ -299,7 +299,10 @@ pub enum Request {
     SetQueueOrder { id: QueueId, ids: Vec<ItemId> },
     /// Move items into a queue (`None` = out of any queue).
     #[serde(rename = "queues.move_items")]
-    MoveToQueue { ids: Vec<ItemId>, to: Option<QueueId> },
+    MoveToQueue {
+        ids: Vec<ItemId>,
+        to: Option<QueueId>,
+    },
     #[serde(rename = "categories.set")]
     SetCategory(CategoryView),
     #[serde(rename = "settings.get")]
@@ -437,7 +440,7 @@ pub enum Incoming {
         tag: u64,
         result: Result<Reply, ApiError>,
     },
-    Event(EventMsg),
+    Event(Box<EventMsg>),
 }
 
 /// A connection to the host as seen by a UI: fire a request, get the reply later
@@ -457,7 +460,10 @@ mod tests {
     #[test]
     fn request_is_jsonrpc_method_params() {
         let v = serde_json::to_value(Request::Start { ids: vec![3] }).unwrap();
-        assert_eq!(v, serde_json::json!({"method": "items.start", "params": {"ids": [3]}}));
+        assert_eq!(
+            v,
+            serde_json::json!({"method": "items.start", "params": {"ids": [3]}})
+        );
         let v = serde_json::to_value(Request::List).unwrap();
         assert_eq!(v, serde_json::json!({"method": "items.list"}));
         let back: Request = serde_json::from_value(v).unwrap();

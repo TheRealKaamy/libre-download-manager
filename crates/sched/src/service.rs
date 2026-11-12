@@ -10,22 +10,18 @@
 //!   returned only for a natural finish.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rdm_catalog::Catalog;
 use rdm_catalog::queues::{Item, ItemStatus};
-use rdm_catalog::rules::Context;
-use rdm_core::download::{
-    self, DownloadError, DownloadRequest, DownloadView, Outcome, Policy, RemoteState, check_remote,
-};
-use rdm_core::journal::{Journal, JournalError, RecordState};
+use rdm_core::download::Policy;
+use rdm_core::journal::JournalError;
 use tokio::sync::{mpsc, watch};
 use tracing::info;
-use url::Url;
 
 use crate::actions::{ActionPlan, CompletionAction, plan};
+use crate::manager::{Done, Handle, Manager, Origin, UNLIMITED};
 use crate::queue::{Command, ItemId, ItemOutcome, QueueConfig, QueueKind, QueueRunner, StopReason};
 use crate::quota::{Quota, QuotaWindow};
 
@@ -54,6 +50,9 @@ pub struct RunOptions {
     pub max_parallel: Option<u32>,
     /// If the quota blocks for longer than this, return instead of waiting.
     pub max_quota_wait: Option<Duration>,
+    /// Shared download manager (global cap, no double runs). `None`: a private one
+    /// without a global cap (standalone `rdm-cli queue run`).
+    pub manager: Option<Arc<Manager>>,
 }
 
 impl Default for RunOptions {
@@ -66,6 +65,7 @@ impl Default for RunOptions {
             stop_at: None,
             max_parallel: None,
             max_quota_wait: None,
+            manager: None,
         }
     }
 }
@@ -84,25 +84,8 @@ pub struct RunSummary {
 }
 
 struct Active {
-    stop: watch::Sender<bool>,
-    progress: watch::Receiver<DownloadView>,
+    handle: Handle,
     last_received: u64,
-}
-
-enum Done {
-    Finished(ItemOutcome, Option<String>),
-    /// Sync pass: the remote is unchanged; nothing was downloaded.
-    Unchanged,
-}
-
-fn classify(e: &DownloadError) -> ItemOutcome {
-    match e {
-        e if e.is_transient() => ItemOutcome::Transient,
-        DownloadError::RetriesExhausted { .. } | DownloadError::Stalled(_) => {
-            ItemOutcome::Transient
-        }
-        _ => ItemOutcome::Permanent,
-    }
 }
 
 fn unix_now() -> i64 {
@@ -146,7 +129,10 @@ pub async fn run_queue(
     // `quota off` stores null.
     let quota: Option<Quota> = catalog.setting::<Option<Quota>>(QUOTA_KEY)?.flatten();
     let mut window: QuotaWindow = catalog.setting(QUOTA_WINDOW_KEY)?.unwrap_or_default();
-    let journal: Arc<dyn Journal> = catalog.clone();
+    let manager = opts
+        .manager
+        .clone()
+        .unwrap_or_else(|| Manager::new(catalog.clone(), UNLIMITED));
 
     let (done_tx, mut done_rx) = mpsc::channel::<(ItemId, Done)>(64);
     let mut active: HashMap<ItemId, Active> = HashMap::new();
@@ -169,13 +155,25 @@ pub async fn run_queue(
                     let Some(it) = items.get(&id).cloned() else {
                         continue;
                     };
-                    catalog.set_item_status(it.id, ItemStatus::Downloading, None)?;
-                    let a = spawn_item(&catalog, &journal, it, kind, &opts.policy, done_tx.clone());
-                    active.insert(id, a);
+                    // Runs through the manager: waits for a global slot, and joins
+                    // the existing run if the item is already downloading.
+                    let handle = manager.start(it, kind, &opts.policy, Origin::Queue);
+                    let (h, tx) = (handle.clone(), done_tx.clone());
+                    tokio::spawn(async move {
+                        let d = h.finished().await;
+                        let _ = tx.send((id, d)).await;
+                    });
+                    active.insert(
+                        id,
+                        Active {
+                            handle,
+                            last_received: 0,
+                        },
+                    );
                 }
                 Command::Pause(id) => {
                     if let Some(a) = active.get(&id) {
-                        let _ = a.stop.send(true);
+                        a.handle.stop();
                     }
                 }
                 Command::Finished { run_actions } => {
@@ -234,7 +232,7 @@ pub async fn run_queue(
                 let now = unix_now();
                 // Quota accounting from progress.
                 for a in active.values_mut() {
-                    let r = a.progress.borrow().received;
+                    let r = a.handle.progress.borrow().received;
                     window.record(now, r.saturating_sub(a.last_received));
                     a.last_received = r;
                 }
@@ -289,109 +287,4 @@ pub async fn run_queue(
     }
     catalog.set_setting(QUOTA_WINDOW_KEY, &window)?;
     Ok(summary)
-}
-
-fn spawn_item(
-    catalog: &Arc<Catalog>,
-    journal: &Arc<dyn Journal>,
-    it: Item,
-    kind: QueueKind,
-    base: &Policy,
-    done: mpsc::Sender<(ItemId, Done)>,
-) -> Active {
-    let (stop_tx, stop_rx) = watch::channel(false);
-    let (ptx, prx) = watch::channel(DownloadView::default());
-    let mut policy = base.clone();
-    // Pre-probe site rules (host, extension, origin).
-    if let Ok(url) = Url::parse(&it.url) {
-        let name = it
-            .file_name
-            .clone()
-            .or_else(|| rdm_core::proto::filename_from_url(&url))
-            .unwrap_or_default();
-        let cx = Context {
-            host: url.host_str().unwrap_or(""),
-            file_name: &name,
-            ..Context::default()
-        };
-        if let Ok(a) = catalog.effective(&cx) {
-            if let Some(n) = a.max_connections {
-                policy.max_connections = n.clamp(1, 32);
-            }
-            if let Some(ua) = a.user_agent {
-                policy.user_agent = ua;
-            }
-        }
-    }
-    let journal = journal.clone();
-    let id = it.id as ItemId;
-    tokio::spawn(async move {
-        let result = run_item(it, kind, policy, journal, ptx, stop_rx).await;
-        let _ = done.send((id, result)).await;
-    });
-    Active {
-        stop: stop_tx,
-        progress: prx,
-        last_received: 0,
-    }
-}
-
-async fn run_item(
-    it: Item,
-    kind: QueueKind,
-    mut policy: Policy,
-    journal: Arc<dyn Journal>,
-    progress: watch::Sender<DownloadView>,
-    stop: watch::Receiver<bool>,
-) -> Done {
-    let url = match Url::parse(&it.url) {
-        Ok(u) => u,
-        Err(e) => return Done::Finished(ItemOutcome::Permanent, Some(format!("invalid URL: {e}"))),
-    };
-    let mut file_name = it.file_name.clone();
-    if kind == QueueKind::Sync {
-        // Already downloaded before? Check cheaply and only re-download if changed.
-        let rec = {
-            let (j, k) = (journal.clone(), it.key.clone());
-            tokio::task::spawn_blocking(move || j.load(&k))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten()
-        };
-        if let Some(rec) = rec.filter(|r| r.state == RecordState::Completed && r.dest_path.exists())
-        {
-            match check_remote(&url, &it.headers, &rec.identity, &policy).await {
-                Ok(RemoteState::Unchanged) => return Done::Unchanged,
-                Ok(RemoteState::Changed(why)) => {
-                    info!(item = it.id, why, "remote changed; re-downloading");
-                    // Replace the file this item produced (and only that file).
-                    file_name = rec
-                        .dest_path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned());
-                    policy.overwrite = true;
-                    let (j, k) = (journal.clone(), it.key.clone());
-                    let _ = tokio::task::spawn_blocking(move || j.remove(&k)).await;
-                }
-                Err(e) => return Done::Finished(classify(&e), Some(e.to_string())),
-            }
-        }
-    }
-    let req = DownloadRequest {
-        key: it.key.clone(),
-        url,
-        dest_dir: PathBuf::from(&it.dest_dir),
-        file_name,
-        headers: it.headers.clone(),
-        expected_sha256: None,
-    };
-    match download::run(req, policy, journal, progress, stop).await {
-        Ok(Outcome::Completed(_)) => Done::Finished(ItemOutcome::Completed, None),
-        Ok(Outcome::Paused { .. }) => Done::Finished(ItemOutcome::Paused, None),
-        Err(e) => {
-            tracing::debug!(item = it.id, %e, "queue item failed");
-            Done::Finished(classify(&e), Some(e.to_string()))
-        }
-    }
 }

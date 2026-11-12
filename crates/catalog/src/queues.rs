@@ -1,6 +1,7 @@
 //! Download items, queues, categories and settings. Rows only: nothing here
 //! touches downloaded files.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use rdm_core::journal::JournalError;
@@ -91,6 +92,30 @@ pub struct Category {
     pub name: String,
     pub extensions: Vec<String>,
     pub folder: Option<PathBuf>,
+}
+
+/// Engine-side facts about an item, from its journal record (if any).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemFacts {
+    pub total: Option<u64>,
+    /// Bytes durable on disk.
+    pub durable: u64,
+    /// Final destination path (known after the probe).
+    pub dest_path: Option<PathBuf>,
+    pub resumable: bool,
+    /// Journal record state (`downloading`, `paused`, `completed`, ...).
+    pub state: Option<String>,
+    pub updated_unix: Option<i64>,
+}
+
+/// Editable item fields (`None` = unchanged).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemEdit {
+    pub url: Option<String>,
+    pub description: Option<String>,
+    pub category: Option<String>,
+    pub headers: Option<Vec<(String, String)>>,
+    pub file_name: Option<Option<String>>,
 }
 
 const ITEM_COLS: &str = "id, key, url, dest_dir, file_name, headers_json, description, category, status, \
@@ -222,6 +247,96 @@ impl Catalog {
         let conn = self.lock()?;
         conn.execute("DELETE FROM items WHERE id = ?1", params![id])
             .map_err(st)?;
+        Ok(())
+    }
+
+    /// Journal facts for every item that has a journal record, by item id.
+    pub fn item_facts(&self) -> Result<HashMap<i64, ItemFacts>> {
+        let conn = self.lock()?;
+        let mut q = conn
+            .prepare(
+                "SELECT i.id, d.total_size, d.bytes_durable, d.dest_path, d.resumable, d.state, d.updated_unix
+                 FROM items i JOIN downloads d ON d.key = i.key",
+            )
+            .map_err(st)?;
+        let rows = q
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    ItemFacts {
+                        total: r.get::<_, Option<i64>>(1)?.map(|v| v.max(0) as u64),
+                        durable: r.get::<_, i64>(2)?.max(0) as u64,
+                        dest_path: r.get::<_, Option<String>>(3)?.map(PathBuf::from),
+                        resumable: r.get(4)?,
+                        state: r.get(5)?,
+                        updated_unix: r.get(6)?,
+                    },
+                ))
+            })
+            .map_err(st)?;
+        rows.map(|r| r.map_err(st)).collect()
+    }
+
+    /// The queue each queued item belongs to.
+    pub fn item_queues(&self) -> Result<HashMap<i64, i64>> {
+        let conn = self.lock()?;
+        let mut q = conn
+            .prepare("SELECT item_id, queue_id FROM queue_items")
+            .map_err(st)?;
+        let rows = q
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(st)?;
+        rows.map(|r| r.map_err(st)).collect()
+    }
+
+    /// Items with exactly this URL (to find duplicates).
+    pub fn items_by_url(&self, url: &str) -> Result<Vec<i64>> {
+        let conn = self.lock()?;
+        let mut q = conn
+            .prepare("SELECT id FROM items WHERE url = ?1 ORDER BY id")
+            .map_err(st)?;
+        let rows = q.query_map(params![url], |r| r.get(0)).map_err(st)?;
+        rows.map(|r| r.map_err(st)).collect()
+    }
+
+    /// Change editable fields of an item.
+    pub fn edit_item(&self, id: i64, e: &ItemEdit) -> Result<()> {
+        let conn = self.lock()?;
+        if let Some(u) = &e.url {
+            conn.execute("UPDATE items SET url = ?2 WHERE id = ?1", params![id, u])
+                .map_err(st)?;
+        }
+        if let Some(d) = &e.description {
+            let d = Some(d.as_str()).filter(|s| !s.is_empty());
+            conn.execute(
+                "UPDATE items SET description = ?2 WHERE id = ?1",
+                params![id, d],
+            )
+            .map_err(st)?;
+        }
+        if let Some(c) = &e.category {
+            let c = Some(c.as_str()).filter(|s| !s.is_empty());
+            conn.execute(
+                "UPDATE items SET category = ?2 WHERE id = ?1",
+                params![id, c],
+            )
+            .map_err(st)?;
+        }
+        if let Some(h) = &e.headers {
+            let hj = serde_json::to_string(h).map_err(st)?;
+            conn.execute(
+                "UPDATE items SET headers_json = ?2 WHERE id = ?1",
+                params![id, hj],
+            )
+            .map_err(st)?;
+        }
+        if let Some(n) = &e.file_name {
+            conn.execute(
+                "UPDATE items SET file_name = ?2 WHERE id = ?1",
+                params![id, n],
+            )
+            .map_err(st)?;
+        }
         Ok(())
     }
 
@@ -427,6 +542,60 @@ mod tests {
             description: Some("d".into()),
             category: None,
         }
+    }
+
+    #[test]
+    fn facts_queues_lookup_and_edit() {
+        use rdm_core::alloc::SegSnap;
+        use rdm_core::journal::{Journal, JournalRecord, RecordState};
+        let c = Catalog::open_in_memory().unwrap();
+        let a = c.add_item(&new_item(1), "ka").unwrap();
+        let b = c.add_item(&new_item(2), "kb").unwrap();
+        c.commit(&JournalRecord {
+            key: "ka".into(),
+            state: RecordState::Paused,
+            sources: vec![],
+            part_path: "/tmp/x/f1.rdm-part".into(),
+            dest_path: "/tmp/x/f1".into(),
+            resumable: true,
+            identity: rdm_core::proto::Identity {
+                total: Some(100),
+                ..Default::default()
+            },
+            expected_digest: None,
+            actual_sha256: None,
+            segments: vec![SegSnap {
+                start: 0,
+                end: 100,
+                mark: 40,
+            }],
+        })
+        .unwrap();
+        let f = c.item_facts().unwrap();
+        assert_eq!(f.len(), 1, "only items with a journal record");
+        let fa = &f[&a];
+        assert_eq!((fa.total, fa.durable, fa.resumable), (Some(100), 40, true));
+        assert_eq!(
+            fa.dest_path.as_deref(),
+            Some(std::path::Path::new("/tmp/x/f1"))
+        );
+
+        let main = c.queue_by_name("main").unwrap().unwrap();
+        c.enqueue(main.id, b).unwrap();
+        assert_eq!(c.item_queues().unwrap(), HashMap::from([(b, main.id)]));
+
+        assert_eq!(c.items_by_url("http://h/f2").unwrap(), vec![b]);
+        c.edit_item(
+            b,
+            &ItemEdit {
+                url: Some("http://h/new".into()),
+                description: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let it = c.item(b).unwrap().unwrap();
+        assert_eq!((it.url.as_str(), it.description), ("http://h/new", None));
     }
 
     #[test]
