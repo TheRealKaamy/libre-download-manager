@@ -445,19 +445,20 @@ async fn open(
         let head = conn.get(&url, &headers).await?;
         let latency = t0.elapsed().as_secs_f64();
         if head.status.is_redirection()
-            && let Some(loc) = head.header(header::LOCATION) {
-                let next = url
-                    .join(loc)
-                    .map_err(|e| DownloadError::Protocol(format!("bad Location: {e}")))?;
-                debug!(from = %url, to = %next, status = %head.status, "redirect");
-                conn.abandon();
-                if next.origin() != origin {
-                    headers.remove(header::AUTHORIZATION);
-                    headers.remove(header::COOKIE);
-                }
-                url = next;
-                continue;
+            && let Some(loc) = head.header(header::LOCATION)
+        {
+            let next = url
+                .join(loc)
+                .map_err(|e| DownloadError::Protocol(format!("bad Location: {e}")))?;
+            debug!(from = %url, to = %next, status = %head.status, "redirect");
+            conn.abandon();
+            if next.origin() != origin {
+                headers.remove(header::AUTHORIZATION);
+                headers.remove(header::COOKIE);
             }
+            url = next;
+            continue;
+        }
         return Ok(Opened {
             conn,
             head,
@@ -503,13 +504,13 @@ fn expected_digest(req: &DownloadRequest, head: &ResponseHead) -> Option<Expecte
             .get("content-digest")
             .and_then(|v| v.to_str().ok())
             .and_then(proto::parse_digest_field)
-        {
-            return Some(ExpectedDigest {
-                algo: DigestAlgo::Sha256,
-                value: v,
-                origin: DigestOrigin::ContentDigest,
-            });
-        }
+    {
+        return Some(ExpectedDigest {
+            algo: DigestAlgo::Sha256,
+            value: v,
+            origin: DigestOrigin::ContentDigest,
+        });
+    }
     None
 }
 
@@ -1080,10 +1081,10 @@ impl Shared {
         if let (Some(want), Some(got)) = (
             self.identity.strong_etag(),
             head.header(header::ETAG).and_then(proto::ETag::parse),
-        )
-            && want.tag != got.tag {
-                return Err(changed("ETag changed".into()));
-            }
+        ) && want.tag != got.tag
+        {
+            return Err(changed("ETag changed".into()));
+        }
         Ok(end + 1)
     }
 }
@@ -1122,7 +1123,9 @@ enum Ev {
         after: Option<u64>,
         reply: oneshot::Sender<Assignment>,
     },
-    Latency {
+    /// A fresh connection delivered response headers after `secs` (connect + TTFB).
+    Connected {
+        w: WorkerId,
         secs: f64,
     },
     Fault {
@@ -1143,11 +1146,14 @@ struct WorkerInfo {
     last_bytes: u64,
     rate: f64,
     first_byte_at: Option<Instant>,
+    bytes_at_first: u64,
 }
 
 struct Endpoint {
     addr: SocketAddr,
     live: u32,
+    /// Successful connections so far.
+    ok: u32,
     fails: u32,
     quarantined_until: Option<Instant>,
 }
@@ -1172,14 +1178,18 @@ struct Ramp {
     sat_since: Instant,
 }
 
+/// Initial connection target in adaptive mode.
+const RAMP_START: u32 = 4;
+/// Shortest measurement window, seconds.
+const RAMP_WINDOW_MIN: f64 = 1.5;
 const G_RAMP: f64 = 0.10;
 const G_HOLD: f64 = 0.05;
 
 impl Ramp {
-    fn new(cap: u32, adaptive: bool, now: Instant) -> Self {
+    fn new(cap: u32, adaptive: bool, now: Instant, claimed: u64) -> Self {
         let cap = cap.clamp(1, 32);
         let (target, phase) = if adaptive {
-            (cap.min(2), RampPhase::Ramp)
+            (cap.min(RAMP_START), RampPhase::Ramp)
         } else {
             (cap, RampPhase::Fixed)
         };
@@ -1194,7 +1204,8 @@ impl Ramp {
             prev_target: target,
             prev_thr: None,
             window_start: now,
-            window_bytes: 0,
+            // Resumed downloads start with bytes already claimed; they aren't throughput.
+            window_bytes: claimed,
             sat_since: now,
         }
     }
@@ -1203,7 +1214,7 @@ impl Ramp {
         if self.phase == RampPhase::Fixed {
             return;
         }
-        let w = Duration::from_secs_f64((4.0 * latency).max(2.0));
+        let w = Duration::from_secs_f64((4.0 * latency).max(RAMP_WINDOW_MIN));
         let el = now.duration_since(self.window_start);
         if el < w {
             return;
@@ -1212,6 +1223,7 @@ impl Ramp {
         let reached = live >= self.target;
         self.window_start = now;
         self.window_bytes = claimed;
+        let before = (self.target, self.phase);
         match self.phase {
             RampPhase::Ramp if reached => match self.prev_thr {
                 Some(p) if thr < p * (1.0 + G_RAMP) => {
@@ -1249,6 +1261,19 @@ impl Ramp {
                 }
             }
             _ => {}
+        }
+        self.log_change(before, thr);
+    }
+
+    fn log_change(&self, before: (u32, RampPhase), thr: f64) {
+        if before != (self.target, self.phase) {
+            debug!(
+                from = before.0,
+                to = self.target,
+                phase = ?self.phase,
+                thr_mib_s = thr / 1048576.0,
+                "connection target changed"
+            );
         }
     }
 
@@ -1347,6 +1372,7 @@ async fn engine(
         .map(|a| Endpoint {
             addr: *a,
             live: 0,
+            ok: u32::from(*a == primary),
             fails: 0,
             quarantined_until: None,
         })
@@ -1357,6 +1383,7 @@ async fn engine(
             Endpoint {
                 addr: primary,
                 live: 0,
+                ok: 1,
                 fails: 0,
                 quarantined_until: None,
             },
@@ -1374,6 +1401,7 @@ async fn engine(
         },
         policy.adaptive && ctx.resumable,
         now,
+        sh.table().claimed_bytes(),
     );
     let mut latency = ctx.latency.max(0.001);
     let mut backoffs: Vec<Instant> = Vec::new();
@@ -1492,10 +1520,17 @@ async fn engine(
                         if after.is_some() {
                             fault_streak = 0;
                         }
+                        if let Assignment::Race { from, to, .. } = a {
+                            debug!(w, from, to, "endgame race");
+                        }
                         let _ = reply.send(a);
                     }
-                    Ev::Latency { secs } => {
+                    Ev::Connected { w, secs } => {
                         latency = 0.7 * latency + 0.3 * secs;
+                        if let Some(i) = workers.get(&w) {
+                            endpoints[i.ep].ok += 1;
+                            endpoints[i.ep].fails = 0;
+                        }
                     }
                     Ev::Fault { w, fault } => {
                         sh.table().release(w);
@@ -1514,13 +1549,21 @@ async fn engine(
                             }
                             Fault::Connect(e) => {
                                 if let Some(ep) = ep {
-                                    endpoints[ep].fails += 1;
-                                    if endpoints[ep].fails >= 3 {
-                                        endpoints[ep].quarantined_until = Some(Instant::now() + Duration::from_secs(300));
+                                    let epx = &mut endpoints[ep];
+                                    epx.fails += 1;
+                                    if epx.ok == 0 {
+                                        // Never worked (e.g. an IPv6 address the server doesn't
+                                        // listen on): a dead endpoint, not a throttling host.
+                                        epx.quarantined_until = Some(Instant::now() + Duration::from_secs(300));
+                                        delay = Duration::ZERO;
+                                    } else {
+                                        if epx.fails >= 3 {
+                                            epx.quarantined_until = Some(Instant::now() + Duration::from_secs(300));
+                                        }
+                                        if e.is_refusal() {
+                                            ramp.throttle(workers.len() as u32, Instant::now());
+                                        }
                                     }
-                                }
-                                if e.is_refusal() {
-                                    ramp.throttle(workers.len() as u32, Instant::now());
                                 }
                             }
                             Fault::EndpointBad(why) => {
@@ -1563,11 +1606,22 @@ async fn engine(
                     let b = i.bytes.load(Ordering::Relaxed);
                     let d = b.saturating_sub(i.last_bytes);
                     if d > 0 && i.first_byte_at.is_none() {
-                        i.first_byte_at = Some(now);
+                        // Bytes of this first tick arrived during the previous interval.
+                        i.first_byte_at = Some(now - Duration::from_secs_f64(dt));
+                        i.bytes_at_first = i.last_bytes;
                     }
                     i.last_bytes = b;
-                    let alpha = 1.0 - (-dt / 3.0f64).exp();
-                    i.rate += alpha * (d as f64 / dt - i.rate);
+                    // Plain average for the first 3 s, then a moving average over
+                    // about 3 s. A moving average that starts at 0 makes new connections look slow,
+                    // which skews splits and triggers needless endgame races.
+                    match i.first_byte_at.map(|t| now.duration_since(t).as_secs_f64()) {
+                        Some(el) if el < 3.0 => i.rate = b.saturating_sub(i.bytes_at_first) as f64 / el.max(dt),
+                        Some(_) => {
+                            let alpha = 1.0 - (-dt / 3.0f64).exp();
+                            i.rate += alpha * (d as f64 / dt - i.rate);
+                        }
+                        None => {}
+                    }
                 }
                 let (claimed, durable, views, total) = {
                     let t = sh.table();
@@ -1684,6 +1738,7 @@ fn spawn_worker(
             last_bytes: 0,
             rate: 0.0,
             first_byte_at: None,
+            bytes_at_first: 0,
         },
     );
     let addr = endpoints[ep].addr;
@@ -1833,7 +1888,8 @@ async fn worker(
                 };
                 if fresh {
                     let _ = ev
-                        .send(Ev::Latency {
+                        .send(Ev::Connected {
+                            w,
                             secs: t0.elapsed().as_secs_f64(),
                         })
                         .await;
@@ -2027,8 +2083,8 @@ mod tests {
     #[test]
     fn ramp_doubles_while_gaining_then_saturates() {
         let t0 = Instant::now();
-        let mut r = Ramp::new(16, true, t0);
-        assert_eq!(r.target, 2);
+        let mut r = Ramp::new(16, true, t0, 0);
+        assert_eq!(r.target, 4);
         let mut claimed = 0u64;
         let mut now = t0;
         // Throughput scales with connections up to 8, then flat.
@@ -2045,8 +2101,23 @@ mod tests {
     }
 
     #[test]
+    fn resumed_bytes_are_not_counted_as_throughput() {
+        let t0 = Instant::now();
+        let already = 500 << 20;
+        let mut r = Ramp::new(16, true, t0, already);
+        let mut claimed = already;
+        let mut now = t0;
+        for _ in 0..6 {
+            now += Duration::from_secs(2);
+            claimed += 2 * 1_000_000 * u64::from(r.target);
+            r.tick(now, claimed, r.target, 0.05);
+        }
+        assert_eq!(r.target, 16, "linear scaling must ramp to the cap");
+    }
+
+    #[test]
     fn fixed_mode_stays_at_cap() {
-        let mut r = Ramp::new(8, false, Instant::now());
+        let mut r = Ramp::new(8, false, Instant::now(), 0);
         assert_eq!(r.target, 8);
         r.tick(Instant::now() + Duration::from_secs(10), 1, 8, 0.1);
         assert_eq!(r.target, 8);

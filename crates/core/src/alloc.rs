@@ -536,7 +536,8 @@ impl SegmentTable {
                 let v = est.rate(s.claimers[0])?;
                 let t = rem as f64 / v;
                 let mine = l + rem as f64 / vw;
-                (t > threshold && mine < t).then_some((t, i))
+                // Race only for a clear win: duplicated bytes are wasted bandwidth.
+                (t > threshold && mine * 1.5 < t).then_some((t, i))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, i)| i)

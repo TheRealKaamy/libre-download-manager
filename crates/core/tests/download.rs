@@ -594,3 +594,30 @@ async fn gone_and_numbered_names() {
     assert_eq!(completed(&r).path, dir.join("n (1).bin"));
     assert_eq!(std::fs::read(dir.join("n.bin")).unwrap(), b"keep me");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dead_address_in_dns_does_not_throttle() {
+    // "localhost" commonly resolves to ::1 and 127.0.0.1 while a server listens on one.
+    let srv = TestServer::start().await.unwrap();
+    let dead = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap(); // closed on drop
+    let dir = tmpdir("dead");
+    let mut pol = policy();
+    pol.http
+        .resolve
+        .insert(("dual.test".into(), 80), vec![dead, srv.http_addr(0)]);
+    let r = get(
+        "http://dual.test/file/dd.bin?size=16MiB&rate=2MB",
+        &dir,
+        pol,
+        Arc::new(MemJournal::default()),
+    )
+    .await;
+    assert_content(completed(&r), 16 << 20, 0, 0);
+    assert!(
+        srv.stats("dd.bin").peak_active >= 4,
+        "a dead address collapsed the connection count"
+    );
+}

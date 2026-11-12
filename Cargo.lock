@@ -1113,8 +1113,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "rdm-catalog",
  "rdm-core",
  "rdm-ipc",
+ "rustls",
+ "tokio",
+ "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
