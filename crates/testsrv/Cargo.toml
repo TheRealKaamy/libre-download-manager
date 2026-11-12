@@ -8,3 +8,31 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "rdm-testsrv"
+path = "src/main.rs"
+
+[dependencies]
+tokio.workspace = true
+bytes.workspace = true
+http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+rcgen.workspace = true
+httpdate.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+# binary only
+anyhow.workspace = true
+clap.workspace = true
+tracing-subscriber.workspace = true
