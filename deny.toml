@@ -5,6 +5,14 @@ all-features = false
 [advisories]
 version = 2
 yanked = "deny"
+# Only "unmaintained" notices, not vulnerabilities. zbus 6 folded
+# these crates into zbus itself; accesskit (screen-reader support in egui) still
+# uses zbus 5. Revisit when egui/accesskit move to zbus 6.
+ignore = [
+  { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; via accesskit_unix" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; via accesskit_unix" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; via accesskit_unix" },
+]
 
 [licenses]
 version = 2
@@ -20,6 +28,16 @@ allow = [
   "Zlib",
   "Unicode-3.0",
   "CDLA-Permissive-2.0",
+]
+
+# Scoped exceptions for the GUI stack.
+exceptions = [
+  # egui's bundled fonts (Ubuntu, Hack, Noto Emoji): font licences, permissive for
+  # embedding and redistribution.
+  { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+  # Windows clipboard backend of arboard and its helper; Boost licence (OSI, permissive).
+  { crate = "clipboard-win", allow = ["BSL-1.0"] },
+  { crate = "error-code", allow = ["BSL-1.0"] },
 ]
 
 [licenses.private]
