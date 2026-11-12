@@ -1,5 +1,8 @@
 # rdm task runner: local builds and tests only (nothing here touches the internet).
-# `just` lists recipes.
+# `just` lists recipes. Heavy disk/CPU recipes run at idle I/O priority and low CPU
+# priority (Linux: ionice/nice) so the machine stays responsive.
+
+low := if os() == "linux" { "ionice -c3 nice -n 10" } else { "" }
 
 default:
     @just --list
@@ -12,9 +15,9 @@ build:
 release:
     cargo build --workspace --release
 
-# Run all tests (nextest).
+# Run all tests (nextest; at most 8 test threads to limit disk/CPU pressure).
 test *ARGS:
-    cargo nextest run --workspace {{ARGS}}
+    cargo nextest run --workspace --test-threads 8 {{ARGS}}
 
 # Tests for one crate, e.g. `just t rdm-core download`.
 t CRATE *FILTER:
@@ -39,19 +42,19 @@ check:
     cargo nextest run --workspace
     cargo test --workspace --doc -q
     cargo deny check --disable-fetch
-    cargo xtask crash --iterations 4 --size 24MiB --rate 2MB --seed 42
+    {{low}} cargo xtask crash --iterations 4 --size 24MiB --rate 2MB --seed 42
 
 # Heavier allocator property test (default 20k cases).
 prop CASES="20000":
-    PROPTEST_CASES={{CASES}} cargo nextest run -p rdm-core --release allocator_invariants
+    PROPTEST_CASES={{CASES}} {{low}} cargo nextest run -p rdm-core --release allocator_invariants
 
-# kill -9 crash harness against the local testsrv.
-crash ITER="16" SIZE="96MiB" RATE="1MB":
-    cargo xtask crash --iterations {{ITER}} --size {{SIZE}} --rate {{RATE}}
+# kill -9 crash harness against the local testsrv (sizes > 256MiB need --allow-large).
+crash ITER="16" SIZE="64MiB" RATE="1MB":
+    {{low}} cargo xtask crash --iterations {{ITER}} --size {{SIZE}} --rate {{RATE}}
 
 # Loopback benchmark vs curl/aria2c (see `cargo xtask bench --help`).
 bench *ARGS:
-    cargo xtask bench {{ARGS}}
+    {{low}} cargo xtask bench {{ARGS}}
 
 # Run the test server standalone (HTTP :8080, HTTPS :8443, FTP :2121).
 srv:

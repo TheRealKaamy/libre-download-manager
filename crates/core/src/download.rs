@@ -883,7 +883,7 @@ async fn finish(
             "part file has {len} bytes, expected {total}"
         )));
     }
-    let sha = blocking(move || part.sha256(total)).await?;
+    let sha = blocking(move || part.sha256(total, storage::VERIFY_READ_RATE)).await?;
     rec.actual_sha256 = Some(sha.to_vec());
     let verified = match &rec.expected_digest {
         Some(d) if d.value != sha => {
@@ -960,7 +960,9 @@ async fn stream_unknown(
         }
     }
     let p = part.clone();
+    let permit = storage::io_gate::sync().await;
     blocking(move || p.sync_data()).await?;
+    drop(permit);
     drop(part);
     rec.identity.total = Some(off);
     finish(rec, journal, progress, policy, false).await
@@ -1685,7 +1687,9 @@ async fn engine(
                     r.segments = SegmentTable::coalesce(&snap);
                     let (part, j) = (sh.part.clone(), journal.clone());
                     inflight = Some(tokio::spawn(async move {
+                        let permit = storage::io_gate::sync().await;
                         blocking(move || part.sync_data()).await?;
+                        drop(permit);
                         journal_commit(&j, &r).await?;
                         Ok::<_, DownloadError>(snap)
                     }));
@@ -1837,6 +1841,7 @@ async fn flush(sh: &Shared, buf: &mut Buffer) -> Result<(), WorkerEnd> {
     let data = std::mem::take(&mut buf.data);
     let len = data.len() as u64;
     let part = sh.part.clone();
+    let _permit = storage::io_gate::write().await;
     let r = tokio::task::spawn_blocking(move || part.write_at(off, &data).map(|()| data)).await;
     match r {
         Ok(Ok(mut data)) => {
@@ -2066,7 +2071,9 @@ async fn commit(
 ) -> Result<(), DownloadError> {
     let snap = sh.table().snapshot();
     let part = sh.part.clone();
+    let permit = storage::io_gate::sync().await;
     blocking(move || part.sync_data()).await?;
+    drop(permit);
     rec.state = state;
     rec.segments = SegmentTable::coalesce(&snap);
     journal_commit(journal, rec).await?;

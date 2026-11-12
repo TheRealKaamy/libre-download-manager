@@ -6,6 +6,42 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+/// Process-wide limits on concurrent blocking disk operations, so many connections
+/// and downloads can't flood the disk and make the computer hang. Writes beyond the
+/// limit wait, which slows the sockets down too.
+pub mod io_gate {
+    use std::sync::OnceLock;
+    use tokio::sync::{Semaphore, SemaphorePermit};
+
+    /// Concurrent positional writes across the whole process.
+    pub const MAX_WRITES: usize = 4;
+    /// Concurrent fsyncs across the whole process.
+    pub const MAX_SYNCS: usize = 1;
+
+    fn writes() -> &'static Semaphore {
+        static S: OnceLock<Semaphore> = OnceLock::new();
+        S.get_or_init(|| Semaphore::new(MAX_WRITES))
+    }
+
+    fn syncs() -> &'static Semaphore {
+        static S: OnceLock<Semaphore> = OnceLock::new();
+        S.get_or_init(|| Semaphore::new(MAX_SYNCS))
+    }
+
+    /// Wait for a write slot. The semaphores are never closed, so this can't fail.
+    pub async fn write() -> Option<SemaphorePermit<'static>> {
+        writes().acquire().await.ok()
+    }
+
+    /// Wait for the sync slot.
+    pub async fn sync() -> Option<SemaphorePermit<'static>> {
+        syncs().acquire().await.ok()
+    }
+}
+
+/// Default pace for verification reads (bytes/s).
+pub const VERIFY_READ_RATE: u64 = 256 << 20;
+
 /// Free-space margin required beyond the file size.
 pub const SPACE_MARGIN: u64 = 64 << 20;
 
@@ -152,16 +188,24 @@ impl PartFile {
         full_sync(&self.file)
     }
 
-    /// SHA-256 of the first `len` bytes.
-    pub fn sha256(&self, len: u64) -> io::Result<[u8; 32]> {
+    /// SHA-256 of the first `len` bytes, reading at most `max_rate` bytes/s so a
+    /// verification pass never saturates the disk (0 = unpaced).
+    pub fn sha256(&self, len: u64, max_rate: u64) -> io::Result<[u8; 32]> {
         let mut h = Sha256::new();
         let mut buf = vec![0u8; 1 << 20];
         let mut off = 0;
+        let start = std::time::Instant::now();
         while off < len {
             let n = ((len - off) as usize).min(buf.len());
             self.read_at(off, &mut buf[..n])?;
             h.update(&buf[..n]);
             off += n as u64;
+            if max_rate > 0 {
+                let due = std::time::Duration::from_secs_f64(off as f64 / max_rate as f64);
+                if let Some(wait) = due.checked_sub(start.elapsed()) {
+                    std::thread::sleep(wait);
+                }
+            }
         }
         Ok(h.finalize().into())
     }

@@ -63,6 +63,21 @@ fn parse_size(s: &str) -> anyhow::Result<u64> {
     })
 }
 
+/// Largest test file without `--allow-large` (no needless disk pressure).
+const MAX_SIZE_DEFAULT: u64 = 256 << 20;
+
+/// Refuse oversized runs unless explicitly allowed, and check free space first.
+fn guard_size(args: &[String], size: u64, dir: &Path) -> anyhow::Result<()> {
+    if size > MAX_SIZE_DEFAULT && !flag(args, "--allow-large") {
+        bail!(
+            "size {size} B exceeds {MAX_SIZE_DEFAULT} B; pass --allow-large if you really want this much disk I/O"
+        );
+    }
+    std::fs::create_dir_all(dir)?;
+    rdm_core::storage::check_space(dir, size).context("not enough free space for this run")?;
+    Ok(())
+}
+
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -140,6 +155,7 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos() as u64;
     let seed: u64 = opt(args, "--seed", default_seed)?;
+    guard_size(args, size, &workspace_root().join("target"))?;
     let cli = build_cli(flag(args, "--release"))?;
     eprintln!("crash harness: {iterations} iterations, size {size}, rate {rate}/conn, seed {seed}");
 
@@ -251,6 +267,7 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
         .map(str::to_string)
         .collect();
     let runs: u32 = opt(args, "--runs", 1)?;
+    guard_size(args, size, &workspace_root().join("target"))?;
     let cli = build_cli(true)?;
     let srv = TestServer::start().await?;
     let out_dir = workspace_root().join("bench-out");
