@@ -162,6 +162,7 @@ pub async fn run_queue_with(
     let mut active: HashMap<ItemId, Active> = HashMap::new();
     let mut summary = RunSummary::default();
     let mut quota_until: Option<i64> = None;
+    let mut held = false;
     let mut stopping: Option<StopReason> = None;
     let mut last_persist = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -201,7 +202,7 @@ pub async fn run_queue_with(
                     }
                 }
                 Command::Finished { run_actions } => {
-                    summary.finished_naturally = run_actions && stopping.is_none();
+                    summary.finished_naturally = run_actions && stopping.is_none() && !held;
                     if summary.finished_naturally {
                         summary.actions = plan(&actions);
                     }
@@ -301,7 +302,14 @@ pub async fn run_queue_with(
             }
             Some(c) = ctl.recv() => {
                 match c {
-                    SessionCmd::Hold(id) => cmds = runner.remove(id as ItemId),
+                    SessionCmd::Hold(id) => {
+                        // The held item may have been the last one: re-tick so the
+                        // run can end. Such an end isn't a natural drain (the item is
+                        // still in the queue), so completion actions don't run.
+                        held = true;
+                        cmds = runner.remove(id as ItemId);
+                        cmds.extend(runner.tick(Instant::now()));
+                    }
                     SessionCmd::Add(id) => {
                         if let Some(it) = catalog.item(id)? {
                             let done_download = kind == QueueKind::Download && it.status == ItemStatus::Completed;

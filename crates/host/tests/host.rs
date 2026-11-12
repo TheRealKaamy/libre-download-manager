@@ -211,7 +211,8 @@ async fn queue_runs_and_paused_item_stays_paused() {
     let mut rx = h.subscribe();
     let slow = add(
         &h,
-        srv.url("/file/s.bin?size=2MiB&rate=1MB"),
+        // Aggregate throttle: ~8 s in total, so it is still running when paused.
+        srv.url("/file/s.bin?size=2MiB&agg_rate=256000&id=slowq"),
         false,
         Some(main),
     )
@@ -236,11 +237,7 @@ async fn queue_runs_and_paused_item_stays_paused() {
     )
     .await;
     call(&h, Request::Pause { ids: vec![slow] }).await;
-    wait_for(
-        &mut rx,
-        |e| matches!(e, Event::Finished { id, by_queue: true } if *id == fast),
-    )
-    .await;
+    // `fast` may already have finished; the queue ends once it has and `slow` is held.
     wait_for(
         &mut rx,
         |e| matches!(e, Event::QueueChanged(q) if q.id == main && !q.running),
