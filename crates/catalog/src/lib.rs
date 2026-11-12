@@ -16,8 +16,11 @@ use rdm_core::journal::{Journal, JournalError, JournalRecord, RecordState, Sourc
 use rdm_core::proto::{DigestAlgo, DigestOrigin, ETag, ExpectedDigest, Identity};
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub mod queues;
+pub mod rules;
+
 /// Current schema version (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const MIGRATIONS: &[&str] = &[
     // v1
@@ -65,6 +68,62 @@ const MIGRATIONS: &[&str] = &[
       cap_expires_at  INTEGER,
       latency_ms_ewma REAL
     );
+    "#,
+    // v2 (additive): the downloads the user sees, queues, categories, site rules,
+    // settings.
+    r#"
+    CREATE TABLE items (
+      id            INTEGER PRIMARY KEY,
+      key           TEXT    NOT NULL UNIQUE,     -- journal key (downloads.key)
+      url           TEXT    NOT NULL,
+      dest_dir      TEXT    NOT NULL,
+      file_name     TEXT,
+      headers_json  TEXT    NOT NULL DEFAULT '[]',
+      description   TEXT,
+      category      TEXT,
+      status        TEXT    NOT NULL DEFAULT 'queued',
+      added_unix    INTEGER NOT NULL,
+      last_try_unix INTEGER,
+      last_error    TEXT
+    );
+    CREATE TABLE queues (
+      id           INTEGER PRIMARY KEY,
+      name         TEXT    NOT NULL UNIQUE,
+      kind         TEXT    NOT NULL,             -- download / sync
+      builtin      INTEGER NOT NULL DEFAULT 0,
+      max_parallel INTEGER NOT NULL DEFAULT 4,
+      retry_cap    INTEGER,
+      schedule_json TEXT,
+      actions_json TEXT    NOT NULL DEFAULT '[]'
+    );
+    CREATE TABLE queue_items (
+      queue_id INTEGER NOT NULL REFERENCES queues(id) ON DELETE CASCADE,
+      item_id  INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL,
+      PRIMARY KEY (queue_id, item_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE categories (
+      name       TEXT PRIMARY KEY,
+      extensions TEXT NOT NULL,                  -- space-separated, lower case
+      folder     TEXT,
+      position   INTEGER NOT NULL
+    );
+    CREATE TABLE rules (
+      id           INTEGER PRIMARY KEY,
+      position     INTEGER NOT NULL,
+      enabled      INTEGER NOT NULL DEFAULT 1,
+      name         TEXT,
+      match_json   TEXT NOT NULL,
+      actions_json TEXT NOT NULL
+    );
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+    INSERT INTO queues (name, kind, builtin) VALUES ('main', 'download', 1), ('sync', 'sync', 1);
+    INSERT INTO categories (name, extensions, position) VALUES
+      ('Compressed', 'zip rar 7z gz bz2 xz zst tar tgz iso', 0),
+      ('Documents', 'pdf doc docx xls xlsx ppt pptx odt ods odp txt rtf epub', 1),
+      ('Music', 'mp3 flac wav ogg oga m4a aac opus wma', 2),
+      ('Video', 'mp4 mkv avi mov webm m4v wmv flv mpg mpeg ts', 3),
+      ('Programs', 'exe msi deb rpm appimage dmg pkg apk flatpak snap', 4);
     "#,
 ];
 
@@ -123,18 +182,18 @@ impl Catalog {
         })
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, JournalError> {
+    pub(crate) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, JournalError> {
         self.conn
             .lock()
             .map_err(|e| JournalError::Storage(e.to_string()))
     }
 }
 
-fn st(e: impl std::fmt::Display) -> JournalError {
+pub(crate) fn st(e: impl std::fmt::Display) -> JournalError {
     JournalError::Storage(e.to_string())
 }
 
-fn now_unix() -> i64 {
+pub(crate) fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

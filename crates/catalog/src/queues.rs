@@ -1,0 +1,512 @@
+//! Download items, queues, categories and settings. Rows only: nothing here
+//! touches downloaded files.
+
+use std::path::PathBuf;
+
+use rdm_core::journal::JournalError;
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::{Catalog, now_unix, st};
+
+pub type Result<T> = std::result::Result<T, JournalError>;
+
+/// User-visible lifecycle of an item (engine state lives in the journal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemStatus {
+    Queued,
+    Downloading,
+    Paused,
+    Completed,
+    Failed,
+}
+
+impl ItemStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Downloading => "downloading",
+            Self::Paused => "paused",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "downloading" => Self::Downloading,
+            "paused" => Self::Paused,
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            _ => Self::Queued,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewItem {
+    pub url: String,
+    pub dest_dir: PathBuf,
+    pub file_name: Option<String>,
+    pub headers: Vec<(String, String)>,
+    pub description: Option<String>,
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub id: i64,
+    /// Journal key of the download.
+    pub key: String,
+    pub url: String,
+    pub dest_dir: PathBuf,
+    pub file_name: Option<String>,
+    pub headers: Vec<(String, String)>,
+    pub description: Option<String>,
+    pub category: Option<String>,
+    pub status: ItemStatus,
+    pub added_unix: i64,
+    pub last_try_unix: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueRow {
+    pub id: i64,
+    pub name: String,
+    /// "download" or "sync".
+    pub kind: String,
+    pub builtin: bool,
+    pub max_parallel: u32,
+    pub retry_cap: Option<u32>,
+    /// `rdm_sched::schedule::Schedule` as JSON.
+    pub schedule_json: Option<String>,
+    /// `Vec<rdm_sched::actions::CompletionAction>` as JSON.
+    pub actions_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Category {
+    pub name: String,
+    pub extensions: Vec<String>,
+    pub folder: Option<PathBuf>,
+}
+
+const ITEM_COLS: &str = "id, key, url, dest_dir, file_name, headers_json, description, category, status, \
+                         added_unix, last_try_unix, last_error";
+
+fn item_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Item, String)> {
+    Ok((
+        Item {
+            id: r.get(0)?,
+            key: r.get(1)?,
+            url: r.get(2)?,
+            dest_dir: PathBuf::from(r.get::<_, String>(3)?),
+            file_name: r.get(4)?,
+            headers: Vec::new(),
+            description: r.get(6)?,
+            category: r.get(7)?,
+            status: ItemStatus::parse(&r.get::<_, String>(8)?),
+            added_unix: r.get(9)?,
+            last_try_unix: r.get(10)?,
+            last_error: r.get(11)?,
+        },
+        r.get(5)?,
+    ))
+}
+
+fn finish_item((mut it, hj): (Item, String)) -> Result<Item> {
+    it.headers = serde_json::from_str(&hj).map_err(|e| JournalError::Corrupt(e.to_string()))?;
+    Ok(it)
+}
+
+fn queue_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
+    Ok(QueueRow {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        kind: r.get(2)?,
+        builtin: r.get(3)?,
+        max_parallel: r.get::<_, i64>(4)?.clamp(1, 64) as u32,
+        retry_cap: r
+            .get::<_, Option<i64>>(5)?
+            .map(|v| v.clamp(1, 10_000) as u32),
+        schedule_json: r.get(6)?,
+        actions_json: r.get(7)?,
+    })
+}
+
+const QUEUE_COLS: &str =
+    "id, name, kind, builtin, max_parallel, retry_cap, schedule_json, actions_json";
+
+impl Catalog {
+    // -- items ---------------------------------------------------------------
+
+    /// Add an item with the given journal key. Returns its id.
+    pub fn add_item(&self, it: &NewItem, key: &str) -> Result<i64> {
+        let conn = self.lock()?;
+        let hj = serde_json::to_string(&it.headers).map_err(st)?;
+        conn.query_row(
+            "INSERT INTO items (key, url, dest_dir, file_name, headers_json, description, category, added_unix)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8) RETURNING id",
+            params![
+                key,
+                it.url,
+                it.dest_dir.to_string_lossy(),
+                it.file_name,
+                hj,
+                it.description,
+                it.category,
+                now_unix()
+            ],
+            |r| r.get(0),
+        )
+        .map_err(st)
+    }
+
+    pub fn item(&self, id: i64) -> Result<Option<Item>> {
+        let conn = self.lock()?;
+        let row = conn
+            .query_row(
+                &format!("SELECT {ITEM_COLS} FROM items WHERE id = ?1"),
+                params![id],
+                item_row,
+            )
+            .optional()
+            .map_err(st)?;
+        row.map(finish_item).transpose()
+    }
+
+    pub fn item_by_key(&self, key: &str) -> Result<Option<Item>> {
+        let conn = self.lock()?;
+        let row = conn
+            .query_row(
+                &format!("SELECT {ITEM_COLS} FROM items WHERE key = ?1"),
+                params![key],
+                item_row,
+            )
+            .optional()
+            .map_err(st)?;
+        row.map(finish_item).transpose()
+    }
+
+    pub fn items(&self) -> Result<Vec<Item>> {
+        let conn = self.lock()?;
+        let mut q = conn
+            .prepare(&format!("SELECT {ITEM_COLS} FROM items ORDER BY id"))
+            .map_err(st)?;
+        let rows = q.query_map([], item_row).map_err(st)?;
+        rows.map(|r| r.map_err(st).and_then(finish_item)).collect()
+    }
+
+    /// Update status; `Downloading` also stamps `last_try`. `error` is kept as given.
+    pub fn set_item_status(&self, id: i64, status: ItemStatus, error: Option<&str>) -> Result<()> {
+        let conn = self.lock()?;
+        if status == ItemStatus::Downloading {
+            conn.execute(
+                "UPDATE items SET status = ?2, last_try_unix = ?3, last_error = NULL WHERE id = ?1",
+                params![id, status.as_str(), now_unix()],
+            )
+        } else {
+            conn.execute(
+                "UPDATE items SET status = ?2, last_error = ?3 WHERE id = ?1",
+                params![id, status.as_str(), error],
+            )
+        }
+        .map_err(st)?;
+        Ok(())
+    }
+
+    /// Remove an item row (and its queue membership). Downloaded files are untouched.
+    pub fn remove_item(&self, id: i64) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM items WHERE id = ?1", params![id])
+            .map_err(st)?;
+        Ok(())
+    }
+
+    // -- queues --------------------------------------------------------------
+
+    pub fn queues(&self) -> Result<Vec<QueueRow>> {
+        let conn = self.lock()?;
+        let mut q = conn
+            .prepare(&format!("SELECT {QUEUE_COLS} FROM queues ORDER BY id"))
+            .map_err(st)?;
+        let rows = q.query_map([], queue_row).map_err(st)?;
+        rows.map(|r| r.map_err(st)).collect()
+    }
+
+    pub fn queue_by_name(&self, name: &str) -> Result<Option<QueueRow>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            &format!("SELECT {QUEUE_COLS} FROM queues WHERE name = ?1"),
+            params![name],
+            queue_row,
+        )
+        .optional()
+        .map_err(st)
+    }
+
+    pub fn create_queue(&self, name: &str, kind: &str) -> Result<i64> {
+        if !matches!(kind, "download" | "sync") {
+            return Err(JournalError::Storage(format!(
+                "unknown queue kind {kind:?}"
+            )));
+        }
+        let conn = self.lock()?;
+        conn.query_row(
+            "INSERT INTO queues (name, kind) VALUES (?1, ?2) RETURNING id",
+            params![name, kind],
+            |r| r.get(0),
+        )
+        .map_err(st)
+    }
+
+    pub fn update_queue(&self, q: &QueueRow) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE queues SET max_parallel = ?2, retry_cap = ?3, schedule_json = ?4, actions_json = ?5,
+                kind = CASE WHEN builtin = 1 THEN kind ELSE ?6 END WHERE id = ?1",
+            params![
+                q.id,
+                i64::from(q.max_parallel.clamp(1, 64)),
+                q.retry_cap.map(i64::from),
+                q.schedule_json,
+                q.actions_json,
+                q.kind
+            ],
+        )
+        .map_err(st)?;
+        Ok(())
+    }
+
+    /// Delete a custom queue (built-in ones are kept). Items stay in the list.
+    pub fn delete_queue(&self, id: i64) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "DELETE FROM queues WHERE id = ?1 AND builtin = 0",
+            params![id],
+        )
+        .map_err(st)?;
+        Ok(())
+    }
+
+    /// Item ids of a queue, in order.
+    pub fn queue_items(&self, queue_id: i64) -> Result<Vec<i64>> {
+        let conn = self.lock()?;
+        let mut q = conn
+            .prepare(
+                "SELECT item_id FROM queue_items WHERE queue_id = ?1 ORDER BY position, item_id",
+            )
+            .map_err(st)?;
+        let rows = q.query_map(params![queue_id], |r| r.get(0)).map_err(st)?;
+        rows.map(|r| r.map_err(st)).collect()
+    }
+
+    /// Put an item at the end of a queue. An item is in at most one queue.
+    pub fn enqueue(&self, queue_id: i64, item_id: i64) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(st)?;
+        tx.execute(
+            "DELETE FROM queue_items WHERE item_id = ?1",
+            params![item_id],
+        )
+        .map_err(st)?;
+        tx.execute(
+            "INSERT INTO queue_items (queue_id, item_id, position)
+             VALUES (?1, ?2, COALESCE((SELECT MAX(position) + 1 FROM queue_items WHERE queue_id = ?1), 0))",
+            params![queue_id, item_id],
+        )
+        .map_err(st)?;
+        tx.commit().map_err(st)
+    }
+
+    pub fn dequeue(&self, item_id: i64) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "DELETE FROM queue_items WHERE item_id = ?1",
+            params![item_id],
+        )
+        .map_err(st)?;
+        Ok(())
+    }
+
+    /// Rewrite a queue's order (ids not in the queue are ignored).
+    pub fn set_queue_order(&self, queue_id: i64, order: &[i64]) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(st)?;
+        for (pos, id) in order.iter().enumerate() {
+            tx.execute(
+                "UPDATE queue_items SET position = ?3 WHERE queue_id = ?1 AND item_id = ?2",
+                params![queue_id, id, pos as i64],
+            )
+            .map_err(st)?;
+        }
+        tx.commit().map_err(st)
+    }
+
+    // -- categories and settings ---------------------------------------------
+
+    pub fn categories(&self) -> Result<Vec<Category>> {
+        let conn = self.lock()?;
+        let mut q = conn
+            .prepare("SELECT name, extensions, folder FROM categories ORDER BY position")
+            .map_err(st)?;
+        let rows = q
+            .query_map([], |r| {
+                Ok(Category {
+                    name: r.get(0)?,
+                    extensions: r
+                        .get::<_, String>(1)?
+                        .split_whitespace()
+                        .map(str::to_string)
+                        .collect(),
+                    folder: r.get::<_, Option<String>>(2)?.map(PathBuf::from),
+                })
+            })
+            .map_err(st)?;
+        rows.map(|r| r.map_err(st)).collect()
+    }
+
+    pub fn set_category(&self, c: &Category) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO categories (name, extensions, folder, position)
+             VALUES (?1, ?2, ?3, COALESCE((SELECT MAX(position) + 1 FROM categories), 0))
+             ON CONFLICT(name) DO UPDATE SET extensions = excluded.extensions, folder = excluded.folder",
+            params![
+                c.name,
+                c.extensions.iter().map(|e| e.to_ascii_lowercase()).collect::<Vec<_>>().join(" "),
+                c.folder.as_ref().map(|f| f.to_string_lossy().into_owned())
+            ],
+        )
+        .map_err(st)?;
+        Ok(())
+    }
+
+    pub fn setting<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let conn = self.lock()?;
+        let v: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(st)?;
+        v.map(|v| {
+            serde_json::from_str(&v)
+                .map_err(|e| JournalError::Corrupt(format!("setting {key}: {e}")))
+        })
+        .transpose()
+    }
+
+    pub fn set_setting<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
+        let conn = self.lock()?;
+        let v = serde_json::to_string(value).map_err(st)?;
+        conn.execute(
+            "INSERT INTO settings (key, value_json) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![key, v],
+        )
+        .map_err(st)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn new_item(n: u32) -> NewItem {
+        NewItem {
+            url: format!("http://h/f{n}"),
+            dest_dir: "/tmp/x".into(),
+            file_name: None,
+            headers: vec![("Referer".into(), "http://h/".into())],
+            description: Some("d".into()),
+            category: None,
+        }
+    }
+
+    #[test]
+    fn builtins_and_categories_exist() {
+        let c = Catalog::open_in_memory().unwrap();
+        let names: Vec<_> = c
+            .queues()
+            .unwrap()
+            .into_iter()
+            .map(|q| (q.name, q.kind, q.builtin))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("main".into(), "download".into(), true),
+                ("sync".into(), "sync".into(), true)
+            ]
+        );
+        assert!(
+            c.categories()
+                .unwrap()
+                .iter()
+                .any(|c| c.name == "Video" && c.extensions.contains(&"mkv".into()))
+        );
+    }
+
+    #[test]
+    fn items_queues_order_and_status() {
+        let c = Catalog::open_in_memory().unwrap();
+        let main = c.queue_by_name("main").unwrap().unwrap();
+        let ids: Vec<i64> = (0..3)
+            .map(|n| c.add_item(&new_item(n), &format!("k{n}")).unwrap())
+            .collect();
+        for id in &ids {
+            c.enqueue(main.id, *id).unwrap();
+        }
+        assert_eq!(c.queue_items(main.id).unwrap(), ids);
+        c.set_queue_order(main.id, &[ids[2], ids[0], ids[1]])
+            .unwrap();
+        assert_eq!(
+            c.queue_items(main.id).unwrap(),
+            vec![ids[2], ids[0], ids[1]]
+        );
+        let q2 = c.create_queue("night", "download").unwrap();
+        c.enqueue(q2, ids[0]).unwrap();
+        assert_eq!(
+            c.queue_items(main.id).unwrap(),
+            vec![ids[2], ids[1]],
+            "an item is in one queue"
+        );
+        c.set_item_status(ids[0], ItemStatus::Downloading, None)
+            .unwrap();
+        c.set_item_status(ids[0], ItemStatus::Failed, Some("HTTP 404"))
+            .unwrap();
+        let it = c.item(ids[0]).unwrap().unwrap();
+        assert_eq!(
+            (it.status, it.last_error.as_deref()),
+            (ItemStatus::Failed, Some("HTTP 404"))
+        );
+        assert!(it.last_try_unix.is_some());
+        assert_eq!(
+            it.headers,
+            vec![("Referer".to_string(), "http://h/".to_string())]
+        );
+        c.delete_queue(q2).unwrap();
+        c.delete_queue(main.id).unwrap();
+        assert!(
+            c.queue_by_name("main").unwrap().is_some(),
+            "built-in queues can't be deleted"
+        );
+        c.remove_item(ids[1]).unwrap();
+        assert_eq!(c.queue_items(main.id).unwrap(), vec![ids[2]]);
+    }
+
+    #[test]
+    fn settings_roundtrip() {
+        let c = Catalog::open_in_memory().unwrap();
+        assert_eq!(c.setting::<u32>("x").unwrap(), None);
+        c.set_setting("x", &42u32).unwrap();
+        c.set_setting("x", &43u32).unwrap();
+        assert_eq!(c.setting::<u32>("x").unwrap(), Some(43));
+    }
+}
