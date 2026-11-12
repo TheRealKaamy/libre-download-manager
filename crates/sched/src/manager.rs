@@ -300,6 +300,7 @@ impl Manager {
     /// Base policy refined by pre-probe site rules (host, extension, origin).
     fn policy_for(&self, it: &Item, base: &Policy) -> Policy {
         let mut policy = base.clone();
+        policy.overwrite |= it.overwrite;
         if let Ok(url) = Url::parse(&it.url) {
             let name = it
                 .file_name

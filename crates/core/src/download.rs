@@ -544,6 +544,102 @@ async fn open(
     Err(DownloadError::Redirects)
 }
 
+/// Total size and resumability from the probe response.
+fn classify_probe(
+    head: &ResponseHead,
+    identity: &Identity,
+) -> Result<(Option<u64>, bool), DownloadError> {
+    Ok(match head.status {
+        StatusCode::PARTIAL_CONTENT => {
+            let cr = head
+                .header(header::CONTENT_RANGE)
+                .and_then(parse_content_range)
+                .ok_or_else(|| {
+                    DownloadError::Protocol("206 without a valid Content-Range".into())
+                })?;
+            if cr.range.map(|r| r.0) != Some(0) {
+                return Err(DownloadError::Protocol(
+                    "probe answered a range not starting at 0".into(),
+                ));
+            }
+            (
+                cr.total,
+                cr.total.is_some() && identity.content_encoding.is_none(),
+            )
+        }
+        StatusCode::OK => (identity.total, false),
+        StatusCode::RANGE_NOT_SATISFIABLE
+            if head
+                .header(header::CONTENT_RANGE)
+                .and_then(parse_content_range)
+                .and_then(|c| c.total)
+                == Some(0) =>
+        {
+            (Some(0), false)
+        }
+        s => return Err(status_error(s)),
+    })
+}
+
+/// The server-suggested file name: Content-Disposition, then the URL path, then
+/// "download". Always made safe to use as a file name.
+fn suggested_name(identity: &Identity, final_url: &Url) -> String {
+    identity
+        .cd_filename
+        .clone()
+        .or_else(|| proto::filename_from_url(final_url))
+        .map(|n| proto::sanitize_filename(&n))
+        .unwrap_or_else(|| "download".into())
+}
+
+/// What a probe learned about a URL, without downloading (the File Info dialog).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeInfo {
+    /// After redirects.
+    pub final_url: Url,
+    /// Suggested, sanitized file name.
+    pub file_name: String,
+    pub total: Option<u64>,
+    pub resumable: bool,
+    pub content_type: Option<String>,
+}
+
+/// Send the same probe a download starts with, read the headers and
+/// drop the connection. No file is created and the journal isn't touched.
+pub async fn probe(
+    url: &Url,
+    headers: &[(String, String)],
+    policy: &Policy,
+) -> Result<ProbeInfo, DownloadError> {
+    let transport = HttpTransport::new(policy.http.clone())?;
+    let req = DownloadRequest {
+        key: String::new(),
+        url: url.clone(),
+        dest_dir: PathBuf::new(),
+        file_name: None,
+        headers: headers.to_vec(),
+        expected_sha256: None,
+    };
+    let mut h = base_headers(&req, policy);
+    h.insert(header::RANGE, HeaderValue::from_static("bytes=0-"));
+    let mut opened = open(&transport, url, &h, policy.max_redirects).await?;
+    opened.conn.abandon();
+    let identity = Identity::from_response(opened.head.status, &opened.head.headers);
+    let (total, resumable) = classify_probe(&opened.head, &identity)?;
+    Ok(ProbeInfo {
+        file_name: suggested_name(&identity, &opened.final_url),
+        final_url: opened.final_url,
+        total,
+        resumable,
+        content_type: identity
+            .content_type
+            .as_deref()
+            .and_then(|c| c.split(';').next())
+            .map(|c| c.trim().to_ascii_lowercase())
+            .filter(|c| !c.is_empty()),
+    })
+}
+
 fn status_error(status: StatusCode) -> DownloadError {
     match status.as_u16() {
         401 | 407 => DownloadError::Auth(status.as_u16()),
@@ -607,45 +703,13 @@ async fn fresh(
     let head = &opened.head;
     let identity = Identity::from_response(head.status, &head.headers);
 
-    // Classify.
-    let (total, resumable) = match head.status {
-        StatusCode::PARTIAL_CONTENT => {
-            let cr = head
-                .header(header::CONTENT_RANGE)
-                .and_then(parse_content_range)
-                .ok_or_else(|| {
-                    DownloadError::Protocol("206 without a valid Content-Range".into())
-                })?;
-            if cr.range.map(|r| r.0) != Some(0) {
-                return Err(DownloadError::Protocol(
-                    "probe answered a range not starting at 0".into(),
-                ));
-            }
-            (
-                cr.total,
-                cr.total.is_some() && identity.content_encoding.is_none(),
-            )
-        }
-        StatusCode::OK => (identity.total, false),
-        StatusCode::RANGE_NOT_SATISFIABLE
-            if head
-                .header(header::CONTENT_RANGE)
-                .and_then(parse_content_range)
-                .and_then(|c| c.total)
-                == Some(0) =>
-        {
-            (Some(0), false)
-        }
-        s => return Err(status_error(s)),
-    };
+    let (total, resumable) = classify_probe(head, &identity)?;
 
     let name = req
         .file_name
-        .clone()
-        .or_else(|| identity.cd_filename.clone())
-        .or_else(|| proto::filename_from_url(&opened.final_url))
-        .map(|n| proto::sanitize_filename(&n))
-        .unwrap_or_else(|| "download".into());
+        .as_deref()
+        .map(proto::sanitize_filename)
+        .unwrap_or_else(|| suggested_name(&identity, &opened.final_url));
     std::fs::create_dir_all(&req.dest_dir)?;
     let dest = if policy.overwrite {
         req.dest_dir.join(&name)

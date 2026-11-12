@@ -173,6 +173,24 @@ pub struct Snapshot {
     pub progress: Vec<ProgressView>,
 }
 
+/// What the server says about a URL, plus where rdm would save it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProbeView {
+    /// After redirects.
+    pub final_url: String,
+    pub file_name: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+    pub resumable: bool,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    /// Category from the site rules / extension, if any.
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Folder the download would go to (category folder or the default).
+    pub dest_dir: String,
+}
+
 /// What to do when an added download matches an existing one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -264,6 +282,13 @@ pub enum Request {
     Hello { protocol: u32 },
     #[serde(rename = "items.list")]
     List,
+    /// Ask the server about a URL without adding it (the File Info dialog).
+    #[serde(rename = "items.probe")]
+    Probe {
+        url: String,
+        #[serde(default)]
+        referer: Option<String>,
+    },
     #[serde(rename = "items.add")]
     Add(AddRequest),
     #[serde(rename = "items.start")]
@@ -326,6 +351,7 @@ pub enum Reply {
     Hello(HostInfo),
     Snapshot(Box<Snapshot>),
     Added(AddOutcome),
+    Probed(ProbeView),
     QueueCreated(QueueId),
     Value(serde_json::Value),
 }
@@ -346,6 +372,8 @@ pub enum ErrorCode {
     Conflict,
     Internal,
     Unsupported,
+    /// The server couldn't be reached or answered with an error.
+    Network,
 }
 
 impl ApiError {

@@ -316,3 +316,86 @@ fn local_client_replies_and_wakes() {
     assert!(wakes.load(Ordering::SeqCst) >= 1);
     cleanup(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn probe_suggests_name_size_and_category_folder() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("probe");
+    let h = host(&dir);
+    let Reply::Probed(p) = call(
+        &h,
+        Request::Probe {
+            url: srv.url("/file/x?size=2MiB&cd=talk.mp4"),
+            referer: None,
+        },
+    )
+    .await
+    else {
+        panic!()
+    };
+    assert_eq!(p.file_name, "talk.mp4");
+    assert_eq!(p.size, Some(2 << 20));
+    assert!(p.resumable);
+    assert_eq!(p.category.as_deref(), Some("Video"));
+    assert_eq!(p.dest_dir, dir.to_string_lossy());
+    let e = h
+        .handle(Request::Probe {
+            url: srv.url("/file/y.bin?status=404"),
+            referer: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, rdm_ipc::api::ErrorCode::Network);
+    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+        panic!()
+    };
+    assert!(s.items.is_empty(), "probing adds nothing");
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overwrite_replaces_the_existing_file() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("overwrite");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    std::fs::write(dir.join("o.bin"), b"old contents").unwrap();
+    let url = srv.url("/file/o.bin?size=256KiB");
+    let req = AddRequest {
+        url,
+        start: true,
+        ..AddRequest::default()
+    };
+    let Reply::Added(out) = call(&h, Request::Add(req.clone())).await else {
+        panic!()
+    };
+    assert!(matches!(
+        out,
+        AddOutcome::Duplicate {
+            path_exists: Some(_),
+            ..
+        }
+    ));
+    let Reply::Added(AddOutcome::Added(id)) = call(
+        &h,
+        Request::Add(AddRequest {
+            on_duplicate: Some(DuplicateChoice::Overwrite),
+            ..req
+        }),
+    )
+    .await
+    else {
+        panic!()
+    };
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Finished { id: x, .. } if *x == id),
+    )
+    .await;
+    assert_eq!(
+        std::fs::metadata(dir.join("o.bin")).unwrap().len(),
+        256 << 10
+    );
+    assert!(!dir.join("o (1).bin").exists(), "no numbered copy");
+    cleanup(&dir);
+}

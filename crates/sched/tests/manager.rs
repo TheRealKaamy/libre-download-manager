@@ -32,6 +32,7 @@ fn item(c: &Catalog, url: String, dir: &std::path::Path) -> Item {
                 headers: vec![],
                 description: None,
                 category: None,
+                overwrite: false,
             },
             &key,
         )

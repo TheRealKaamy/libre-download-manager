@@ -31,6 +31,7 @@ fn add(c: &Catalog, queue: &str, url: String, dir: &std::path::Path) -> i64 {
                 headers: vec![],
                 description: None,
                 category: None,
+                overwrite: false,
             },
             &key,
         )

@@ -690,3 +690,29 @@ async fn check_remote_detects_changes() {
         RemoteState::Changed(_)
     ));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn probe_reports_name_size_and_resumability_without_downloading() {
+    use rdm_core::download::probe;
+    let srv = TestServer::start().await.unwrap();
+    let u = Url::parse(&srv.url(
+        "/redirect/2/file/p.bin?size=3MiB&id=pr&cd_star=..%2Freport%20q3.pdf&ctype=application/pdf",
+    ))
+    .unwrap();
+    let p = probe(&u, &[], &policy()).await.unwrap();
+    assert_eq!(p.file_name, "report q3.pdf");
+    assert_eq!(p.total, Some(3 << 20));
+    assert!(p.resumable);
+    assert_eq!(p.content_type.as_deref(), Some("application/pdf"));
+    assert!(p.final_url.path().ends_with("/file/p.bin"));
+    // The connection was dropped after the headers: nowhere near the whole body.
+    assert!(srv.stats("pr").bytes_sent < 1 << 20);
+
+    let u = Url::parse(&srv.url("/file/n.bin?size=1MiB&no_range=1")).unwrap();
+    let p = probe(&u, &[], &policy()).await.unwrap();
+    assert_eq!(p.total, Some(1 << 20));
+    assert!(!p.resumable);
+
+    let u = Url::parse(&srv.url("/file/g.bin?status=404")).unwrap();
+    assert!(probe(&u, &[], &policy()).await.is_err());
+}

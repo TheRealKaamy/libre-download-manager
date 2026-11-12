@@ -14,8 +14,8 @@ use rdm_core::download::Policy;
 use rdm_core::journal::{Journal, RecordState};
 use rdm_ipc::api::{
     AddOutcome, AddRequest, ApiError, DetailView, DuplicateChoice, ErrorCode, Event, EventMsg,
-    HostInfo, ItemId, ItemPatch, ItemView, NoticeLevel, ProgressView, QueueId, QueueKind,
-    QueuePatch, QueueView, Reply, Request, Snapshot,
+    HostInfo, ItemId, ItemPatch, ItemView, NoticeLevel, ProbeView, ProgressView, QueueId,
+    QueueKind, QueuePatch, QueueView, Reply, Request, Snapshot,
 };
 use rdm_sched::manager::{Done, Manager, ManagerEvent, Origin};
 use rdm_sched::queue::{ItemOutcome, QueueKind as SchedKind};
@@ -68,6 +68,22 @@ impl std::fmt::Debug for Host {
 
 fn err(code: ErrorCode, m: impl Into<String>) -> ApiError {
     ApiError::new(code, m)
+}
+
+fn parse_url(s: &str) -> ApiResult<Url> {
+    let url = Url::parse(s.trim()).map_err(|e| {
+        err(
+            ErrorCode::InvalidRequest,
+            format!("not a valid address: {e}"),
+        )
+    })?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(err(
+            ErrorCode::InvalidRequest,
+            format!("{}: addresses aren't supported yet", url.scheme()),
+        ));
+    }
+    Ok(url)
 }
 
 fn internal(e: impl std::fmt::Display) -> ApiError {
@@ -265,6 +281,7 @@ impl Host {
         match req {
             Request::Hello { .. } => Ok(Reply::Hello(self.info())),
             Request::List => Ok(Reply::Snapshot(Box::new(self.snapshot()?))),
+            Request::Probe { url, referer } => self.probe(&url, referer).await.map(Reply::Probed),
             Request::Add(r) => self.add(r).map(Reply::Added),
             Request::Start { ids } => {
                 for id in ids {
@@ -409,19 +426,41 @@ impl Host {
         format!("host|{t:x}-{n}")
     }
 
+    async fn probe(&self, url: &str, referer: Option<String>) -> ApiResult<ProbeView> {
+        let url = parse_url(url)?;
+        let headers: Vec<(String, String)> = referer
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .map(|r| vec![("Referer".to_string(), r)])
+            .unwrap_or_default();
+        let p = rdm_core::download::probe(&url, &headers, &self.cfg.policy)
+            .await
+            .map_err(|e| err(ErrorCode::Network, e.to_string()))?;
+        let rules = self
+            .catalog
+            .effective(&Context {
+                host: p.final_url.host_str().unwrap_or(""),
+                file_name: &p.file_name,
+                ..Context::default()
+            })
+            .map_err(internal)?;
+        Ok(ProbeView {
+            final_url: p.final_url.to_string(),
+            dest_dir: rules
+                .folder
+                .unwrap_or_else(|| self.cfg.default_dir.clone())
+                .to_string_lossy()
+                .into_owned(),
+            file_name: p.file_name,
+            size: p.total,
+            resumable: p.resumable,
+            content_type: p.content_type,
+            category: rules.category,
+        })
+    }
+
     fn add(self: &Arc<Self>, r: AddRequest) -> ApiResult<AddOutcome> {
-        let url = Url::parse(r.url.trim()).map_err(|e| {
-            err(
-                ErrorCode::InvalidRequest,
-                format!("not a valid address: {e}"),
-            )
-        })?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(err(
-                ErrorCode::InvalidRequest,
-                format!("{}: addresses aren't supported yet", url.scheme()),
-            ));
-        }
+        let url = parse_url(&r.url)?;
         let file_name = r
             .file_name
             .as_deref()
@@ -473,14 +512,16 @@ impl Host {
                     return Ok(AddOutcome::Existing(id));
                 }
             }
-            Some(DuplicateChoice::Overwrite) => {
-                return Err(err(
-                    ErrorCode::Unsupported,
-                    "overwriting isn't available yet; add it with a numbered name",
-                ));
-            }
             _ => {}
         }
+        // "Overwrite": target exactly the name that collided, and replace that file
+        // when the download finishes (the old file stays until then).
+        let overwrite = r.on_duplicate == Some(DuplicateChoice::Overwrite);
+        let file_name = if overwrite {
+            file_name.or(guess)
+        } else {
+            file_name
+        };
 
         let mut headers = Vec::new();
         if let Some(rf) = r
@@ -501,6 +542,7 @@ impl Host {
                     headers,
                     description: r.description.filter(|d| !d.trim().is_empty()),
                     category,
+                    overwrite,
                 },
                 &self.new_key(),
             )

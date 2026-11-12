@@ -20,7 +20,7 @@ pub mod queues;
 pub mod rules;
 
 /// Current schema version (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const MIGRATIONS: &[&str] = &[
     // v1
@@ -124,6 +124,10 @@ const MIGRATIONS: &[&str] = &[
       ('Music', 'mp3 flac wav ogg oga m4a aac opus wma', 2),
       ('Video', 'mp4 mkv avi mov webm m4v wmv flv mpg mpeg ts', 3),
       ('Programs', 'exe msi deb rpm appimage dmg pkg apk flatpak snap', 4);
+    "#,
+    // v3 (additive): the user chose "Overwrite" for a duplicate.
+    r#"
+    ALTER TABLE items ADD COLUMN overwrite INTEGER NOT NULL DEFAULT 0;
     "#,
 ];
 

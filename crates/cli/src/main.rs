@@ -544,6 +544,7 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
                         headers: hs.clone(),
                         description: None,
                         category: None,
+                        overwrite: false,
                     },
                     &key,
                 )?;

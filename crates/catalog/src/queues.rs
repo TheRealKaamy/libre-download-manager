@@ -53,6 +53,8 @@ pub struct NewItem {
     pub headers: Vec<(String, String)>,
     pub description: Option<String>,
     pub category: Option<String>,
+    /// Replace an existing file at the destination instead of numbering the name.
+    pub overwrite: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +72,8 @@ pub struct Item {
     pub added_unix: i64,
     pub last_try_unix: Option<i64>,
     pub last_error: Option<String>,
+    /// Replace an existing file at the destination (the user chose "Overwrite").
+    pub overwrite: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +123,7 @@ pub struct ItemEdit {
 }
 
 const ITEM_COLS: &str = "id, key, url, dest_dir, file_name, headers_json, description, category, status, \
-                         added_unix, last_try_unix, last_error";
+                         added_unix, last_try_unix, last_error, overwrite";
 
 fn item_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Item, String)> {
     Ok((
@@ -136,6 +140,7 @@ fn item_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Item, String)> {
             added_unix: r.get(9)?,
             last_try_unix: r.get(10)?,
             last_error: r.get(11)?,
+            overwrite: r.get(12)?,
         },
         r.get(5)?,
     ))
@@ -172,8 +177,8 @@ impl Catalog {
         let conn = self.lock()?;
         let hj = serde_json::to_string(&it.headers).map_err(st)?;
         conn.query_row(
-            "INSERT INTO items (key, url, dest_dir, file_name, headers_json, description, category, added_unix)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8) RETURNING id",
+            "INSERT INTO items (key, url, dest_dir, file_name, headers_json, description, category, added_unix, overwrite)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) RETURNING id",
             params![
                 key,
                 it.url,
@@ -182,7 +187,8 @@ impl Catalog {
                 hj,
                 it.description,
                 it.category,
-                now_unix()
+                now_unix(),
+                it.overwrite
             ],
             |r| r.get(0),
         )
@@ -541,6 +547,7 @@ mod tests {
             headers: vec![("Referer".into(), "http://h/".into())],
             description: Some("d".into()),
             category: None,
+            overwrite: false,
         }
     }
 
