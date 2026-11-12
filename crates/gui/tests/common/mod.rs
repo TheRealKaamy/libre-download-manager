@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rdm_ipc::api::{
-    CategoryView, Client, HostInfo, Incoming, ItemStatus, ItemView, Phase, ProgressView, QueueKind,
-    QueueView, Reply, Request, Snapshot, Span,
+    AddOutcome, ApiError, CategoryView, Client, ErrorCode, Event, EventMsg, HostInfo, Incoming,
+    ItemStatus, ItemView, Phase, ProbeView, ProgressView, QueueKind, QueueView, Reply, Request,
+    Snapshot, Span,
 };
 
 #[derive(Default)]
@@ -36,6 +37,14 @@ impl Fake {
     pub fn sent(&self) -> Vec<Request> {
         self.s.lock().unwrap().sent.clone()
     }
+
+    /// Deliver a host event on the next frame.
+    pub fn push_event(&self, event: Event) {
+        let mut s = self.s.lock().unwrap();
+        let seq = 100 + s.inbox.len() as u64 + s.sent.len() as u64;
+        s.inbox
+            .push(Incoming::Event(Box::new(EventMsg { seq, event })));
+    }
 }
 
 impl Client for Fake {
@@ -43,6 +52,28 @@ impl Client for Fake {
         let result = match &req {
             Request::List => Ok(Reply::Snapshot(Box::new((*self.snap).clone()))),
             Request::GetSetting { .. } => Ok(Reply::Value(serde_json::Value::Null)),
+            Request::Probe { url, .. } if url.contains("offline") => Err(ApiError {
+                code: ErrorCode::Network,
+                message: "couldn't connect to the server".into(),
+            }),
+            Request::Probe { url, .. } => Ok(Reply::Probed(ProbeView {
+                final_url: url.clone(),
+                file_name: url.rsplit('/').next().unwrap_or("download").to_string(),
+                size: Some(181_000_000),
+                resumable: true,
+                content_type: Some("video/mp4".into()),
+                category: Some("Video".into()),
+                dest_dir: "/home/user/Videos".into(),
+            })),
+            Request::Add(a) if a.url.contains("dup") && a.on_duplicate.is_none() => {
+                Ok(Reply::Added(AddOutcome::Duplicate {
+                    existing: None,
+                    path_exists: Some("/tmp/dup.bin".into()),
+                }))
+            }
+            Request::Add(_) => Ok(Reply::Added(AddOutcome::Added(
+                1000 + self.s.lock().unwrap().sent.len() as i64,
+            ))),
             _ => Ok(Reply::Ok),
         };
         let mut s = self.s.lock().unwrap();

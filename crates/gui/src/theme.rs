@@ -74,7 +74,7 @@ pub const LIGHT: Palette = Palette {
     bg_pill: hex(0xE9ECF0),
     bg_raised: hex(0xFFFFFF),
     menu_hover: hex(0xEDF0F4),
-    row_hover: hex(0xFFFFFF),
+    row_hover: hex(0xE9ECF1),
     row_selected: hex(0xDBEAF5),
     hairline: hex(0xE1E4E9),
     text: hex(0x171A20),

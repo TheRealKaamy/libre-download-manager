@@ -24,8 +24,37 @@ fn out_dir() -> PathBuf {
     d
 }
 
+thread_local! {
+    /// The fake host of the scene being rendered (scenes inject events through it).
+    static FAKE: std::cell::RefCell<Option<Fake>> = const { std::cell::RefCell::new(None) };
+}
+
+fn push(e: rdm_ipc::api::Event) {
+    FAKE.with(|f| f.borrow().as_ref().unwrap().push_event(e));
+}
+
+/// Connection detail for the conference talk (item 4), as the host sends it.
+fn push_detail(id: i64) {
+    let p = common::progress(id, 181_000_000, 0.37, 16, 1.75e6);
+    let connections = (0..12)
+        .map(|i| rdm_ipc::api::ConnectionView {
+            id: i + 1,
+            peer: format!("203.0.113.{}:443", 10 + i % 3),
+            bytes: 4_000_000 + u64::from(i) * 173_000,
+            speed: 140e3 + f64::from(i) * 3e3,
+        })
+        .collect();
+    push(rdm_ipc::api::Event::Detail(rdm_ipc::api::DetailView {
+        progress: p,
+        connections,
+        avg_speed: 1.62e6,
+    }));
+}
+
 fn harness(snap: Snapshot, theme: Theme, size: egui::Vec2, ppp: f32) -> Harness<'static, RdmApp> {
-    let app = RdmApp::new(Box::new(Fake::new(snap)));
+    let fake = Fake::new(snap);
+    FAKE.with(|f| *f.borrow_mut() = Some(fake.clone()));
+    let app = RdmApp::new(Box::new(fake));
     let mut h = Harness::builder()
         .with_size(size)
         .with_pixels_per_point(ppp)
@@ -141,6 +170,116 @@ fn scenes() -> Vec<(&'static str, Scene)> {
             h.run();
         }),
     ]
+}
+
+fn type_url(h: &mut Harness<'_, RdmApp>, url: &str) {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    h.run();
+    h.query_all_by_role(egui::accesskit::Role::TextInput)
+        .find(|n| n.is_focused())
+        .unwrap()
+        .type_text(url);
+    h.run();
+}
+
+const TALK: &str = "https://media.example.com/files/conference-talk-2026-keynote.mp4";
+
+/// Dialog scenes: run with the main window, then shrink to the dialog's window size.
+fn dialog_scenes() -> Vec<(&'static str, Scene)> {
+    vec![
+        ("dlg-add-url", |h| type_url(h, TALK)),
+        ("dlg-add-url-history", |h| {
+            for u in [
+                "https://cdimage.example.com/26.04/ubuntu-26.04-desktop-amd64.iso",
+                "https://data.example.org/weather/dataset-weather-2025.parquet.zip",
+            ] {
+                type_url(h, u);
+                h.key_press(Key::Enter);
+                h.run();
+                h.get_by_label("Start download").click();
+                h.run();
+            }
+            type_url(h, "");
+            h.get_by_label("Recent addresses").click();
+            h.run();
+        }),
+        ("dlg-add-url-error", |h| {
+            type_url(h, "https://offline.example.net/archive.zip");
+            h.key_press(Key::Enter);
+            h.run();
+        }),
+        ("dlg-file-info", |h| {
+            type_url(h, TALK);
+            h.key_press(Key::Enter);
+            h.run();
+        }),
+        ("dlg-duplicate", |h| {
+            type_url(h, "https://example.org/dup.bin");
+            h.key_press(Key::Enter);
+            h.run();
+            h.get_by_label("Start download").click();
+            h.run();
+        }),
+        ("dlg-delete", |h| {
+            h.get_by_label("expired-link.zip").click();
+            h.run();
+            h.key_press(Key::Delete);
+            h.run();
+        }),
+        ("dlg-progress", |h| {
+            h.get_by_label("conference-talk-2026-keynote.mp4").click();
+            h.run();
+            h.key_press(Key::Enter);
+            h.run();
+        }),
+        ("dlg-progress-details", |h| {
+            h.get_by_label("conference-talk-2026-keynote.mp4").click();
+            h.run();
+            h.key_press(Key::Enter);
+            h.run();
+            h.get_by_label_contains("Show details").click();
+            h.run();
+            push_detail(4);
+            h.run();
+        }),
+        ("dlg-complete", |h| {
+            push(rdm_ipc::api::Event::Finished {
+                id: 6,
+                by_queue: false,
+            });
+            h.run();
+        }),
+        ("dlg-properties", |h| {
+            h.get_by_label("lecture-notes-week-9.pdf").click_secondary();
+            h.run();
+            h.get_by_label("Properties…").click();
+            h.run();
+        }),
+    ]
+}
+
+#[test]
+#[ignore = "renders PNGs with wgpu; run with `just renders`"]
+fn render_dialogs() {
+    let only = std::env::var("RDM_RENDER_ONLY").ok();
+    for (theme, t) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
+        for (name, scene) in dialog_scenes() {
+            if only.as_deref().is_some_and(|o| !name.contains(o)) {
+                continue;
+            }
+            let mut h = harness(demo(), theme, egui::vec2(1280.0, 800.0), 1.0);
+            h.state_mut().set_inline_dialogs(true);
+            scene(&mut h);
+            park(&mut h);
+            // Twice: the first pass measures the content, the second fits it.
+            for _ in 0..2 {
+                let size = h.state().inline_dialog_size().expect("a dialog is open");
+                h.set_size(size);
+                h.run();
+            }
+            save(&mut h, &format!("{t}-{name}"));
+        }
+    }
 }
 
 #[test]

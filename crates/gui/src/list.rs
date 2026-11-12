@@ -104,6 +104,15 @@ pub(crate) struct StatusText {
 }
 
 impl StatusText {
+    /// Full sentence-like form: "Downloading · 16 connections", "Failed: reason".
+    pub fn line_long(&self) -> String {
+        match &self.detail {
+            Some(d) if self.word == "Failed" => format!("Failed: {d}"),
+            Some(d) => format!("{} · {d}", self.word),
+            None => self.word.clone(),
+        }
+    }
+
     /// One line: "Failed: reason", "16 connections".
     pub fn line(&self) -> String {
         match &self.detail {
@@ -166,7 +175,7 @@ pub(crate) fn status_text(it: &ItemView, p: Option<&ProgressView>, pal: &Palette
     }
 }
 
-fn bar_state(s: Shown) -> BarState {
+pub(crate) fn bar_state(s: Shown) -> BarState {
     match s {
         Shown::Completed => BarState::Done,
         Shown::Failed => BarState::Failed,
@@ -576,16 +585,11 @@ impl RdmApp {
         let painter = ui.painter_at(rect);
         let card = rect.shrink2(vec2(0.0, 2.0));
         let radius = CornerRadius::same(theme::RADIUS_CARD);
+        // Flat fills (a desktop list, not cards lifting off a web page).
         if selected {
             painter.rect_filled(card, radius, pal.row_selected);
         } else if resp.hovered() {
-            painter.rect(
-                card,
-                radius,
-                pal.row_hover,
-                Stroke::new(1.0, pal.hairline),
-                egui::StrokeKind::Inside,
-            );
+            painter.rect_filled(card, radius, pal.row_hover);
         }
         if self.cursor == Some(it.id) && ui.ctx().memory(|m| m.focused().is_none()) && selected {
             // Keyboard cursor: a thin accent edge on the left.
@@ -865,6 +869,11 @@ impl RdmApp {
         {
             self.act(Action::Stop);
         }
+        if !finished
+            && menu::item(ui, Lead::Icon(icon::GAUGE), "Show progress", None, true).clicked()
+        {
+            self.act(Action::ShowProgress(id));
+        }
         if menu::item(ui, Lead::Icon(icon::COPY), "Copy address", None, true).clicked() {
             self.act(Action::CopyUrl(id));
         }
@@ -890,6 +899,10 @@ impl RdmApp {
         menu::separator(ui);
         if menu::item(ui, Lead::Icon(icon::TRASH), "Delete…", Some("Del"), true).clicked() {
             self.act(Action::Delete);
+        }
+        menu::separator(ui);
+        if menu::item(ui, Lead::Icon(icon::INFO), "Properties…", None, true).clicked() {
+            self.act(Action::Properties(id));
         }
     }
 
@@ -920,7 +933,7 @@ impl RdmApp {
                     if crate::widgets::controls::button(
                         ui,
                         &format!("{}  Add URL", icon::PLUS),
-                        crate::widgets::controls::Kind::Primary,
+                        crate::widgets::controls::Kind::Secondary,
                         true,
                     )
                     .clicked()

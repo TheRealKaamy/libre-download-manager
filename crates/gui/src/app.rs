@@ -10,7 +10,9 @@ use rdm_ipc::api::{
     NoticeLevel, QueueId, Reply, Request,
 };
 
-use crate::dialogs::{AddUrl, Confirm, Duplicate};
+use crate::dialogs::{
+    AddUrl, CompleteWin, Confirm, Duplicate, FileInfo, ProgressWin, Properties, WindowMode,
+};
 use crate::store::{Col, Store, View, shown};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +34,8 @@ pub enum Action {
     StopQueue(QueueId),
     Open(ItemId),
     OpenFolder(ItemId),
+    ShowProgress(ItemId),
+    Properties(ItemId),
     CopyUrl(ItemId),
     MoveToQueue(Option<QueueId>),
     SelectAll,
@@ -49,8 +53,18 @@ pub enum Action {
 pub(crate) enum Pending {
     List,
     Setting(&'static str),
+    Probe,
     Add(AddRequest),
+    Update,
     Other(&'static str),
+}
+
+/// Which dialogs the add/download flow shows (settings `downloads.show_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Flow {
+    pub file_info: bool,
+    pub progress: bool,
+    pub complete: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -80,8 +94,21 @@ pub struct RdmApp {
     pub(crate) list_viewport: (f32, f32),
     // dialogs and feedback
     pub(crate) add_url: Option<AddUrl>,
+    pub(crate) file_info: Option<FileInfo>,
     pub(crate) duplicate: Option<Duplicate>,
     pub(crate) confirm_delete: Option<Confirm>,
+    pub(crate) properties: Option<Properties>,
+    pub(crate) progress_wins: Vec<ProgressWin>,
+    pub(crate) complete_wins: Vec<CompleteWin>,
+    pub(crate) window_mode: WindowMode,
+    pub(crate) watched: Option<ItemId>,
+    pub(crate) flow: Flow,
+    pub(crate) ctx: Option<egui::Context>,
+    pub(crate) inline_size: Option<egui::Vec2>,
+    /// Addresses added through Add URL, newest first.
+    pub(crate) url_history: Vec<String>,
+    /// Measured heights of fixed-size dialog windows.
+    pub(crate) win_heights: HashMap<egui::ViewportId, f32>,
     pub(crate) notices: VecDeque<Notice>,
     pub(crate) speed_hist: VecDeque<(Instant, f64)>,
     pub(crate) actions: Vec<Action>,
@@ -129,6 +156,11 @@ pub(crate) const THEME_KEY: &str = "ui.theme";
 pub(crate) const DENSITY_KEY: &str = "ui.density";
 pub(crate) const ZOOM_KEY: &str = "ui.zoom";
 pub(crate) const COLUMNS_KEY: &str = "ui.columns";
+pub(crate) const SHOW_FILE_INFO_KEY: &str = "downloads.show_file_info";
+pub(crate) const SHOW_PROGRESS_KEY: &str = "downloads.show_progress";
+pub(crate) const SHOW_COMPLETE_KEY: &str = "downloads.show_complete";
+pub(crate) const URL_HISTORY_KEY: &str = "ui.add_url_history";
+const URL_HISTORY_MAX: usize = 50;
 const ZOOM_STEPS: [f32; 9] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
 
 pub(crate) fn theme_from_str(s: &str) -> Option<egui::ThemePreference> {
@@ -168,8 +200,23 @@ impl RdmApp {
             focus_filter: false,
             list_viewport: (0.0, 0.0),
             add_url: None,
+            file_info: None,
             duplicate: None,
             confirm_delete: None,
+            properties: None,
+            progress_wins: Vec::new(),
+            complete_wins: Vec::new(),
+            window_mode: WindowMode::Native,
+            watched: None,
+            flow: Flow {
+                file_info: true,
+                progress: true,
+                complete: true,
+            },
+            ctx: None,
+            inline_size: None,
+            url_history: Vec::new(),
+            win_heights: HashMap::new(),
             notices: VecDeque::new(),
             speed_hist: VecDeque::new(),
             actions: Vec::new(),
@@ -180,7 +227,16 @@ impl RdmApp {
             installed: false,
         };
         app.request(Request::List, Pending::List);
-        for key in [THEME_KEY, DENSITY_KEY, ZOOM_KEY, COLUMNS_KEY] {
+        for key in [
+            THEME_KEY,
+            DENSITY_KEY,
+            ZOOM_KEY,
+            COLUMNS_KEY,
+            SHOW_FILE_INFO_KEY,
+            SHOW_PROGRESS_KEY,
+            SHOW_COMPLETE_KEY,
+            URL_HISTORY_KEY,
+        ] {
             app.request(
                 Request::GetSetting { key: key.into() },
                 Pending::Setting(key),
@@ -202,6 +258,7 @@ impl RdmApp {
             return false;
         }
         self.installed = true;
+        self.ctx = Some(ctx.clone());
         let late = !crate::theme::is_installed(ctx);
         if late {
             crate::theme::install(ctx);
@@ -309,6 +366,23 @@ impl RdmApp {
         self.save_value(ZOOM_KEY, serde_json::json!(next));
     }
 
+    fn remember_url(&mut self, url: &str) {
+        let url = url.trim();
+        if url.is_empty() {
+            return;
+        }
+        self.url_history.retain(|u| u != url);
+        self.url_history.insert(0, url.to_string());
+        self.url_history.truncate(URL_HISTORY_MAX);
+        let v = serde_json::json!(self.url_history);
+        self.save_value(URL_HISTORY_KEY, v);
+    }
+
+    pub(crate) fn clear_url_history(&mut self) {
+        self.url_history.clear();
+        self.save_value(URL_HISTORY_KEY, serde_json::json!([]));
+    }
+
     pub(crate) fn any_completed(&self) -> bool {
         self.store
             .items
@@ -360,8 +434,21 @@ impl RdmApp {
                     }
                     match &e.event {
                         Event::Notice { level, text, .. } => self.notify(*level, text.clone()),
+                        Event::Finished { id, by_queue } => {
+                            let had_window = self.progress_wins.iter().any(|w| w.id == *id);
+                            self.progress_wins.retain(|w| w.id != *id);
+                            // Not for queue/scheduler runs.
+                            if self.flow.complete && (!*by_queue || had_window) {
+                                self.show_complete(*id);
+                            }
+                        }
                         Event::Quitting => self.act(Action::Quit),
                         Event::ItemRemoved(id) => {
+                            self.progress_wins.retain(|w| w.id != *id);
+                            self.complete_wins.retain(|w| w.id != *id);
+                            if self.properties.as_ref().is_some_and(|p| p.id == *id) {
+                                self.properties = None;
+                            }
                             self.sel.remove(id);
                             if self.cursor == Some(*id) {
                                 self.cursor = None;
@@ -392,6 +479,23 @@ impl RdmApp {
                 if key == COLUMNS_KEY {
                     self.load_columns(&raw);
                 }
+                if key == URL_HISTORY_KEY
+                    && let Some(a) = raw.as_array()
+                {
+                    self.url_history = a
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .take(URL_HISTORY_MAX)
+                        .collect();
+                }
+                if let Some(b) = raw.as_bool() {
+                    match key {
+                        SHOW_FILE_INFO_KEY => self.flow.file_info = b,
+                        SHOW_PROGRESS_KEY => self.flow.progress = b,
+                        SHOW_COMPLETE_KEY => self.flow.complete = b,
+                        _ => {}
+                    }
+                }
                 let v = raw.as_str().unwrap_or_default();
                 if key == THEME_KEY
                     && std::env::var_os("RDM_THEME").is_none()
@@ -412,11 +516,36 @@ impl RdmApp {
                 let items = &self.store.items;
                 self.sel.retain(|id| items.contains_key(id));
             }
+            (Some(Pending::Probe), Ok(Reply::Probed(p))) => {
+                if self.add_url.as_ref().is_some_and(|a| a.probing) {
+                    self.open_file_info(Some(p));
+                }
+            }
+            (Some(Pending::Probe), Err(e)) => {
+                if let Some(a) = &mut self.add_url {
+                    a.probing = false;
+                    a.error = Some(e.message);
+                }
+            }
+            (Some(Pending::Update), Ok(_)) => self.properties = None,
+            (Some(Pending::Update), Err(e)) => {
+                if let Some(p) = &mut self.properties {
+                    p.busy = false;
+                    p.error = Some(e.message);
+                } else {
+                    self.notify(NoticeLevel::Error, e.message);
+                }
+            }
             (Some(Pending::Add(req)), Ok(Reply::Added(out))) => match out {
                 AddOutcome::Added(id) | AddOutcome::Existing(id) => {
+                    self.remember_url(&req.url);
                     self.add_url = None;
+                    self.file_info = None;
                     self.duplicate = None;
                     self.select_only(id);
+                    if req.start && self.flow.progress {
+                        self.show_progress(id);
+                    }
                 }
                 AddOutcome::Duplicate {
                     existing,
@@ -429,9 +558,12 @@ impl RdmApp {
                 }
             },
             (Some(Pending::Add(_)), Err(e)) => {
-                if let Some(a) = &mut self.add_url {
+                if let Some(f) = &mut self.file_info {
+                    f.error = Some(e.message);
+                    f.busy = false;
+                } else if let Some(a) = &mut self.add_url {
                     a.error = Some(e.message);
-                    a.busy = false;
+                    a.probing = false;
                 } else {
                     self.notify(NoticeLevel::Error, e.message);
                 }
@@ -589,10 +721,26 @@ impl RdmApp {
     fn run_action(&mut self, a: Action, ctx: &egui::Context) {
         match a {
             Action::AddUrl(prefill) => {
-                if self.add_url.is_none() {
-                    let queue = self.focused_queue();
+                if self.add_url.is_some() {
+                    if let (Some(a), Some(t)) = (self.add_url.as_mut(), prefill) {
+                        a.url = t;
+                        a.error = None;
+                    }
+                    self.focus_dialog("add-url");
+                } else if self.file_info.is_some() {
+                    self.focus_dialog("file-info");
+                } else {
+                    let queue = match self.store.view() {
+                        View::Queue(q) => Some(*q),
+                        _ => None,
+                    };
                     self.add_url = Some(AddUrl::new(prefill.unwrap_or_default(), queue));
                 }
+            }
+            Action::ShowProgress(id) => self.show_progress(id),
+            Action::Properties(id) => {
+                self.show_properties(id);
+                self.focus_dialog("properties");
             }
             Action::Resume => {
                 let ids: Vec<ItemId> = self
@@ -701,8 +849,11 @@ impl RdmApp {
                 ..d.request
             }),
             None => {
+                if let Some(f) = &mut self.file_info {
+                    f.busy = false;
+                }
                 if let Some(a) = &mut self.add_url {
-                    a.busy = false;
+                    a.probing = false;
                 }
             }
         }
@@ -711,8 +862,9 @@ impl RdmApp {
     /// Global shortcuts, only when no text field has focus.
     fn keyboard(&mut self, ctx: &egui::Context) {
         let typing = ctx.egui_wants_keyboard_input();
-        let modal =
-            self.add_url.is_some() || self.duplicate.is_some() || self.confirm_delete.is_some();
+        // Dialogs are their own windows with their own keyboard; only when they're
+        // embedded (no multi-window backend) do they share the main window's keys.
+        let modal = self.any_dialog() && ctx.embed_viewports();
         let page = ((self.list_viewport.1 / self.row_h()).floor() as isize - 1).max(1);
         let mut paste = None;
         ctx.input(|i| {
@@ -731,7 +883,7 @@ impl RdmApp {
             self.act(Action::AddUrl(Some(t)));
         }
         let cmd = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
-        if cmd(Key::N) && !modal {
+        if cmd(Key::N) {
             self.act(Action::AddUrl(None));
         }
         if cmd(Key::F) {
@@ -800,17 +952,39 @@ impl RdmApp {
         }
     }
 
-    /// Double-click / Enter: open a finished file; otherwise resume it.
+    /// Double-click / Enter: open a finished file; otherwise its progress window.
     pub(crate) fn activate(&mut self, id: ItemId) {
         let Some(it) = self.store.items.get(&id) else {
             return;
         };
         if it.status == rdm_ipc::api::ItemStatus::Completed {
             self.act(Action::Open(id));
-        } else if !shown(it, self.store.progress.get(&id)).is_active() {
-            self.select_only(id);
-            self.act(Action::Resume);
+        } else {
+            self.act(Action::ShowProgress(id));
         }
+    }
+
+    /// Window size of the dialog last drawn inline (see [`Self::set_inline_dialogs`]).
+    #[doc(hidden)]
+    pub fn inline_dialog_size(&self) -> Option<egui::Vec2> {
+        self.inline_size
+    }
+
+    /// Items whose progress window is open.
+    #[doc(hidden)]
+    pub fn progress_windows(&self) -> Vec<ItemId> {
+        self.progress_wins.iter().map(|w| w.id).collect()
+    }
+
+    /// Draw dialogs in the main window instead of their own windows (for offscreen
+    /// renders of a single dialog).
+    #[doc(hidden)]
+    pub fn set_inline_dialogs(&mut self, on: bool) {
+        self.window_mode = if on {
+            WindowMode::Inline
+        } else {
+            WindowMode::Native
+        };
     }
 
     pub(crate) fn row_h(&self) -> f32 {
@@ -841,16 +1015,20 @@ impl RdmApp {
         self.keyboard(&ctx);
         self.notices.retain(|n| n.until > Instant::now());
 
-        // Menu row across the top; the sidebar runs down the left; toolbar, list and
-        // status strip share the rest.
-        self.menu_bar(ui);
-        if self.sidebar_open {
-            self.sidebar(ui);
+        if self.window_mode == WindowMode::Inline && self.any_dialog() {
+            self.dialogs(&ctx, Some(ui));
+        } else {
+            // Menu row across the top; the sidebar runs down the left; toolbar, list
+            // and status strip share the rest.
+            self.menu_bar(ui);
+            if self.sidebar_open {
+                self.sidebar(ui);
+            }
+            self.toolbar(ui);
+            self.status_bar(ui);
+            self.list(ui);
+            self.dialogs(&ctx, None);
         }
-        self.toolbar(ui);
-        self.status_bar(ui);
-        self.list(ui);
-        self.dialogs(&ctx);
         self.run_actions(&ctx);
         self.save_columns_if_settled(&ctx);
 

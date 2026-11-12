@@ -180,3 +180,263 @@ pub fn message(ui: &mut Ui, glyph: &str, text: &str, color: Color32) {
         );
     });
 }
+
+/// A drop-down field: shows `current`, opens a menu built by `add` (use
+/// `menu::item` entries; a click closes it).
+pub fn dropdown(ui: &mut Ui, id_salt: &str, current: &str, width: f32, add: impl FnOnce(&mut Ui)) {
+    let pal = theme::palette(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, theme::CONTROL_H), Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let fill = if resp.hovered() || open {
+        pal.button_hover
+    } else {
+        pal.button
+    };
+    let radius = CornerRadius::same(theme::RADIUS_CONTROL);
+    ui.painter().rect_filled(rect, radius, fill);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(1.5),
+            CornerRadius::same(theme::RADIUS_CONTROL + 2),
+            Stroke::new(2.0, pal.accent_b),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let caret = galley(
+        ui.painter(),
+        egui_phosphor::regular::CARET_DOWN,
+        theme::font(theme::ICON_SM - 2.0),
+        pal.text2,
+        20.0,
+    );
+    let cx = rect.right() - theme::SP3 - caret.size().x;
+    ui.painter().galley(
+        egui::pos2(cx, rect.center().y - caret.size().y / 2.0),
+        caret,
+        pal.text2,
+    );
+    let g = galley(
+        ui.painter(),
+        current,
+        theme::font(theme::BODY),
+        pal.text,
+        cx - rect.left() - theme::SP3 - theme::SP2,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + theme::SP3, rect.center().y - g.size().y / 2.0),
+        g,
+        pal.text,
+    );
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, true, id_salt));
+    egui::Popup::menu(&resp)
+        .style(crate::widgets::menu::style())
+        .width(width)
+        .show(|ui| {
+            ui.set_min_width(width - 12.0);
+            add(ui)
+        });
+}
+
+/// A check box with a label; the whole row toggles.
+pub fn checkbox(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let pal = theme::palette(ui.ctx());
+    let g = galley(
+        ui.painter(),
+        label,
+        theme::font(theme::BODY),
+        pal.text,
+        600.0,
+    );
+    let box_s = 18.0;
+    let w = box_s + theme::SP2 + g.size().x;
+    let (rect, mut resp) =
+        ui.allocate_exact_size(vec2(w, box_s.max(g.size().y) + 4.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let b = egui::Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - box_s / 2.0),
+        vec2(box_s, box_s),
+    );
+    let radius = CornerRadius::same(theme::RADIUS_ITEM - 1);
+    if *on {
+        ui.painter().rect_filled(b, radius, pal.primary);
+        let c = galley(
+            ui.painter(),
+            egui_phosphor::regular::CHECK,
+            theme::font_bold(13.0),
+            Color32::WHITE,
+            20.0,
+        );
+        ui.painter()
+            .galley(b.center() - c.size() / 2.0, c, Color32::WHITE);
+    } else {
+        let fill = if resp.hovered() {
+            pal.button_hover
+        } else {
+            pal.bg_sunken
+        };
+        ui.painter().rect(
+            b,
+            radius,
+            fill,
+            Stroke::new(1.0, pal.text2.gamma_multiply(0.7)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            b.expand(2.0),
+            CornerRadius::same(theme::RADIUS_ITEM + 1),
+            Stroke::new(2.0, pal.accent_b),
+            egui::StrokeKind::Outside,
+        );
+    }
+    ui.painter().galley(
+        egui::pos2(b.right() + theme::SP2, rect.center().y - g.size().y / 2.0),
+        g,
+        pal.text,
+    );
+    let checked = *on;
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, checked, label));
+    resp
+}
+
+/// Label column width of [`fact`] rows.
+pub const FACT_LABEL_W: f32 = 116.0;
+
+/// One "label: value" line of a details block (secondary label, primary value),
+/// 24 px tall; the value is elided with a tooltip when it doesn't fit.
+pub fn fact(ui: &mut Ui, label: &str, value: &str) {
+    let pal = theme::palette(ui.ctx());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let lg = galley(
+        ui.painter(),
+        label,
+        theme::font(theme::BODY),
+        pal.text2,
+        FACT_LABEL_W,
+    );
+    ui.painter().galley(
+        egui::pos2(r.left(), r.center().y - lg.size().y / 2.0),
+        lg,
+        pal.text2,
+    );
+    let x = r.left() + FACT_LABEL_W + theme::SP2;
+    let g = galley(
+        ui.painter(),
+        value,
+        theme::font(theme::BODY),
+        pal.text,
+        r.right() - x,
+    );
+    let elided = g.elided;
+    ui.painter()
+        .galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g, pal.text);
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{label}: {value}")));
+    if elided {
+        resp.on_hover_text(value);
+    }
+}
+
+/// A labelled row for forms: caption on the left, the control fills the rest.
+pub fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    row_with_id(ui, label, |ui, _| add(ui))
+}
+
+/// [`row`] that also hands the caption's id to `add` (for `labelled_by`).
+pub fn row_with_id<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui, Id) -> R) -> R {
+    let pal = theme::palette(ui.ctx());
+    ui.horizontal(|ui| {
+        let (r, resp) =
+            ui.allocate_exact_size(vec2(FACT_LABEL_W, theme::CONTROL_H + 4.0), Sense::hover());
+        let g = galley(
+            ui.painter(),
+            label,
+            theme::font(theme::BODY),
+            pal.text2,
+            r.width(),
+        );
+        ui.painter().galley(
+            egui::pos2(r.left(), r.center().y - g.size().y / 2.0),
+            g,
+            pal.text2,
+        );
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, label));
+        add(ui, resp.id)
+    })
+    .inner
+}
+
+/// A form row with a text field named by its caption (for screen readers).
+pub fn field_row(ui: &mut Ui, label: &str, id: Id, text: &mut String, hint: &str) -> Response {
+    row_with_id(ui, label, |ui, lid| {
+        field(ui, id, text, hint).labelled_by(lid)
+    })
+}
+
+/// A square icon button the height of a text field; `on` shows it pressed.
+pub fn icon_button(ui: &mut Ui, glyph: &str, label: &str, on: bool, enabled: bool) -> Response {
+    let pal = theme::palette(ui.ctx());
+    let s = theme::CONTROL_H + 4.0;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(s, s), sense);
+    let fill = if on {
+        pal.row_selected
+    } else if enabled && resp.hovered() {
+        pal.button_hover
+    } else {
+        pal.button
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme::RADIUS_CONTROL), fill);
+    let c = if enabled {
+        pal.text
+    } else {
+        pal.text2.gamma_multiply(0.6)
+    };
+    let g = galley(ui.painter(), glyph, theme::font(theme::ICON), c, s);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, c);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(1.5),
+            CornerRadius::same(theme::RADIUS_CONTROL + 2),
+            Stroke::new(2.0, pal.accent_b),
+            egui::StrokeKind::Outside,
+        );
+    }
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, on, label));
+    resp.on_hover_text(label)
+}
+
+/// One clickable line of an inline list (elided, hover fill).
+pub fn list_entry(ui: &mut Ui, text: &str) -> Response {
+    let pal = theme::palette(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(ui.available_width(), theme::MENU_ITEM_H - 4.0),
+        Sense::click(),
+    );
+    if resp.hovered() || resp.has_focus() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_ITEM), pal.menu_hover);
+    }
+    let g = galley(
+        ui.painter(),
+        text,
+        theme::font(theme::BODY),
+        pal.text,
+        rect.width() - 2.0 * theme::SP2,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + theme::SP2, rect.center().y - g.size().y / 2.0),
+        g,
+        pal.text,
+    );
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text));
+    resp
+}

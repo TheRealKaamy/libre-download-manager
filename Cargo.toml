@@ -51,6 +51,7 @@ egui = "0.36"
 egui-phosphor = { version = "0.14", default-features = false, features = ["regular"] }
 egui_kittest = "0.36"
 open = "5.3"
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"] }
 
 # errors / logging / cli
 thiserror = "2"

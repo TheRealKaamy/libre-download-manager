@@ -23,6 +23,7 @@ pub enum Lead<'a> {
 
 const ICON_COL: f32 = 28.0;
 const SHORTCUT_GAP: f32 = 28.0;
+const MENU_MAX_W: f32 = 460.0;
 
 /// Style for menu popups (and the menu bar's own titles).
 pub fn style() -> egui::style::StyleModifier {
@@ -116,7 +117,8 @@ fn measure(ui: &Ui, label: &str, trailing: Option<&str>) -> f32 {
     if let Some(t) = trailing {
         x += SHORTCUT_GAP + w(t, theme::SMALL);
     }
-    x.max(theme::MENU_MIN_W)
+    // Long labels (addresses) are elided rather than widening the menu without end.
+    x.clamp(theme::MENU_MIN_W, MENU_MAX_W)
 }
 
 fn allocate(ui: &mut Ui, width: f32, enabled: bool) -> (egui::Rect, Response) {

@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 egui-phosphor.workspace = true
+rfd.workspace = true
 jiff.workspace = true
 open.workspace = true
 url.workspace = true

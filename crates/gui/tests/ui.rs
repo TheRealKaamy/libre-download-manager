@@ -137,25 +137,48 @@ fn filter_narrows_the_list() {
 }
 
 #[test]
-fn add_url_sends_a_started_download() {
+fn add_url_probes_then_file_info_starts_the_download() {
     let (mut h, f) = harness(three());
     h.key_press_modifiers(Modifiers::COMMAND, Key::N);
     h.run();
-    // The address field has focus when the dialog opens.
+    // The address field has focus when the window opens.
     h.query_all_by_role(egui::accesskit::Role::TextInput)
         .find(|n| n.is_focused())
         .expect("a focused text field")
-        .type_text("https://example.invalid/new.bin");
+        .type_text("https://example.invalid/talk.mp4");
     h.run();
     h.key_press(Key::Enter);
+    h.run();
+    assert!(
+        sent(&f)
+            .iter()
+            .any(|r| matches!(r, Request::Probe { url, .. }
+        if url == "https://example.invalid/talk.mp4"))
+    );
+    // File Info: the probed name, size and the suggested category and folder.
+    h.get_by_label_contains("181 MB");
+    h.get_by_label("Start download").click();
     h.run();
     let add = sent(&f).into_iter().find_map(|r| match r {
         Request::Add(a) => Some(a),
         _ => None,
     });
     let add = add.expect("an Add request");
-    assert_eq!(add.url, "https://example.invalid/new.bin");
+    assert_eq!(add.url, "https://example.invalid/talk.mp4");
+    assert_eq!(add.file_name.as_deref(), Some("talk.mp4"));
+    assert_eq!(add.category.as_deref(), Some("Video"));
+    assert_eq!(add.dest_dir.as_deref(), Some("/home/user/Videos"));
     assert!(add.start);
+    // The flow ends in the new download's progress window.
+    assert!(
+        h.query_by_label("Start download").is_none(),
+        "File Info closed"
+    );
+    assert_eq!(
+        h.state().progress_windows().len(),
+        1,
+        "progress window open"
+    );
 }
 
 #[test]
@@ -290,4 +313,200 @@ fn zoom_keys_step_and_are_saved() {
             .iter()
             .any(|r| matches!(r, Request::SetSetting { key, .. } if key == "ui.zoom"))
     );
+}
+
+#[test]
+fn enter_on_an_unfinished_download_opens_its_progress_window() {
+    let (mut h, f) = harness(three());
+    // Newest first: c.mp4 (downloading) is the first row.
+    h.key_press(Key::ArrowDown);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(h.state().progress_windows(), vec![3]);
+    h.get_by_label_contains("Downloaded: 400 B  (40.0%)");
+    h.get_by_label_contains("Show details").click();
+    h.run();
+    assert!(
+        sent(&f).contains(&Request::WatchDetail { id: Some(3) }),
+        "details ask the host for connections"
+    );
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(sent(&f).contains(&Request::Pause { ids: vec![3] }));
+    assert!(h.state().progress_windows().is_empty());
+    assert!(sent(&f).contains(&Request::WatchDetail { id: None }));
+}
+
+#[test]
+fn finished_download_shows_the_complete_window_unless_switched_off() {
+    use rdm_ipc::api::Event;
+    let (mut h, f) = harness(three());
+    f.push_event(Event::Finished {
+        id: 2,
+        by_queue: false,
+    });
+    h.run();
+    h.get_by_label("Don't show this window again").click();
+    h.run();
+    h.get_by_label("Close").click();
+    h.run();
+    assert!(h.query_by_label("Don't show this window again").is_none());
+    assert!(
+        sent(&f)
+            .iter()
+            .any(|r| matches!(r, Request::SetSetting { key, value }
+        if key == "downloads.show_complete" && value == &serde_json::json!(false)))
+    );
+    f.push_event(Event::Finished {
+        id: 1,
+        by_queue: false,
+    });
+    h.run();
+    assert!(h.query_by_label("Don't show this window again").is_none());
+}
+
+#[test]
+fn queue_runs_get_no_complete_window() {
+    use rdm_ipc::api::Event;
+    let (mut h, f) = harness(three());
+    f.push_event(Event::Finished {
+        id: 2,
+        by_queue: true,
+    });
+    h.run();
+    assert!(h.query_by_label("Don't show this window again").is_none());
+}
+
+#[test]
+fn properties_save_only_what_changed() {
+    let (mut h, f) = harness(three());
+    h.get_by_label("a.zip").click_secondary();
+    h.run();
+    h.get_by_label("Properties…").click();
+    h.run();
+    fn field<'a>(h: &'a Harness<'_, RdmApp>) -> egui_kittest::Node<'a> {
+        h.query_all_by_label("Description")
+            .find(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput)
+            .expect("description field")
+    }
+    field(&h).click();
+    h.run();
+    field(&h).type_text("lecture slides");
+    h.run();
+    h.get_by_label("Save").click();
+    h.run();
+    let patch = sent(&f).into_iter().find_map(|r| match r {
+        Request::Update { id: 1, patch } => Some(patch),
+        _ => None,
+    });
+    let patch = patch.expect("an Update request");
+    assert_eq!(patch.description.as_deref(), Some("lecture slides"));
+    assert_eq!(
+        (patch.url, patch.referer, patch.category),
+        (None, None, None)
+    );
+}
+
+#[test]
+fn unreachable_address_can_be_added_anyway() {
+    let (mut h, f) = harness(three());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    h.run();
+    h.query_all_by_role(egui::accesskit::Role::TextInput)
+        .find(|n| n.is_focused())
+        .unwrap()
+        .type_text("https://offline.invalid/notes.pdf");
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    h.get_by_label_contains("couldn't connect to the server");
+    h.get_by_label("Add anyway").click();
+    h.run();
+    h.get_by_label_contains("Not checked yet");
+    h.get_by_label("Download later").click();
+    h.run();
+    let add = sent(&f).into_iter().find_map(|r| match r {
+        Request::Add(a) => Some(a),
+        _ => None,
+    });
+    let add = add.expect("an Add request");
+    assert_eq!(add.file_name.as_deref(), Some("notes.pdf"));
+    assert!(!add.start);
+    assert_eq!(add.queue, Some(1), "later = the main queue");
+}
+
+#[test]
+fn duplicate_file_can_be_replaced() {
+    let (mut h, f) = harness(three());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    h.run();
+    h.query_all_by_role(egui::accesskit::Role::TextInput)
+        .find(|n| n.is_focused())
+        .unwrap()
+        .type_text("https://example.invalid/dup.bin");
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    h.get_by_label("Start download").click();
+    h.run();
+    h.get_by_label_contains("A file with this name already exists");
+    h.get_by_label("Replace the file").click();
+    h.run();
+    assert!(sent(&f).iter().any(|r| matches!(r, Request::Add(a)
+        if a.on_duplicate == Some(rdm_ipc::api::DuplicateChoice::Overwrite))));
+    assert!(
+        h.query_by_label("Start download").is_none(),
+        "flow finished"
+    );
+}
+
+#[test]
+fn added_addresses_are_remembered_and_can_be_cleared() {
+    let (mut h, f) = harness(three());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    h.run();
+    h.query_all_by_role(egui::accesskit::Role::TextInput)
+        .find(|n| n.is_focused())
+        .unwrap()
+        .type_text("https://example.invalid/one.iso");
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    h.get_by_label("Start download").click();
+    h.run();
+    let saved = |v: serde_json::Value| {
+        sent(&f).iter().any(|r| {
+            matches!(r, Request::SetSetting { key, value }
+            if key == "ui.add_url_history" && value == &v)
+        })
+    };
+    assert!(saved(serde_json::json!([
+        "https://example.invalid/one.iso"
+    ])));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    h.run();
+    h.get_by_label("Recent addresses").click();
+    h.run();
+    h.get_by_label("https://example.invalid/one.iso").click();
+    h.run();
+    let probes = |f: &Fake| {
+        sent(f)
+            .iter()
+            .filter(|r| matches!(r, Request::Probe { url, .. } if url == "https://example.invalid/one.iso"))
+            .count()
+    };
+    assert_eq!(probes(&f), 1);
+    h.get_by_label("OK").click();
+    h.run();
+    assert_eq!(probes(&f), 2, "the picked address went into the field");
+    h.get_by_label("Cancel").click();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    h.run();
+    h.get_by_label("Recent addresses").click();
+    h.run();
+    h.get_by_label_contains("Clear history").click();
+    h.run();
+    assert!(saved(serde_json::json!([])));
 }
