@@ -92,13 +92,37 @@ fn unix_now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
-/// Run the named queue until it finishes, is stopped (`stop` set to true), reaches
-/// `opts.stop_at`, or the quota blocks longer than `opts.max_quota_wait`.
+/// Live edits to a running queue session (from the host).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionCmd {
+    /// Take the item out of this run (the user paused it or moved it away); a
+    /// running download is paused. Queue membership in the catalog is unchanged.
+    Hold(i64),
+    /// The item was added to the queue (or the user resumed the queue): run it.
+    Add(i64),
+    /// New order (ids not in the session are ignored).
+    Reorder(Vec<i64>),
+}
+
+/// [`run_queue_with`] without live edits.
 pub async fn run_queue(
     catalog: Arc<Catalog>,
     queue_name: &str,
     opts: RunOptions,
+    stop: watch::Receiver<bool>,
+) -> Result<RunSummary, ServiceError> {
+    let (_tx, rx) = mpsc::unbounded_channel();
+    run_queue_with(catalog, queue_name, opts, stop, rx).await
+}
+
+/// Run the named queue until it finishes, is stopped (`stop` set to true), reaches
+/// `opts.stop_at`, or the quota blocks longer than `opts.max_quota_wait`.
+pub async fn run_queue_with(
+    catalog: Arc<Catalog>,
+    queue_name: &str,
+    opts: RunOptions,
     mut stop: watch::Receiver<bool>,
+    mut ctl: mpsc::UnboundedReceiver<SessionCmd>,
 ) -> Result<RunSummary, ServiceError> {
     let row = catalog
         .queue_by_name(queue_name)?
@@ -272,6 +296,28 @@ pub async fn run_queue(
                     // Retry delays expiring.
                     if runner.next_wakeup().is_some_and(|t| t <= Instant::now()) {
                         cmds = runner.tick(Instant::now());
+                    }
+                }
+            }
+            Some(c) = ctl.recv() => {
+                match c {
+                    SessionCmd::Hold(id) => cmds = runner.remove(id as ItemId),
+                    SessionCmd::Add(id) => {
+                        if let Some(it) = catalog.item(id)? {
+                            let done_download = kind == QueueKind::Download && it.status == ItemStatus::Completed;
+                            if !done_download {
+                                runner.reset(id as ItemId);
+                                items.insert(id as ItemId, it);
+                                if stopping.is_none() && quota_until.is_none() {
+                                    cmds = runner.tick(Instant::now());
+                                }
+                            }
+                        }
+                    }
+                    SessionCmd::Reorder(order) => {
+                        for (i, id) in order.iter().enumerate() {
+                            runner.move_to(*id as ItemId, i);
+                        }
                     }
                 }
             }

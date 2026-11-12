@@ -17,6 +17,7 @@ clap.workspace = true
 rdm-catalog.workspace = true
 rdm-core.workspace = true
 rdm-ipc.workspace = true
+rdm-platform.workspace = true
 rdm-sched.workspace = true
 jiff.workspace = true
 serde_json.workspace = true

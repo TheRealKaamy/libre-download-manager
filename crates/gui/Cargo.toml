@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rdm-ipc.workspace = true
 eframe.workspace = true
 egui.workspace = true
 

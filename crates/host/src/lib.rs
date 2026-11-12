@@ -1,0 +1,13 @@
+//! The rdm host: HostCore (catalog, download manager and queue sessions), the
+//! in-process client for the GUI, and the local socket server.
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
+pub mod host;
+pub mod local;
+pub mod views;
+
+pub use host::{Host, HostConfig};
+pub use local::LocalClient;

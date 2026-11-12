@@ -373,6 +373,8 @@ pub enum Event {
     ItemChanged(ItemView),
     ItemRemoved(ItemId),
     Progress(Vec<ProgressView>),
+    /// The item stopped running: drop its live progress.
+    Idle(ItemId),
     /// Full detail (all spans, connections) for the watched item.
     Detail(DetailView),
     QueueChanged(QueueView),

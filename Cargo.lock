@@ -3240,6 +3240,7 @@ dependencies = [
  "rdm-catalog",
  "rdm-core",
  "rdm-ipc",
+ "rdm-platform",
  "rdm-sched",
  "rustls",
  "serde_json",
@@ -3276,6 +3277,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "rdm-ipc",
 ]
 
 [[package]]
@@ -3283,8 +3285,19 @@ name = "rdm-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jiff",
+ "rdm-catalog",
  "rdm-core",
+ "rdm-gui",
  "rdm-ipc",
+ "rdm-platform",
+ "rdm-sched",
+ "rdm-testsrv",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

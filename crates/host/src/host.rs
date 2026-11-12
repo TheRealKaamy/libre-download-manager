@@ -1,0 +1,890 @@
+//! HostCore: owns the catalog, the download manager and the
+//! queue sessions; answers API requests; publishes events.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rdm_catalog::Catalog;
+use rdm_catalog::queues::{Category, Item, ItemEdit, ItemStatus as CatStatus, NewItem};
+use rdm_catalog::rules::Context;
+use rdm_core::download::Policy;
+use rdm_core::journal::{Journal, RecordState};
+use rdm_ipc::api::{
+    AddOutcome, AddRequest, ApiError, DetailView, DuplicateChoice, ErrorCode, Event, EventMsg,
+    HostInfo, ItemId, ItemPatch, ItemView, NoticeLevel, ProgressView, QueueId, QueueKind,
+    QueuePatch, QueueView, Reply, Request, Snapshot,
+};
+use rdm_sched::manager::{Done, Manager, ManagerEvent, Origin};
+use rdm_sched::queue::{ItemOutcome, QueueKind as SchedKind};
+use rdm_sched::service::{RunOptions, SessionCmd, run_queue_with};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
+use tracing::{info, warn};
+use url::Url;
+
+use crate::views::{self, LIST_SPANS};
+
+/// Settings key: how many downloads may run at once (default 4).
+pub const MAX_TOTAL_KEY: &str = "downloads.max_total";
+pub const DEFAULT_MAX_TOTAL: u32 = 4;
+/// Progress fan-in period (≤ 4 Hz).
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Clone)]
+pub struct HostConfig {
+    /// Fallback download folder.
+    pub default_dir: PathBuf,
+    /// Base policy for every download (site rules refine it).
+    pub policy: Policy,
+}
+
+struct Session {
+    stop: watch::Sender<bool>,
+    ctl: mpsc::UnboundedSender<SessionCmd>,
+}
+
+pub struct Host {
+    catalog: Arc<Catalog>,
+    manager: Arc<Manager>,
+    cfg: HostConfig,
+    seq: AtomicU64,
+    keys: AtomicU64,
+    events: broadcast::Sender<EventMsg>,
+    sessions: Mutex<HashMap<QueueId, Session>>,
+    detail: Mutex<Option<ItemId>>,
+    wake_progress: Notify,
+    quit: Notify,
+}
+
+impl std::fmt::Debug for Host {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Host")
+            .field("seq", &self.seq)
+            .finish_non_exhaustive()
+    }
+}
+
+fn err(code: ErrorCode, m: impl Into<String>) -> ApiError {
+    ApiError::new(code, m)
+}
+
+fn internal(e: impl std::fmt::Display) -> ApiError {
+    err(ErrorCode::Internal, e.to_string())
+}
+
+fn not_found(what: &str, id: i64) -> ApiError {
+    err(ErrorCode::NotFound, format!("no {what} with id {id}"))
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+impl Host {
+    /// Create the host and start its background tasks (needs a tokio runtime).
+    pub fn start(catalog: Arc<Catalog>, cfg: HostConfig) -> Arc<Self> {
+        let max_total = catalog
+            .setting::<u32>(MAX_TOTAL_KEY)
+            .ok()
+            .flatten()
+            .unwrap_or(DEFAULT_MAX_TOTAL);
+        let manager = Manager::new(catalog.clone(), max_total);
+        // Items left "downloading" by a crash or kill are paused now.
+        if let Ok(items) = catalog.items() {
+            for it in items.iter().filter(|i| i.status == CatStatus::Downloading) {
+                let _ = catalog.set_item_status(it.id, CatStatus::Paused, None);
+            }
+        }
+        let host = Arc::new(Self {
+            catalog,
+            manager,
+            cfg,
+            seq: AtomicU64::new(0),
+            keys: AtomicU64::new(0),
+            events: broadcast::channel(1024).0,
+            sessions: Mutex::new(HashMap::new()),
+            detail: Mutex::new(None),
+            wake_progress: Notify::new(),
+            quit: Notify::new(),
+        });
+        tokio::spawn(manager_events(host.clone()));
+        tokio::spawn(progress_fan_in(host.clone()));
+        host
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<EventMsg> {
+        self.events.subscribe()
+    }
+
+    pub fn manager(&self) -> &Arc<Manager> {
+        &self.manager
+    }
+
+    pub fn catalog(&self) -> &Arc<Catalog> {
+        &self.catalog
+    }
+
+    /// Resolves when a client asked the host to quit.
+    pub async fn quit_requested(&self) {
+        self.quit.notified().await;
+    }
+
+    fn emit(&self, event: Event) {
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.events.send(EventMsg { seq, event });
+    }
+
+    pub fn info(&self) -> HostInfo {
+        HostInfo {
+            version: env!("CARGO_PKG_VERSION").into(),
+            protocol: rdm_ipc::PROTOCOL_VERSION,
+            default_dir: self.cfg.default_dir.to_string_lossy().into_owned(),
+        }
+    }
+
+    /// Pause everything and wait (bounded) until downloads have committed.
+    pub async fn shutdown(&self) {
+        self.emit(Event::Quitting);
+        if let Ok(s) = self.sessions.lock() {
+            for sess in s.values() {
+                let _ = sess.stop.send(true);
+            }
+        }
+        self.manager.stop_all();
+        let handles = self.manager.handles();
+        let wait = async {
+            for (_, h) in handles {
+                h.finished().await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(15), wait)
+            .await
+            .is_err()
+        {
+            warn!("some downloads did not pause within 15 s");
+        }
+    }
+
+    // -- views ---------------------------------------------------------------------
+
+    fn item_view(&self, id: ItemId) -> ApiResult<Option<ItemView>> {
+        let Some(it) = self.catalog.item(id).map_err(internal)? else {
+            return Ok(None);
+        };
+        let facts = self.catalog.item_facts().map_err(internal)?;
+        let queues = self.catalog.item_queues().map_err(internal)?;
+        Ok(Some(views::item_view(
+            &it,
+            facts.get(&id),
+            queues.get(&id).copied(),
+        )))
+    }
+
+    fn emit_item(&self, id: ItemId) {
+        match self.item_view(id) {
+            Ok(Some(v)) => self.emit(Event::ItemChanged(v)),
+            Ok(None) => {}
+            Err(e) => warn!(item = id, %e, "item view"),
+        }
+    }
+
+    fn session_running(&self, q: QueueId) -> bool {
+        self.sessions.lock().is_ok_and(|s| s.contains_key(&q))
+    }
+
+    fn queue_view(&self, id: QueueId) -> ApiResult<Option<QueueView>> {
+        let rows = self.catalog.queues().map_err(internal)?;
+        let Some(row) = rows.into_iter().find(|q| q.id == id) else {
+            return Ok(None);
+        };
+        let items = self.catalog.queue_items(id).map_err(internal)?;
+        Ok(Some(views::queue_view(
+            &row,
+            self.session_running(id),
+            items,
+        )))
+    }
+
+    fn emit_queue(&self, id: QueueId) {
+        match self.queue_view(id) {
+            Ok(Some(v)) => self.emit(Event::QueueChanged(v)),
+            Ok(None) => self.emit(Event::QueueRemoved(id)),
+            Err(e) => warn!(queue = id, %e, "queue view"),
+        }
+    }
+
+    fn live_progress(&self) -> Vec<ProgressView> {
+        self.manager
+            .handles()
+            .into_iter()
+            .map(|(id, h)| {
+                let v = h.progress.borrow().clone();
+                views::progress_view(id, &v, *h.has_slot.borrow(), LIST_SPANS)
+            })
+            .collect()
+    }
+
+    pub fn snapshot(&self) -> ApiResult<Snapshot> {
+        // Read seq first: events after it may already be reflected; clients apply
+        // events idempotently.
+        let seq = self.seq.load(Ordering::SeqCst);
+        let facts = self.catalog.item_facts().map_err(internal)?;
+        let queues_of = self.catalog.item_queues().map_err(internal)?;
+        let items = self
+            .catalog
+            .items()
+            .map_err(internal)?
+            .iter()
+            .map(|it| views::item_view(it, facts.get(&it.id), queues_of.get(&it.id).copied()))
+            .collect();
+        let mut queues = Vec::new();
+        for q in self.catalog.queues().map_err(internal)? {
+            let items = self.catalog.queue_items(q.id).map_err(internal)?;
+            queues.push(views::queue_view(&q, self.session_running(q.id), items));
+        }
+        let categories = self
+            .catalog
+            .categories()
+            .map_err(internal)?
+            .iter()
+            .map(views::category_view)
+            .collect();
+        Ok(Snapshot {
+            seq,
+            info: self.info(),
+            items,
+            queues,
+            categories,
+            progress: self.live_progress(),
+        })
+    }
+
+    // -- requests ----------------------------------------------------------------
+
+    pub async fn handle(self: &Arc<Self>, req: Request) -> ApiResult<Reply> {
+        match req {
+            Request::Hello { .. } => Ok(Reply::Hello(self.info())),
+            Request::List => Ok(Reply::Snapshot(Box::new(self.snapshot()?))),
+            Request::Add(r) => self.add(r).map(Reply::Added),
+            Request::Start { ids } => {
+                for id in ids {
+                    self.start_item(id)?;
+                }
+                Ok(Reply::Ok)
+            }
+            Request::Pause { ids } => {
+                for id in ids {
+                    self.pause_item(id);
+                }
+                Ok(Reply::Ok)
+            }
+            Request::PauseAll => {
+                let ids: Vec<QueueId> = self
+                    .sessions
+                    .lock()
+                    .map(|s| s.keys().copied().collect())
+                    .unwrap_or_default();
+                for q in ids {
+                    self.stop_queue(q);
+                }
+                self.manager.stop_all();
+                Ok(Reply::Ok)
+            }
+            Request::Remove { ids, delete_files } => {
+                if delete_files {
+                    return Err(err(
+                        ErrorCode::Unsupported,
+                        "moving files to the trash isn't available yet",
+                    ));
+                }
+                for id in ids {
+                    self.remove_item(id).await?;
+                }
+                Ok(Reply::Ok)
+            }
+            Request::RemoveCompleted => {
+                let done: Vec<ItemId> = self
+                    .catalog
+                    .items()
+                    .map_err(internal)?
+                    .into_iter()
+                    .filter(|i| i.status == CatStatus::Completed)
+                    .map(|i| i.id)
+                    .collect();
+                for id in done {
+                    self.remove_item(id).await?;
+                }
+                Ok(Reply::Ok)
+            }
+            Request::Update { id, patch } => self.update_item(id, patch).map(|_| Reply::Ok),
+            Request::WatchDetail { id } => {
+                if let Ok(mut d) = self.detail.lock() {
+                    *d = id;
+                }
+                self.wake_progress.notify_one();
+                Ok(Reply::Ok)
+            }
+            Request::CreateQueue { name, kind } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err(err(ErrorCode::InvalidRequest, "a queue needs a name"));
+                }
+                let kind = match kind {
+                    QueueKind::Download => "download",
+                    QueueKind::Sync => "sync",
+                };
+                let id = self
+                    .catalog
+                    .create_queue(name, kind)
+                    .map_err(|e| err(ErrorCode::Conflict, e.to_string()))?;
+                self.emit_queue(id);
+                Ok(Reply::QueueCreated(id))
+            }
+            Request::UpdateQueue { id, patch } => self.update_queue(id, patch).map(|_| Reply::Ok),
+            Request::DeleteQueue { id } => {
+                self.stop_queue(id);
+                self.catalog.delete_queue(id).map_err(internal)?;
+                self.emit(Event::QueueRemoved(id));
+                Ok(Reply::Ok)
+            }
+            Request::StartQueue { id } => self.start_queue(id).map(|_| Reply::Ok),
+            Request::StopQueue { id } => {
+                self.stop_queue(id);
+                Ok(Reply::Ok)
+            }
+            Request::SetQueueOrder { id, ids } => {
+                self.catalog.set_queue_order(id, &ids).map_err(internal)?;
+                self.session_cmd(id, SessionCmd::Reorder(ids));
+                self.emit_queue(id);
+                Ok(Reply::Ok)
+            }
+            Request::MoveToQueue { ids, to } => self.move_to_queue(&ids, to).map(|_| Reply::Ok),
+            Request::SetCategory(c) => {
+                self.catalog
+                    .set_category(&Category {
+                        name: c.name,
+                        extensions: c.extensions.iter().map(|e| e.to_lowercase()).collect(),
+                        folder: c.folder.map(PathBuf::from),
+                    })
+                    .map_err(internal)?;
+                let cats = self
+                    .catalog
+                    .categories()
+                    .map_err(internal)?
+                    .iter()
+                    .map(views::category_view)
+                    .collect();
+                self.emit(Event::CategoriesChanged(cats));
+                Ok(Reply::Ok)
+            }
+            Request::GetSetting { key } => Ok(Reply::Value(
+                self.catalog
+                    .setting::<serde_json::Value>(&key)
+                    .map_err(internal)?
+                    .unwrap_or(serde_json::Value::Null),
+            )),
+            Request::SetSetting { key, value } => {
+                if key == MAX_TOTAL_KEY {
+                    let n = value
+                        .as_u64()
+                        .filter(|n| (1..=64).contains(n))
+                        .ok_or_else(|| err(ErrorCode::InvalidRequest, "expected 1 to 64"))?;
+                    self.manager.set_max_total(n as u32);
+                }
+                self.catalog.set_setting(&key, &value).map_err(internal)?;
+                self.emit(Event::SettingChanged { key, value });
+                Ok(Reply::Ok)
+            }
+            Request::CancelCountdown => Ok(Reply::Ok),
+            Request::Quit => {
+                self.quit.notify_waiters();
+                Ok(Reply::Ok)
+            }
+        }
+    }
+
+    fn new_key(&self) -> String {
+        let n = self.keys.fetch_add(1, Ordering::Relaxed);
+        let t = jiff::Timestamp::now().as_nanosecond();
+        format!("host|{t:x}-{n}")
+    }
+
+    fn add(self: &Arc<Self>, r: AddRequest) -> ApiResult<AddOutcome> {
+        let url = Url::parse(r.url.trim()).map_err(|e| {
+            err(
+                ErrorCode::InvalidRequest,
+                format!("not a valid address: {e}"),
+            )
+        })?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(err(
+                ErrorCode::InvalidRequest,
+                format!("{}: addresses aren't supported yet", url.scheme()),
+            ));
+        }
+        let file_name = r
+            .file_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(rdm_core::proto::sanitize_filename);
+        let guess = file_name.clone().or_else(|| {
+            rdm_core::proto::filename_from_url(&url).map(|n| rdm_core::proto::sanitize_filename(&n))
+        });
+        let rules = self
+            .catalog
+            .effective(&Context {
+                host: url.host_str().unwrap_or(""),
+                file_name: guess.as_deref().unwrap_or(""),
+                ..Context::default()
+            })
+            .map_err(internal)?;
+        let category = r.category.clone().or(rules.category);
+        let dest_dir = r
+            .dest_dir
+            .as_deref()
+            .map(PathBuf::from)
+            .or(rules.folder)
+            .unwrap_or_else(|| self.cfg.default_dir.clone());
+
+        let existing = self
+            .catalog
+            .items_by_url(url.as_str())
+            .map_err(internal)?
+            .last()
+            .copied();
+        let path_exists = guess
+            .as_ref()
+            .map(|n| dest_dir.join(n))
+            .filter(|p| p.exists())
+            .map(|p| p.to_string_lossy().into_owned());
+        match r.on_duplicate {
+            None if existing.is_some() || path_exists.is_some() => {
+                return Ok(AddOutcome::Duplicate {
+                    existing,
+                    path_exists,
+                });
+            }
+            Some(DuplicateChoice::ShowExisting) => {
+                if let Some(id) = existing {
+                    if r.start {
+                        self.start_item(id)?;
+                    }
+                    return Ok(AddOutcome::Existing(id));
+                }
+            }
+            Some(DuplicateChoice::Overwrite) => {
+                return Err(err(
+                    ErrorCode::Unsupported,
+                    "overwriting isn't available yet; add it with a numbered name",
+                ));
+            }
+            _ => {}
+        }
+
+        let mut headers = Vec::new();
+        if let Some(rf) = r
+            .referer
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            headers.push(("Referer".to_string(), rf.to_string()));
+        }
+        let id = self
+            .catalog
+            .add_item(
+                &NewItem {
+                    url: url.to_string(),
+                    dest_dir,
+                    file_name,
+                    headers,
+                    description: r.description.filter(|d| !d.trim().is_empty()),
+                    category,
+                },
+                &self.new_key(),
+            )
+            .map_err(internal)?;
+        let queue = match r.queue {
+            Some(q) => Some(q),
+            None if !r.start => rules
+                .queue
+                .as_deref()
+                .and_then(|n| self.catalog.queue_by_name(n).ok().flatten())
+                .map(|q| q.id),
+            None => None,
+        };
+        if let Some(q) = queue {
+            self.catalog.enqueue(q, id).map_err(internal)?;
+            self.session_cmd(q, SessionCmd::Add(id));
+        }
+        if let Some(v) = self.item_view(id)? {
+            self.emit(Event::ItemAdded(v));
+        }
+        if let Some(q) = queue {
+            self.emit_queue(q);
+        }
+        if r.start {
+            self.start_item(id)?;
+        }
+        info!(item = id, url = %url, "added");
+        Ok(AddOutcome::Added(id))
+    }
+
+    fn item(&self, id: ItemId) -> ApiResult<Item> {
+        self.catalog
+            .item(id)
+            .map_err(internal)?
+            .ok_or_else(|| not_found("download", id))
+    }
+
+    fn start_item(self: &Arc<Self>, id: ItemId) -> ApiResult<()> {
+        let it = self.item(id)?;
+        if it.status == CatStatus::Completed {
+            return Ok(());
+        }
+        let policy = Policy {
+            max_attempts: self.cfg.policy.max_attempts.max(1),
+            ..self.cfg.policy.clone()
+        };
+        self.manager
+            .start(it, SchedKind::Download, &policy, Origin::Manual);
+        self.wake_progress.notify_one();
+        Ok(())
+    }
+
+    fn pause_item(&self, id: ItemId) {
+        if let Ok(map) = self.catalog.item_queues()
+            && let Some(q) = map.get(&id)
+        {
+            self.session_cmd(*q, SessionCmd::Hold(id));
+        }
+        if !self.manager.stop(id) {
+            // Not running: a queued item becomes paused so queues skip it.
+            if let Ok(Some(it)) = self.catalog.item(id)
+                && it.status == CatStatus::Queued
+            {
+                let _ = self.catalog.set_item_status(id, CatStatus::Paused, None);
+                self.emit_item(id);
+            }
+        }
+    }
+
+    async fn remove_item(&self, id: ItemId) -> ApiResult<()> {
+        let it = self.item(id)?;
+        if let Ok(map) = self.catalog.item_queues()
+            && let Some(q) = map.get(&id)
+        {
+            self.session_cmd(*q, SessionCmd::Hold(id));
+        }
+        if let Some(h) = self.manager.handle(id) {
+            h.stop();
+            let _ = tokio::time::timeout(Duration::from_secs(15), h.finished()).await;
+        }
+        // An unfinished download's temp file can't be resumed without its entry.
+        let rec = self.catalog.load(&it.key).map_err(internal)?;
+        if let Some(rec) = rec {
+            if rec.state != RecordState::Completed {
+                remove_part(&rec.part_path);
+            }
+            self.catalog.remove(&it.key).map_err(internal)?;
+        }
+        let queue = self
+            .catalog
+            .item_queues()
+            .ok()
+            .and_then(|m| m.get(&id).copied());
+        self.catalog.remove_item(id).map_err(internal)?;
+        self.emit(Event::ItemRemoved(id));
+        if let Some(q) = queue {
+            self.emit_queue(q);
+        }
+        Ok(())
+    }
+
+    fn update_item(&self, id: ItemId, p: ItemPatch) -> ApiResult<()> {
+        let it = self.item(id)?;
+        if p.url.is_some() && self.manager.is_running(id) {
+            return Err(err(
+                ErrorCode::Conflict,
+                "pause the download before changing its address",
+            ));
+        }
+        if let Some(u) = &p.url {
+            let url = Url::parse(u.trim()).map_err(|e| {
+                err(
+                    ErrorCode::InvalidRequest,
+                    format!("not a valid address: {e}"),
+                )
+            })?;
+            if !matches!(url.scheme(), "http" | "https") {
+                return Err(err(
+                    ErrorCode::InvalidRequest,
+                    "only http and https addresses",
+                ));
+            }
+        }
+        let headers = p.referer.as_ref().map(|r| {
+            let mut h: Vec<(String, String)> = it
+                .headers
+                .iter()
+                .filter(|(k, _)| !k.eq_ignore_ascii_case("referer"))
+                .cloned()
+                .collect();
+            if !r.trim().is_empty() {
+                h.push(("Referer".into(), r.trim().into()));
+            }
+            h
+        });
+        self.catalog
+            .edit_item(
+                id,
+                &ItemEdit {
+                    url: p.url.map(|u| u.trim().to_string()),
+                    description: p.description,
+                    category: p.category,
+                    headers,
+                    file_name: None,
+                },
+            )
+            .map_err(internal)?;
+        self.emit_item(id);
+        Ok(())
+    }
+
+    // -- queues --------------------------------------------------------------------
+
+    fn session_cmd(&self, q: QueueId, c: SessionCmd) {
+        if let Ok(s) = self.sessions.lock()
+            && let Some(sess) = s.get(&q)
+        {
+            let _ = sess.ctl.send(c);
+        }
+    }
+
+    fn start_queue(self: &Arc<Self>, id: QueueId) -> ApiResult<()> {
+        let row = self
+            .catalog
+            .queues()
+            .map_err(internal)?
+            .into_iter()
+            .find(|q| q.id == id)
+            .ok_or_else(|| not_found("queue", id))?;
+        // Items the user paused rejoin when the queue is (re)started.
+        for item in self.catalog.queue_items(id).map_err(internal)? {
+            if let Ok(Some(it)) = self.catalog.item(item)
+                && it.status == CatStatus::Paused
+            {
+                let _ = self.catalog.set_item_status(item, CatStatus::Queued, None);
+                self.emit_item(item);
+            }
+        }
+        let Ok(mut sessions) = self.sessions.lock() else {
+            return Err(internal("session table unavailable"));
+        };
+        if let Some(sess) = sessions.get(&id) {
+            for item in self.catalog.queue_items(id).map_err(internal)? {
+                let _ = sess.ctl.send(SessionCmd::Add(item));
+            }
+            return Ok(());
+        }
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
+        sessions.insert(
+            id,
+            Session {
+                stop: stop_tx,
+                ctl: ctl_tx,
+            },
+        );
+        drop(sessions);
+        let opts = RunOptions {
+            manager: Some(self.manager.clone()),
+            ..RunOptions::default()
+        };
+        let me = self.clone();
+        let name = row.name.clone();
+        tokio::spawn(async move {
+            let r = run_queue_with(me.catalog.clone(), &name, opts, stop_rx, ctl_rx).await;
+            if let Ok(mut s) = me.sessions.lock() {
+                s.remove(&id);
+            }
+            match r {
+                Ok(sum) if sum.finished_naturally => {
+                    me.emit(Event::Notice {
+                        level: NoticeLevel::Info,
+                        text: format!("Queue \u{201c}{name}\u{201d} finished"),
+                        item: None,
+                    });
+                }
+                Ok(_) => {}
+                Err(e) => me.emit(Event::Notice {
+                    level: NoticeLevel::Error,
+                    text: format!("Queue \u{201c}{name}\u{201d} stopped: {e}"),
+                    item: None,
+                }),
+            }
+            me.emit_queue(id);
+        });
+        self.emit_queue(id);
+        self.wake_progress.notify_one();
+        Ok(())
+    }
+
+    fn stop_queue(&self, id: QueueId) {
+        if let Ok(s) = self.sessions.lock()
+            && let Some(sess) = s.get(&id)
+        {
+            let _ = sess.stop.send(true);
+        }
+    }
+
+    fn update_queue(&self, id: QueueId, p: QueuePatch) -> ApiResult<()> {
+        let mut row = self
+            .catalog
+            .queues()
+            .map_err(internal)?
+            .into_iter()
+            .find(|q| q.id == id)
+            .ok_or_else(|| not_found("queue", id))?;
+        if p.name.is_some() {
+            return Err(err(
+                ErrorCode::Unsupported,
+                "renaming queues isn't available yet",
+            ));
+        }
+        if let Some(n) = p.max_parallel {
+            row.max_parallel = n.clamp(1, 64);
+        }
+        if let Some(c) = p.retry_cap {
+            row.retry_cap = c;
+        }
+        if let Some(s) = p.schedule {
+            row.schedule_json = s.map(|v| v.to_string());
+        }
+        if let Some(a) = p.actions {
+            row.actions_json = a.to_string();
+        }
+        self.catalog.update_queue(&row).map_err(internal)?;
+        self.emit_queue(id);
+        Ok(())
+    }
+
+    fn move_to_queue(&self, ids: &[ItemId], to: Option<QueueId>) -> ApiResult<()> {
+        let before = self.catalog.item_queues().map_err(internal)?;
+        let mut touched: Vec<QueueId> = Vec::new();
+        for id in ids {
+            if let Some(q) = before.get(id) {
+                self.session_cmd(*q, SessionCmd::Hold(*id));
+                touched.push(*q);
+            }
+            match to {
+                Some(q) => {
+                    self.catalog.enqueue(q, *id).map_err(internal)?;
+                    self.session_cmd(q, SessionCmd::Add(*id));
+                    touched.push(q);
+                }
+                None => self.catalog.dequeue(*id).map_err(internal)?,
+            }
+            self.emit_item(*id);
+        }
+        touched.sort_unstable();
+        touched.dedup();
+        for q in touched {
+            self.emit_queue(q);
+        }
+        Ok(())
+    }
+}
+
+fn remove_part(path: &Path) {
+    match rdm_core::storage::remove_owned_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => warn!(path = %path.display(), %e, "could not remove the temporary file"),
+    }
+}
+
+/// Mirror manager events into API events.
+async fn manager_events(host: Arc<Host>) {
+    let mut rx = host.manager.subscribe();
+    loop {
+        match rx.recv().await {
+            Ok(ManagerEvent::Started { id, .. }) => {
+                host.wake_progress.notify_one();
+                host.emit_item(id);
+            }
+            Ok(ManagerEvent::Active { id }) => host.emit_item(id),
+            Ok(ManagerEvent::Finished { id, done, origin }) => {
+                host.emit(Event::Idle(id));
+                host.emit_item(id);
+                match done {
+                    Done::Finished(ItemOutcome::Completed, _) => host.emit(Event::Finished {
+                        id,
+                        by_queue: origin == Origin::Queue,
+                    }),
+                    Done::Finished(ItemOutcome::Permanent, Some(e)) if origin == Origin::Manual => {
+                        host.emit(Event::Notice {
+                            level: NoticeLevel::Error,
+                            text: e,
+                            item: Some(id),
+                        })
+                    }
+                    _ => {}
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => host.emit(Event::Resync),
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+    }
+}
+
+/// Publish live progress at ≤ 4 Hz while anything runs; park otherwise.
+async fn progress_fan_in(host: Arc<Host>) {
+    let mut last: HashMap<ItemId, ProgressView> = HashMap::new();
+    let mut avg: HashMap<ItemId, (std::time::Instant, u64)> = HashMap::new();
+    loop {
+        let handles = host.manager.handles();
+        if handles.is_empty() {
+            last.clear();
+            avg.clear();
+            host.wake_progress.notified().await;
+            continue;
+        }
+        tokio::time::sleep(PROGRESS_EVERY).await;
+        let mut changed = Vec::new();
+        let watched = host.detail.lock().ok().and_then(|d| *d);
+        let mut live = Vec::with_capacity(handles.len());
+        for (id, h) in &handles {
+            live.push(*id);
+            let v = h.progress.borrow().clone();
+            let slot = *h.has_slot.borrow();
+            let pv = views::progress_view(*id, &v, slot, LIST_SPANS);
+            let start = avg
+                .entry(*id)
+                .or_insert((std::time::Instant::now(), v.received));
+            if watched == Some(*id) {
+                let secs = start.0.elapsed().as_secs_f64();
+                let avg_speed = if secs > 0.5 {
+                    v.received.saturating_sub(start.1) as f64 / secs
+                } else {
+                    pv.speed
+                };
+                host.emit(Event::Detail(DetailView {
+                    progress: views::progress_view(*id, &v, slot, 4096),
+                    connections: views::connections(&v),
+                    avg_speed,
+                }));
+            }
+            if last.get(id) != Some(&pv) {
+                last.insert(*id, pv.clone());
+                changed.push(pv);
+            }
+        }
+        last.retain(|id, _| live.contains(id));
+        avg.retain(|id, _| live.contains(id));
+        if !changed.is_empty() {
+            host.emit(Event::Progress(changed));
+        }
+    }
+}

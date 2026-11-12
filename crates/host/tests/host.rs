@@ -1,0 +1,321 @@
+//! HostCore against testsrv (loopback only).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use rdm_catalog::Catalog;
+use rdm_core::download::Policy;
+use rdm_core::storage::remove_tree_within;
+use rdm_host::{Host, HostConfig, LocalClient};
+use rdm_ipc::api::{
+    AddOutcome, AddRequest, Client, DuplicateChoice, Event, EventMsg, Incoming, ItemStatus, Phase,
+    Reply, Request,
+};
+use rdm_testsrv::TestServer;
+use tokio::sync::broadcast;
+
+fn tmpdir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("rdm-host-{tag}-{}", std::process::id()));
+    remove_tree_within(&d, &std::env::temp_dir(), "rdm-host-").unwrap();
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn cleanup(d: &std::path::Path) {
+    remove_tree_within(d, &std::env::temp_dir(), "rdm-host-").unwrap();
+}
+
+fn host(dir: &std::path::Path) -> Arc<Host> {
+    let c = Arc::new(Catalog::open_in_memory().unwrap());
+    Host::start(
+        c,
+        HostConfig {
+            default_dir: dir.to_path_buf(),
+            policy: Policy {
+                max_attempts: 1,
+                ..Policy::default()
+            },
+        },
+    )
+}
+
+async fn call(h: &Arc<Host>, r: Request) -> Reply {
+    h.handle(r).await.unwrap()
+}
+
+async fn add(h: &Arc<Host>, url: String, start: bool, queue: Option<i64>) -> i64 {
+    match call(
+        h,
+        Request::Add(AddRequest {
+            url,
+            start,
+            queue,
+            ..AddRequest::default()
+        }),
+    )
+    .await
+    {
+        Reply::Added(AddOutcome::Added(id)) => id,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+async fn status(h: &Arc<Host>, id: i64) -> ItemStatus {
+    let Reply::Snapshot(s) = call(h, Request::List).await else {
+        panic!()
+    };
+    s.items.iter().find(|i| i.id == id).unwrap().status
+}
+
+/// Wait for an event matching `f` (30 s cap).
+async fn wait_for(
+    rx: &mut broadcast::Receiver<EventMsg>,
+    mut f: impl FnMut(&Event) -> bool,
+) -> Event {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let m = rx.recv().await.unwrap();
+            if f(&m.event) {
+                return m.event;
+            }
+        }
+    })
+    .await
+    .expect("event never came")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn add_start_progress_finish() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("basic");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    let id = add(&h, srv.url("/file/a.bin?size=1MiB&rate=2MB"), true, None).await;
+    let Event::ItemAdded(v) = wait_for(&mut rx, |e| matches!(e, Event::ItemAdded(_))).await else {
+        unreachable!()
+    };
+    assert_eq!((v.id, v.name.as_str()), (id, "a.bin"));
+    let Event::Progress(p) = wait_for(&mut rx, |e| {
+        matches!(e, Event::Progress(p) if p.iter().any(|p| p.phase == Phase::Downloading && p.received > 0))
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    assert!(p[0].spans.len() <= 64);
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Finished { id: x, by_queue: false } if *x == id),
+    )
+    .await;
+    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+        panic!()
+    };
+    let it = s.items.iter().find(|i| i.id == id).unwrap();
+    assert_eq!(it.status, ItemStatus::Completed);
+    assert_eq!((it.total, it.done), (Some(1 << 20), 1 << 20));
+    assert!(it.path.as_deref().unwrap().ends_with("a.bin"));
+    assert!(s.progress.is_empty(), "nothing runs");
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicates_are_reported_and_resolved() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("dup");
+    let h = host(&dir);
+    let url = srv.url("/file/d.bin?size=64KiB");
+    let first = add(&h, url.clone(), false, None).await;
+    let req = AddRequest {
+        url: url.clone(),
+        ..AddRequest::default()
+    };
+    let Reply::Added(out) = call(&h, Request::Add(req.clone())).await else {
+        panic!()
+    };
+    assert_eq!(
+        out,
+        AddOutcome::Duplicate {
+            existing: Some(first),
+            path_exists: None
+        }
+    );
+    let Reply::Added(out) = call(
+        &h,
+        Request::Add(AddRequest {
+            on_duplicate: Some(DuplicateChoice::ShowExisting),
+            ..req.clone()
+        }),
+    )
+    .await
+    else {
+        panic!()
+    };
+    assert_eq!(out, AddOutcome::Existing(first));
+    let Reply::Added(AddOutcome::Added(second)) = call(
+        &h,
+        Request::Add(AddRequest {
+            on_duplicate: Some(DuplicateChoice::Rename),
+            ..req
+        }),
+    )
+    .await
+    else {
+        panic!()
+    };
+    assert_ne!(first, second);
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_then_resume_completes() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("pause");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    let id = add(&h, srv.url("/file/p.bin?size=2MiB&rate=2MB"), true, None).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.received > 128 << 10)),
+    )
+    .await;
+    call(&h, Request::Pause { ids: vec![id] }).await;
+    wait_for(&mut rx, |e| matches!(e, Event::Idle(x) if *x == id)).await;
+    assert_eq!(status(&h, id).await, ItemStatus::Paused);
+    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+        panic!()
+    };
+    let it = s.items.iter().find(|i| i.id == id).unwrap();
+    assert!(it.done > 0 && it.resumable, "{it:?}");
+    call(&h, Request::Start { ids: vec![id] }).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Finished { id: x, .. } if *x == id),
+    )
+    .await;
+    assert_eq!(status(&h, id).await, ItemStatus::Completed);
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queue_runs_and_paused_item_stays_paused() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("queue");
+    let h = host(&dir);
+    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+        panic!()
+    };
+    let main = s.queues.iter().find(|q| q.name == "main").unwrap().id;
+    let mut rx = h.subscribe();
+    let slow = add(
+        &h,
+        srv.url("/file/s.bin?size=2MiB&rate=1MB"),
+        false,
+        Some(main),
+    )
+    .await;
+    let fast = add(
+        &h,
+        srv.url("/file/f.bin?size=256KiB&rate=1MB"),
+        false,
+        Some(main),
+    )
+    .await;
+    call(&h, Request::StartQueue { id: main }).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::QueueChanged(q) if q.id == main && q.running),
+    )
+    .await;
+    // Pause the slow one while the queue runs: it must not be restarted.
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.id == slow && p.received > 0)),
+    )
+    .await;
+    call(&h, Request::Pause { ids: vec![slow] }).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Finished { id, by_queue: true } if *id == fast),
+    )
+    .await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::QueueChanged(q) if q.id == main && !q.running),
+    )
+    .await;
+    assert_eq!(status(&h, slow).await, ItemStatus::Paused);
+    assert_eq!(status(&h, fast).await, ItemStatus::Completed);
+    assert!(h.manager().running_ids().is_empty());
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remove_unfinished_deletes_part_file() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("remove");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    let id = add(&h, srv.url("/file/r.bin?size=2MiB&rate=1MB"), true, None).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.received > 0)),
+    )
+    .await;
+    call(
+        &h,
+        Request::Remove {
+            ids: vec![id],
+            delete_files: false,
+        },
+    )
+    .await;
+    wait_for(&mut rx, |e| matches!(e, Event::ItemRemoved(x) if *x == id)).await;
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+        panic!()
+    };
+    assert!(s.items.is_empty());
+    cleanup(&dir);
+}
+
+#[test]
+fn local_client_replies_and_wakes() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let dir = tmpdir("local");
+    let h = {
+        let _g = rt.enter();
+        host(&dir)
+    };
+    let client = LocalClient::connect(h, rt.handle());
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let w = wakes.clone();
+    client.set_waker(Box::new(move || {
+        w.fetch_add(1, Ordering::SeqCst);
+    }));
+    client.send(7, Request::List);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let reply = loop {
+        if let Some(m) = client.try_recv() {
+            break m;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    match reply {
+        Incoming::Reply {
+            tag: 7,
+            result: Ok(Reply::Snapshot(s)),
+        } => assert_eq!(s.queues.len(), 2),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(wakes.load(Ordering::SeqCst) >= 1);
+    cleanup(&dir);
+}
