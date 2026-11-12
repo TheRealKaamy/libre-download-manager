@@ -1,0 +1,491 @@
+//! Typed host API: the requests, replies, events and views shared by the host
+//! and its clients.
+//!
+//! The same values travel in-process (GUI ↔ host, no serialization) and over the
+//! socket (JSON-RPC 2.0: `Request` serializes to `{"method": ..., "params": ...}`).
+//! New fields must be `#[serde(default)]` so older peers keep working; anything else
+//! bumps [`crate::PROTOCOL_VERSION`].
+
+use serde::{Deserialize, Serialize};
+
+pub type ItemId = i64;
+pub type QueueId = i64;
+
+/// User-visible lifecycle of an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemStatus {
+    Queued,
+    Downloading,
+    Paused,
+    Completed,
+    Failed,
+}
+
+impl ItemStatus {
+    pub fn is_finished(self) -> bool {
+        self == Self::Completed
+    }
+}
+
+/// What a running download is doing right now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Started but waiting for a free slot (global cap).
+    #[default]
+    Waiting,
+    Probing,
+    Downloading,
+    Finalizing,
+    Retrying,
+    WaitingForSpace,
+    Completed,
+    Paused,
+}
+
+/// One download in the list. Live numbers come separately ([`ProgressView`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ItemView {
+    pub id: ItemId,
+    pub url: String,
+    /// Display name: chosen name, server name, or the last URL path segment.
+    pub name: String,
+    pub dest_dir: String,
+    /// Final file path once known (after the probe).
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub status: ItemStatus,
+    #[serde(default)]
+    pub total: Option<u64>,
+    /// Bytes safely on disk.
+    #[serde(default)]
+    pub done: u64,
+    #[serde(default)]
+    pub resumable: bool,
+    pub added_unix: i64,
+    #[serde(default)]
+    pub last_try_unix: Option<i64>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// Queue membership (an item is in at most one queue).
+    #[serde(default)]
+    pub queue: Option<QueueId>,
+    #[serde(default)]
+    pub referer: Option<String>,
+}
+
+/// A segment of the progress map: `[start, end)`, received up to `cursor`, durable
+/// up to `durable`. Joined up by the host (at most 64 per item in list updates).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    pub start: u64,
+    pub end: u64,
+    pub cursor: u64,
+    pub durable: u64,
+    /// Number of connections writing this span (0 = idle, 2 = endgame race).
+    #[serde(default)]
+    pub live: u8,
+}
+
+/// Live state of a running download (at most 5 times a second, only while
+/// something changes).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProgressView {
+    pub id: ItemId,
+    pub phase: Phase,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub total: Option<u64>,
+    pub received: u64,
+    pub durable: u64,
+    /// Bytes per second.
+    pub speed: f64,
+    #[serde(default)]
+    pub eta_secs: Option<u64>,
+    #[serde(default)]
+    pub resumable: bool,
+    /// Live connections.
+    #[serde(default)]
+    pub live: u32,
+    #[serde(default)]
+    pub attempt: u32,
+    #[serde(default)]
+    pub spans: Vec<Span>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueKind {
+    Download,
+    Sync,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueueView {
+    pub id: QueueId,
+    pub name: String,
+    pub kind: QueueKind,
+    pub builtin: bool,
+    pub max_parallel: u32,
+    #[serde(default)]
+    pub retry_cap: Option<u32>,
+    /// `rdm_sched::schedule::Schedule` in its serde form.
+    #[serde(default)]
+    pub schedule: Option<serde_json::Value>,
+    /// `Vec<rdm_sched::actions::CompletionAction>` in its serde form.
+    #[serde(default)]
+    pub actions: serde_json::Value,
+    pub running: bool,
+    /// Items in queue order.
+    #[serde(default)]
+    pub items: Vec<ItemId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CategoryView {
+    pub name: String,
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostInfo {
+    pub version: String,
+    pub protocol: u32,
+    pub default_dir: String,
+}
+
+/// Everything a client needs to draw the list; events after `seq` follow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub seq: u64,
+    pub info: HostInfo,
+    pub items: Vec<ItemView>,
+    pub queues: Vec<QueueView>,
+    pub categories: Vec<CategoryView>,
+    pub progress: Vec<ProgressView>,
+}
+
+/// What to do when an added download matches an existing one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateChoice {
+    /// Add with a numbered file name.
+    Rename,
+    /// Replace the existing file.
+    Overwrite,
+    /// Don't add; select (and resume, if unfinished) the existing item.
+    ShowExisting,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AddRequest {
+    pub url: String,
+    /// Default: the category folder, then the default download folder.
+    #[serde(default)]
+    pub dest_dir: Option<String>,
+    #[serde(default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub referer: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Put into this queue ("Download later"); `None` with `start` = download now.
+    #[serde(default)]
+    pub queue: Option<QueueId>,
+    #[serde(default)]
+    pub start: bool,
+    /// Answer to a previous [`AddOutcome::Duplicate`].
+    #[serde(default)]
+    pub on_duplicate: Option<DuplicateChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddOutcome {
+    Added(ItemId),
+    /// Ask the user, then re-send with `on_duplicate`.
+    Duplicate {
+        /// An item with the same URL.
+        #[serde(default)]
+        existing: Option<ItemId>,
+        /// A file already at the target path.
+        #[serde(default)]
+        path_exists: Option<String>,
+    },
+    /// `ShowExisting` was chosen: the existing item.
+    Existing(ItemId),
+}
+
+/// Editable item fields (`None` = unchanged).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ItemPatch {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub referer: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+/// Queue settings (`None` = unchanged).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct QueuePatch {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub max_parallel: Option<u32>,
+    /// `Some(None)` clears the cap.
+    #[serde(default)]
+    pub retry_cap: Option<Option<u32>>,
+    /// `Some(None)` clears the schedule.
+    #[serde(default)]
+    pub schedule: Option<Option<serde_json::Value>>,
+    #[serde(default)]
+    pub actions: Option<serde_json::Value>,
+}
+
+/// A request to the host. Serializes as JSON-RPC `method` + `params`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params")]
+pub enum Request {
+    #[serde(rename = "host.hello")]
+    Hello { protocol: u32 },
+    #[serde(rename = "items.list")]
+    List,
+    #[serde(rename = "items.add")]
+    Add(AddRequest),
+    #[serde(rename = "items.start")]
+    Start { ids: Vec<ItemId> },
+    #[serde(rename = "items.pause")]
+    Pause { ids: Vec<ItemId> },
+    #[serde(rename = "items.pause_all")]
+    PauseAll,
+    #[serde(rename = "items.remove")]
+    Remove {
+        ids: Vec<ItemId>,
+        /// Also move finished files to the trash.
+        #[serde(default)]
+        delete_files: bool,
+    },
+    #[serde(rename = "items.remove_completed")]
+    RemoveCompleted,
+    #[serde(rename = "items.update")]
+    Update { id: ItemId, patch: ItemPatch },
+    #[serde(rename = "items.watch_detail")]
+    WatchDetail { id: Option<ItemId> },
+    #[serde(rename = "queues.create")]
+    CreateQueue { name: String, kind: QueueKind },
+    #[serde(rename = "queues.update")]
+    UpdateQueue { id: QueueId, patch: QueuePatch },
+    #[serde(rename = "queues.delete")]
+    DeleteQueue { id: QueueId },
+    #[serde(rename = "queues.start")]
+    StartQueue { id: QueueId },
+    #[serde(rename = "queues.stop")]
+    StopQueue { id: QueueId },
+    #[serde(rename = "queues.set_order")]
+    SetQueueOrder { id: QueueId, ids: Vec<ItemId> },
+    /// Move items into a queue (`None` = out of any queue).
+    #[serde(rename = "queues.move_items")]
+    MoveToQueue { ids: Vec<ItemId>, to: Option<QueueId> },
+    #[serde(rename = "categories.set")]
+    SetCategory(CategoryView),
+    #[serde(rename = "settings.get")]
+    GetSetting { key: String },
+    #[serde(rename = "settings.set")]
+    SetSetting {
+        key: String,
+        value: serde_json::Value,
+    },
+    #[serde(rename = "actions.cancel_countdown")]
+    CancelCountdown,
+    #[serde(rename = "host.quit")]
+    Quit,
+}
+
+/// A successful answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reply {
+    Ok,
+    Hello(HostInfo),
+    Snapshot(Box<Snapshot>),
+    Added(AddOutcome),
+    QueueCreated(QueueId),
+    Value(serde_json::Value),
+}
+
+/// A failed request. `message` is user-facing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("{message}")]
+pub struct ApiError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    InvalidRequest,
+    NotFound,
+    Conflict,
+    Internal,
+    Unsupported,
+}
+
+impl ApiError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Something changed in the host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum Event {
+    ItemAdded(ItemView),
+    ItemChanged(ItemView),
+    ItemRemoved(ItemId),
+    Progress(Vec<ProgressView>),
+    /// Full detail (all spans, connections) for the watched item.
+    Detail(DetailView),
+    QueueChanged(QueueView),
+    QueueRemoved(QueueId),
+    CategoriesChanged(Vec<CategoryView>),
+    SettingChanged {
+        key: String,
+        value: serde_json::Value,
+    },
+    /// A completion action will run at `deadline_unix` unless cancelled.
+    Countdown {
+        action: String,
+        reason: String,
+        deadline_unix: i64,
+    },
+    CountdownCancelled,
+    /// A download finished; the GUI decides whether to show the completion dialog.
+    Finished {
+        id: ItemId,
+        /// Started by a queue or the scheduler: show no dialogs.
+        #[serde(default)]
+        by_queue: bool,
+    },
+    Notice {
+        level: NoticeLevel,
+        text: String,
+        #[serde(default)]
+        item: Option<ItemId>,
+    },
+    /// The subscriber fell behind; re-read the snapshot.
+    Resync,
+    /// The host is shutting down.
+    Quitting,
+}
+
+/// Details for the download window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DetailView {
+    pub progress: ProgressView,
+    pub connections: Vec<ConnectionView>,
+    /// Average speed since this run started.
+    #[serde(default)]
+    pub avg_speed: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectionView {
+    pub id: u32,
+    pub peer: String,
+    pub bytes: u64,
+    pub speed: f64,
+}
+
+/// An event with its sequence number.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventMsg {
+    pub seq: u64,
+    pub event: Event,
+}
+
+/// Everything a client receives, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Incoming {
+    Reply {
+        tag: u64,
+        result: Result<Reply, ApiError>,
+    },
+    Event(EventMsg),
+}
+
+/// A connection to the host as seen by a UI: fire a request, get the reply later
+/// (with the same `tag`) through [`Client::try_recv`], interleaved with events.
+/// Implementations call the waker whenever something becomes available, so an
+/// immediate-mode UI can sleep until then.
+pub trait Client: Send + Sync {
+    fn send(&self, tag: u64, req: Request);
+    fn try_recv(&self) -> Option<Incoming>;
+    fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_is_jsonrpc_method_params() {
+        let v = serde_json::to_value(Request::Start { ids: vec![3] }).unwrap();
+        assert_eq!(v, serde_json::json!({"method": "items.start", "params": {"ids": [3]}}));
+        let v = serde_json::to_value(Request::List).unwrap();
+        assert_eq!(v, serde_json::json!({"method": "items.list"}));
+        let back: Request = serde_json::from_value(v).unwrap();
+        assert_eq!(back, Request::List);
+    }
+
+    #[test]
+    fn additive_fields_default() {
+        let v = serde_json::json!({
+            "id": 1, "url": "http://x/a", "name": "a", "dest_dir": "/d",
+            "status": "paused", "added_unix": 5
+        });
+        let it: ItemView = serde_json::from_value(v).unwrap();
+        assert_eq!(it.status, ItemStatus::Paused);
+        assert_eq!(it.total, None);
+        assert_eq!(it.queue, None);
+    }
+
+    #[test]
+    fn event_roundtrip() {
+        let e = EventMsg {
+            seq: 9,
+            event: Event::Finished {
+                id: 2,
+                by_queue: true,
+            },
+        };
+        let s = serde_json::to_string(&e).unwrap();
+        assert_eq!(serde_json::from_str::<EventMsg>(&s).unwrap(), e);
+    }
+}
