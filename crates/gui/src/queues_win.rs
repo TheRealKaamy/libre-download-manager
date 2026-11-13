@@ -249,13 +249,6 @@ impl RdmApp {
                 if controls::button(ui, "Close", Kind::Primary, true).clicked() {
                     close = true;
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("Changes are saved as you make them.")
-                            .size(theme::SMALL)
-                            .color(pal.text2),
-                    );
-                });
             });
             if close {
                 app.queues_win = None;
@@ -282,10 +275,10 @@ impl RdmApp {
                 } else if let Some(t) = q.next_start_unix {
                     format!("Starts {}", when(t, now))
                 } else {
-                    "Starts when you start it".to_string()
+                    "Not scheduled".to_string()
                 };
                 ui.label(
-                    RichText::new(format!("{state}  \u{b7}  {files}"))
+                    RichText::new(format!("{state}, {files}"))
                         .size(theme::SMALL + 0.5)
                         .color(pal.text2),
                 );
@@ -416,11 +409,7 @@ impl RdmApp {
                     });
                 });
                 if bad_date || w.date.trim().parse::<Date>().is_err() {
-                    form::hint(
-                        ui,
-                        indent,
-                        "Write the date as year-month-day, e.g. 2026-12-24.",
-                    );
+                    form::hint(ui, indent, "Use the format 2026-12-24.");
                 }
             }
             Days::Daily => {}
@@ -448,9 +437,7 @@ impl RdmApp {
         form::hint(
             ui,
             indent,
-            "Running downloads pause at the stop time and continue from where they \
-             were on the next start. The stop time also applies when you start the \
-             queue yourself.",
+            "Downloads pause at this time and continue on the next start.",
         );
 
         if q.kind == QueueKind::Sync {
@@ -479,9 +466,8 @@ impl RdmApp {
             form::hint(
                 ui,
                 indent,
-                "Each check asks the server whether a finished file changed and \
-                 downloads it again only if it did; checks repeat until the stop time, \
-                 or until midnight without one.",
+                "Downloads finished files again if they changed on the server, \
+                 until the stop time (or midnight).",
             );
         }
         if s != before && !bad_date {
@@ -515,8 +501,8 @@ impl RdmApp {
                         ui.add_space(theme::SP2);
                         muted(
                             ui,
-                            "No files. Add downloads with \u{201c}Download later\u{201d}, or \
-                             move them here from the list (right-click \u{2192} Move to queue).",
+                            "No files yet. Use Download later, or right-click a download \
+                             and pick Move to queue.",
                         );
                     });
                     return;
@@ -718,9 +704,9 @@ impl RdmApp {
             ui,
             "Kind",
             if q.kind == QueueKind::Sync {
-                "Synchronization: re-checks finished files for changes"
+                "Sync queue (checks finished files for updates)"
             } else {
-                "Downloads: finished files leave the queue"
+                "Download queue"
             },
         );
         ui.add_space(theme::SP2);
@@ -760,8 +746,7 @@ impl RdmApp {
         form::hint(
             ui,
             26.0,
-            "Otherwise a file that fails goes to the end of the queue and is tried \
-             again later.",
+            "Otherwise failed files go to the back of the queue.",
         );
         let mut delete = false;
         if !q.builtin {
@@ -769,7 +754,7 @@ impl RdmApp {
             if w.confirm_delete {
                 ui.horizontal(|ui| {
                     ui.label(format!(
-                        "Delete \u{201c}{}\u{201d}? Its downloads stay in the list.",
+                        "Delete {}? Its downloads stay in your list.",
                         q.name
                     ));
                 });

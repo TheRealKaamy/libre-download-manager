@@ -52,7 +52,7 @@ pub fn eta_words(secs: u64) -> String {
 
 pub fn speed(bps: f64) -> String {
     if !bps.is_finite() || bps < 1.0 {
-        return "—".into();
+        return String::new();
     }
     format!("{}/s", size(bps as u64))
 }

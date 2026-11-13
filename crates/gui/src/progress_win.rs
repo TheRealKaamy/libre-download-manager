@@ -394,7 +394,7 @@ impl RdmApp {
                 },
                 pal,
             );
-            sresp.on_hover_text("Parts of the file, and where each connection is writing");
+            sresp.on_hover_text("Where each connection is downloading");
 
             // -- details ----------------------------------------------------------
             if w.details {
@@ -435,7 +435,7 @@ impl RdmApp {
             footer(ui, |ui| {
                 // Right to left: Cancel on the far right, Pause/Resume to its left.
                 if controls::button(ui, "Cancel", Kind::Secondary, true)
-                    .on_hover_text("Stop the download and close this window")
+                    .on_hover_text("Stop the download and close")
                     .clicked()
                 {
                     if active || s == Shown::Queued {
@@ -551,7 +551,7 @@ fn download_page(
                 .unwrap_or_default(),
         )
     } else {
-        ("—".into(), String::new())
+        ("-".into(), String::new())
     };
     controls::fact_slots(
         ui,
@@ -579,24 +579,16 @@ fn download_page(
                 if slow > 1.0 {
                     fmt::eta_words((t.saturating_sub(done) as f64 / slow) as u64)
                 } else {
-                    "—".into()
+                    "-".into()
                 }
             }
-            None => "—".into(),
+            None => "-".into(),
         },
-        _ => "—".into(),
+        _ => "-".into(),
     };
     controls::fact(ui, "Time left", &eta);
     let resumable = p.map(|p| p.resumable).unwrap_or(it.resumable);
-    controls::fact(
-        ui,
-        "Resume",
-        if resumable {
-            "Yes, it can continue after a pause or a lost connection"
-        } else {
-            "No, the server doesn't allow it"
-        },
-    );
+    controls::fact(ui, "Resume", if resumable { "Yes" } else { "No" });
     let limit = it
         .speed_limit
         .map(|l| fmt::speed(l as f64))
@@ -682,12 +674,7 @@ fn speed_limit_page(
             changed = true;
         }
     });
-    form::hint(
-        ui,
-        26.0,
-        "Applies right away and stays with this download, also after a restart. \
-         Other downloads keep their speed.",
-    );
+    form::hint(ui, 26.0, "Only this download is affected.");
     ui.add_space(theme::SP2);
     let mut pick: Option<(u32, usize)> = None;
     form::line(ui, |ui| {
@@ -717,7 +704,7 @@ fn speed_limit_page(
     let now = if active && speed >= 1.0 {
         fmt::speed(speed)
     } else {
-        "—".into()
+        "-".into()
     };
     ui.horizontal(|ui| {
         ui.label(
@@ -733,12 +720,9 @@ fn speed_limit_page(
 fn when_done(ui: &mut Ui, on_done: &mut OnDone) {
     form::group(ui, "When this download finishes");
     for (v, label) in [
-        (
-            OnDone::ShowWindow,
-            "Show the \u{201c}Download complete\u{201d} window",
-        ),
+        (OnDone::ShowWindow, "Show the Download complete window"),
         (OnDone::OpenFile, "Open the file"),
-        (OnDone::OpenFolder, "Open the folder that holds it"),
+        (OnDone::OpenFolder, "Open its folder"),
         (OnDone::Nothing, "Do nothing"),
     ] {
         if form::radio(ui, *on_done == v, label).clicked() {
@@ -746,11 +730,7 @@ fn when_done(ui: &mut Ui, on_done: &mut OnDone) {
         }
     }
     ui.add_space(theme::SP1);
-    form::hint(
-        ui,
-        0.0,
-        "Applies to this download only. The default is in Options \u{2192} Downloads.",
-    );
+    form::hint(ui, 0.0, "Only for this download.");
 }
 
 /// Disk map tab: the grid plus a legend with byte counts.
@@ -764,10 +744,7 @@ fn disk_map(
 ) {
     let pal = theme::palette(ui.ctx());
     let Some(total) = total.filter(|t| *t > 0) else {
-        muted(
-            ui,
-            "The server didn't say how big the file is, so there is no map to draw.",
-        );
+        muted(ui, "Unknown file size, so there's no map.");
         return;
     };
     let spans: &[Span] = match (detail, live_spans) {
@@ -799,7 +776,7 @@ fn disk_map(
         if state != BarState::Done {
             diskmap::swatch(ui, light, None);
             ui.label(small(format!("Received {}", fmt::size(counts.buffered))))
-                .on_hover_text("Received, not yet written to disk");
+                .on_hover_text("Downloaded, not saved to disk yet");
             ui.add_space(theme::SP2);
             diskmap::swatch(ui, pal.track, None);
             ui.label(small(format!("To go {}", fmt::size(counts.remaining))));
@@ -808,10 +785,7 @@ fn disk_map(
             ui.label(small("Writing".into()));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(small(format!(
-                "1 block \u{2248} {}",
-                fmt::size(block.max(1))
-            )));
+            ui.label(small(format!("Each block is {}", fmt::size(block.max(1)))));
         });
     });
 }
@@ -895,7 +869,7 @@ fn connection_table(ui: &mut Ui, detail: Option<&DetailView>, active: bool) {
         }
         _ if !active => {
             ui.add_space(theme::SP2);
-            muted(ui, "No connections: the download isn't running.");
+            muted(ui, "Not downloading right now.");
         }
         Some(_) => {
             ui.add_space(theme::SP2);
@@ -903,7 +877,7 @@ fn connection_table(ui: &mut Ui, detail: Option<&DetailView>, active: bool) {
         }
         None => {
             ui.add_space(theme::SP2);
-            muted(ui, "Connection details appear in a moment.");
+            muted(ui, "Waiting for connection info.");
         }
     }
 }
@@ -914,9 +888,9 @@ fn speed_page(ui: &mut Ui, hist: &[(f32, f64)], detail: Option<&DetailView>, act
         muted(
             ui,
             if active {
-                "The graph fills in while the download runs."
+                "The graph fills in as the download runs."
             } else {
-                "Speed is recorded while this window is open and the download runs."
+                "Start the download to see its speed."
             },
         );
         return;

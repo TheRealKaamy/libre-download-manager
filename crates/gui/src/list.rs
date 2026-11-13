@@ -104,11 +104,13 @@ pub(crate) struct StatusText {
 }
 
 impl StatusText {
-    /// Full sentence-like form: "Downloading · 16 connections", "Failed: reason".
+    /// Full form: "Downloading (16 connections)", "Waiting for a free slot",
+    /// "Failed: reason".
     pub fn line_long(&self) -> String {
         match &self.detail {
             Some(d) if self.word == "Failed" => format!("Failed: {d}"),
-            Some(d) => format!("{} · {d}", self.word),
+            Some(d) if d.starts_with("for ") => format!("{} {d}", self.word),
+            Some(d) => format!("{} ({d})", self.word),
             None => self.word.clone(),
         }
     }
@@ -660,7 +662,7 @@ impl RdmApp {
                             .and_then(|u| u.host_str().map(str::to_string))
                             .unwrap_or_default();
                         let sub = match &it.category {
-                            Some(c) => format!("{c} · {host}"),
+                            Some(c) => format!("{host} ({c})"),
                             None => host,
                         };
                         cell_text(&painter, bottom, sub, small.clone(), pal.text2, false);
@@ -673,7 +675,7 @@ impl RdmApp {
                         .and_then(|p| p.total)
                         .or(it.total)
                         .map(fmt::size)
-                        .unwrap_or_else(|| "—".into());
+                        .unwrap_or_default();
                     cell_text(&painter, cell, t, body.clone(), pal.text2, true);
                 }
                 Col::Progress => {

@@ -162,11 +162,11 @@ pub fn default_width(c: Col) -> f32 {
         Col::Name => 260.0,
         Col::Size => 84.0,
         Col::Progress => 180.0,
-        Col::Speed => 92.0,
+        Col::Speed => 98.0,
         Col::Eta => 78.0,
         Col::Status => 150.0,
         Col::Queue => 84.0,
-        Col::Added | Col::LastTry => 118.0,
+        Col::Added | Col::LastTry => 128.0,
         Col::Description => 180.0,
         Col::Url => 240.0,
     }

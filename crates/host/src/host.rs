@@ -455,7 +455,7 @@ impl Host {
                 {
                     return Err(err(
                         ErrorCode::Conflict,
-                        format!("a queue named \u{201c}{name}\u{201d} already exists"),
+                        format!("there's already a queue called {name}"),
                     ));
                 }
                 let id = self
@@ -938,10 +938,7 @@ impl Host {
                         }
                         None => me.emit(Event::Notice {
                             level: NoticeLevel::Info,
-                            text: format!(
-                                "Queue \u{201c}{}\u{201d} finished",
-                                views::queue_display_name(&name)
-                            ),
+                            text: format!("Queue {} is done", views::queue_display_name(&name)),
                             item: None,
                         }),
                     }
@@ -949,10 +946,7 @@ impl Host {
                 Ok(_) => {}
                 Err(e) => me.emit(Event::Notice {
                     level: NoticeLevel::Error,
-                    text: format!(
-                        "Queue \u{201c}{}\u{201d} stopped: {e}",
-                        views::queue_display_name(&name)
-                    ),
+                    text: format!("Queue {} stopped: {e}", views::queue_display_name(&name)),
                     item: None,
                 }),
             }
@@ -1001,7 +995,7 @@ impl Host {
                 if self.catalog.queue_by_name(n).map_err(internal)?.is_some() {
                     return Err(err(
                         ErrorCode::Conflict,
-                        format!("a queue named \u{201c}{n}\u{201d} already exists"),
+                        format!("there's already a queue called {n}"),
                     ));
                 }
                 self.catalog.rename_queue(id, n).map_err(internal)?;

@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-use egui::{Align, Key, Layout, RichText, Ui, vec2};
+use egui::{Key, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use rdm_ipc::api::{CategoryView, Request};
 
@@ -136,7 +136,7 @@ fn cat_rows(cats: &[CategoryView]) -> Vec<(String, String, String)> {
 }
 
 pub mod size {
-    pub const OPTIONS: (f32, f32) = (820.0, 580.0);
+    pub const OPTIONS: (f32, f32) = (820.0, 640.0);
 }
 
 const NAV_W: f32 = 190.0;
@@ -236,13 +236,6 @@ impl RdmApp {
                 if controls::button(ui, "Close", Kind::Primary, true).clicked() {
                     close = true;
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("Changes apply right away.")
-                            .size(theme::SMALL)
-                            .color(pal.text2),
-                    );
-                });
             });
             if close {
                 app.options_win = None;
@@ -308,13 +301,6 @@ impl RdmApp {
                 self.set_font(f);
             }
         });
-        form::hint(
-            ui,
-            controls::FACT_LABEL_W + theme::SP2,
-            "Inter is the default. Fira Sans was the first one. \u{201c}System font\u{201d} \
-             uses your desktop's font when it has separate regular and bold files, \
-             otherwise Inter.",
-        );
     }
 
     fn downloads_page(
@@ -348,11 +334,7 @@ impl RdmApp {
         if browse {
             o.picking = Some((PickFor::Default, pick_folder(repaint, o.default_dir.trim())));
         }
-        form::hint(
-            ui,
-            indent,
-            "Where downloads go unless their category has its own folder (Save to).",
-        );
+        form::hint(ui, indent, "Unless the file's category has its own folder.");
         ui.add_space(theme::SP2);
         let mut n = o.max_conns;
         let conns = controls::row(ui, "Connections", |ui| {
@@ -360,12 +342,7 @@ impl RdmApp {
             ui.label(RichText::new("per download, at most").color(pal.text2));
             c
         });
-        form::hint(
-            ui,
-            indent,
-            "rdm opens up to this many and backs off by itself when a server refuses \
-             more. Site rules can set a lower number for a site.",
-        );
+        form::hint(ui, indent, "rdm uses fewer if a server doesn't like it.");
         if conns {
             o.max_conns = n;
         }
@@ -380,14 +357,10 @@ impl RdmApp {
                 false,
                 true,
             );
-            ui.label(RichText::new("downloads at the same time, in all").color(pal.text2));
+            ui.label(RichText::new("downloads at once, all queues included").color(pal.text2));
             c
         });
-        form::hint(
-            ui,
-            indent,
-            "Counts every running download: started by you or by any queue.",
-        );
+
         if total_changed {
             o.max_total = total;
         }
@@ -405,11 +378,7 @@ impl RdmApp {
         {
             changed.push((SHOW_FILE_INFO_KEY, flow.file_info));
         }
-        form::hint(
-            ui,
-            26.0,
-            "Off: Add URL starts the download right away with the usual folder and name.",
-        );
+        form::hint(ui, 26.0, "If off, downloads start right away.");
         if controls::checkbox(
             ui,
             &mut flow.progress,
@@ -428,11 +397,7 @@ impl RdmApp {
         {
             changed.push((SHOW_COMPLETE_KEY, flow.complete));
         }
-        form::hint(
-            ui,
-            26.0,
-            "Never for downloads that a queue or the scheduler started.",
-        );
+        form::hint(ui, 26.0, "Not for queue downloads.");
         self.flow = flow;
         for (k, v) in changed {
             self.save_value(k, serde_json::json!(v));
@@ -585,14 +550,13 @@ impl RdmApp {
         form::hint(
             ui,
             26.0,
-            "For metered connections. When a queue reaches the limit its downloads \
-             pause, and they continue once the window has room again. Applies to queue \
-             runs started after the change; downloads you start yourself aren't counted.",
+            "Queues pause when they hit the limit and pick up again later. \
+             Downloads you start yourself don't count.",
         );
         ui.add_space(theme::SP3);
         form::group(ui, "Speed limit");
         ui.label(
-            RichText::new("A speed limiter comes later.")
+            RichText::new("Coming soon. You can already limit single downloads in their window.")
                 .color(pal.text2),
         );
         let after = o.quota_value();

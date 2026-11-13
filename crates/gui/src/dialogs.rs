@@ -671,13 +671,13 @@ impl RdmApp {
                         v.push(t.clone());
                     }
                     v.push(if p.resumable {
-                        "can resume".into()
+                        "resumable".into()
                     } else {
-                        "can't resume if interrupted".into()
+                        "can't be resumed".into()
                     });
-                    v.join("  ·  ")
+                    v.join(", ")
                 }
-                None => "Not checked yet: size and type are known once it starts".into(),
+                None => "Size unknown until the download starts".into(),
             };
             ui.horizontal(|ui| {
                 ui.add_space(FIELD_X);
@@ -810,7 +810,7 @@ impl RdmApp {
             if d.existing.is_some() {
                 heading(ui, "This address is already in your list");
                 match &d.existing_name {
-                    Some(n) => muted(ui, &format!("\u{201c}{n}\u{201d} has the same address.")),
+                    Some(n) => muted(ui, &format!("Same address as {n}.")),
                     None => muted(ui, "A download with the same address exists."),
                 }
             } else {
@@ -826,7 +826,7 @@ impl RdmApp {
                 }
                 if on_disk
                     && controls::button(ui, "Replace the file", Kind::Secondary, true)
-                        .on_hover_text("The old file stays until the new one is complete")
+                        .on_hover_text("The old file is kept until the new one finishes")
                         .clicked()
                 {
                     choice = Some(Some(DuplicateChoice::Overwrite));
@@ -871,10 +871,10 @@ impl RdmApp {
             heading(ui, &format!("Remove {what} from the list?"));
             if c.unfinished > 0 {
                 let t = if c.unfinished == 1 {
-                    "The unfinished download's partial data will be deleted.".to_string()
+                    "What it downloaded so far will be deleted.".to_string()
                 } else {
                     format!(
-                        "Partial data of {} unfinished downloads will be deleted.",
+                        "What {} unfinished downloads got so far will be deleted.",
                         c.unfinished
                     )
                 };

@@ -586,7 +586,7 @@ impl RdmApp {
                                 let r = tool(ui, pal, t.glyph, t.label, t.enabled, compact);
                                 if t.action.is_none() {
                                     r.on_disabled_hover_text(format!(
-                                        "{}: coming in the next step",
+                                        "{}: not available yet",
                                         t.label
                                     ));
                                 } else if r.clicked()
@@ -754,7 +754,7 @@ impl RdmApp {
                     }
                     parts.push(format!("{queued} queued"));
                     ui.add_space(theme::SP2);
-                    ui.label(small(parts.join("  ·  "), pal.text2));
+                    ui.label(small(parts.join(", "), pal.text2));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(n) = self.notices.back() {
                             let c = match n.level {

@@ -432,7 +432,7 @@ fn unreachable_address_can_be_added_anyway() {
     h.get_by_label_contains("couldn't connect to the server");
     h.get_by_label("Add anyway").click();
     h.run();
-    h.get_by_label_contains("Not checked yet");
+    h.get_by_label_contains("Size unknown until");
     h.get_by_label("Download later").click();
     h.run();
     let add = sent(&f).into_iter().find_map(|r| match r {
@@ -554,7 +554,7 @@ fn detail_tabs_switch_and_show_the_disk_map_legend() {
     h.get_by_label("Disk map");
     h.get_by_label("Connections").click();
     h.run();
-    h.get_by_label_contains("Connection details appear");
+    h.get_by_label_contains("Waiting for connection info");
 }
 
 fn queue_snapshot() -> Snapshot {
