@@ -69,3 +69,36 @@ get URL *ARGS:
 # One test thread: two wgpu devices in parallel crashed the GPU driver (SIGSEGV).
 renders ONLY="":
     RDM_RENDER_ONLY='{{ONLY}}' cargo test -q -p rdm-gui --test render -- --ignored --nocapture --test-threads=1
+
+# -- packaging ---------------------------------------------------------------------
+
+version := `sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1`
+windows_target := "x86_64-pc-windows-gnu"
+
+# Release binaries for Windows, cross-compiled with MinGW (x86_64-w64-mingw32-gcc).
+# Needs `rustup target add x86_64-pc-windows-gnu` once.
+build-windows:
+    {{low}} cargo build -p rdm-host -p rdm-cli --profile dist --target {{windows_target}}
+
+# Windows test package: dist/rdm-<version>-windows-x86_64.zip (rdm.exe, rdm-cli.exe,
+# README, licences). Fails if the exe needs a runtime DLL Windows doesn't ship.
+package-windows: build-windows
+    #!/usr/bin/env bash
+    set -euo pipefail
+    name=rdm-{{version}}-windows-x86_64
+    out=dist/$name
+    mkdir -p "$out/licenses"
+    cp target/{{windows_target}}/dist/rdm.exe target/{{windows_target}}/dist/rdm-cli.exe "$out/"
+    cp LICENSE "$out/licenses/LICENSE-rdm.txt"
+    cp crates/gui/assets/fonts/OFL-Inter.txt crates/gui/assets/fonts/OFL-FiraSans.txt "$out/licenses/"
+    sed 's/@VERSION@/{{version}}/; s/$/\r/' packaging/windows/README.txt > "$out/README.txt"
+    for exe in rdm.exe rdm-cli.exe; do
+        deps=$(x86_64-w64-mingw32-objdump -p "$out/$exe" | sed -n 's/.*DLL Name: //p' | tr 'A-Z' 'a-z' | sort -u | tr '\n' ' ')
+        echo "$exe imports: $deps"
+        if echo "$deps" | grep -qE 'libgcc|libstdc|libwinpthread|vcruntime|msvcp'; then
+            echo "error: $exe needs a runtime DLL that Windows doesn't ship" >&2
+            exit 1
+        fi
+    done
+    (cd dist && zip -qr -FS "$name.zip" "$name")
+    ls -lh "dist/$name.zip"

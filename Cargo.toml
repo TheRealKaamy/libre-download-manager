@@ -12,6 +12,7 @@ publish = false
 repository = "https://github.com/TheRealKaamy/rdm"
 
 [workspace.dependencies]
+windows-sys = "0.61"
 # internal
 rdm-core = { path = "crates/core" }
 rdm-catalog = { path = "crates/catalog" }
@@ -74,6 +75,11 @@ todo = "warn"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Packages for other people (just package-windows): smaller, no debug symbols.
+[profile.dist]
+inherits = "release"
+strip = true
 
 [profile.dev.package."*"]
 opt-level = 2

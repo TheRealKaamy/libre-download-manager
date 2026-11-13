@@ -82,6 +82,9 @@ pub mod io_gate {
 pub const SPACE_MARGIN: u64 = 512 << 20;
 
 /// Suffix of in-progress files next to the destination.
+#[cfg(windows)]
+mod win_sparse;
+
 pub const PART_SUFFIX: &str = ".rdm-part";
 /// Suffix of the temporary copy used for cross-volume finalization.
 pub const TMP_SUFFIX: &str = ".rdm-tmp";
@@ -168,6 +171,11 @@ impl PartFile {
             .write(true)
             .create_new(true)
             .open(path)?;
+        #[cfg(windows)]
+        if let Err(e) = win_sparse::set_sparse(&file) {
+            // FAT/exFAT and some shares can't: a normal file still works.
+            tracing::debug!(path = %path.display(), %e, "sparse file not available");
+        }
         if let Some(len) = len {
             file.set_len(len)?;
         }

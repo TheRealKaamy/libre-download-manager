@@ -23,6 +23,10 @@ tokio-rustls.workspace = true
 tracing.workspace = true
 url.workspace = true
 
+# Sparse part files (DeviceIoControl). Already in the tree through tokio and mio.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }
+
 [dev-dependencies]
 proptest.workspace = true
 rdm-testsrv.workspace = true

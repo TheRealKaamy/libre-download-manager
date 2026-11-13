@@ -1,4 +1,7 @@
 //! `rdm`: the host process (engine, catalog, scheduler and GUI).
+// Release builds on Windows are GUI apps: no console window behind the main window.
+// Logs then go to `%LOCALAPPDATA%\rdm\rdm.log` (see `log_target`).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //!
 //! `rdm [--headless] [--state-dir DIR]`. The IPC server, tray and single-instance
 //! forwarding come later.
@@ -56,18 +59,36 @@ fn args() -> anyhow::Result<Args> {
     Ok(a)
 }
 
+/// Where logs go: stderr, or `rdm.log` in the state folder when there is no
+/// console (Windows release builds) or `RDM_LOG_FILE=1` is set. The file is
+/// rewritten on each start.
+fn log_target(state_dir: &std::path::Path) -> Option<std::fs::File> {
+    let want = cfg!(all(windows, not(debug_assertions)))
+        || std::env::var_os("RDM_LOG_FILE").is_some_and(|v| v == "1");
+    if !want {
+        return None;
+    }
+    std::fs::File::create(state_dir.join("rdm.log")).ok()
+}
+
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,wgpu=warn,naga=warn,eframe=warn".into()),
-        )
-        .with_writer(std::io::stderr)
-        .init();
     let a = args()?;
     let state_dir = a.state_dir.unwrap_or_else(rdm_platform::paths::data_dir);
     std::fs::create_dir_all(&state_dir)
         .with_context(|| format!("creating {}", state_dir.display()))?;
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,wgpu=warn,naga=warn,eframe=warn".into());
+    match log_target(&state_dir) {
+        Some(f) => tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(f))
+            .init(),
+        None => tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .init(),
+    }
     let db = state_dir.join("catalog.db");
     let catalog = Arc::new(
         rdm_catalog::Catalog::open(&db).with_context(|| format!("opening {}", db.display()))?,

@@ -2,6 +2,7 @@
 **/*.rs.bk
 *.part
 /bench-out/
+/dist/
 /extension/node_modules/
 /extension/dist/
 
