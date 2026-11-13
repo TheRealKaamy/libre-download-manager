@@ -244,5 +244,12 @@ mod tests {
         };
         let j = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Schedule>(&j).unwrap(), s);
+        // The GUI writes this form itself (rdm-gui queues_win.rs pins the same text).
+        let mut s = s;
+        s.start = Some((time(9, 0, 0, 0), Days::Weekdays(32)));
+        assert_eq!(
+            serde_json::to_string(&s).unwrap(),
+            r#"{"start":["09:00:00",{"weekdays":32}],"stop":"17:00:00","sync_every":"PT15M"}"#
+        );
     }
 }

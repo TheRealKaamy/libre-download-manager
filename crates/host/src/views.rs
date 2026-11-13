@@ -4,13 +4,16 @@ use std::path::Path;
 
 use rdm_catalog::queues::{Category, Item, ItemFacts, ItemStatus as CatStatus, QueueRow};
 use rdm_core::download::{DownloadView, Phase as EnginePhase};
+use rdm_core::journal::{JournalRecord, RecordState};
 use rdm_ipc::api::{
-    CategoryView, ConnectionView, ItemStatus, ItemView, Phase, ProgressView, QueueKind, QueueView,
-    Span,
+    CategoryView, ConnectionView, DetailView, ItemStatus, ItemView, Phase, ProgressView, QueueKind,
+    QueueView, Span,
 };
 
 /// Spans per item in list updates.
 pub const LIST_SPANS: usize = 64;
+/// Spans in the watched item's detail.
+pub const DETAIL_SPANS: usize = 4096;
 
 pub fn status(s: CatStatus) -> ItemStatus {
     match s {
@@ -166,6 +169,51 @@ pub fn progress_view(id: i64, v: &DownloadView, has_slot: bool, max_spans: usize
         live: v.live,
         attempt: v.attempt,
         spans: coalesce(spans, max_spans),
+    }
+}
+
+/// Detail of a stopped download from its journal record: what is on disk.
+pub fn stored_detail(id: i64, rec: &JournalRecord, total: Option<u64>) -> DetailView {
+    let spans: Vec<Span> = rec
+        .segments
+        .iter()
+        .map(|s| {
+            let mark = s.mark.clamp(s.start, s.end);
+            Span {
+                start: s.start,
+                end: s.end,
+                cursor: mark,
+                durable: mark,
+                live: 0,
+            }
+        })
+        .collect();
+    let done = if rec.state == RecordState::Completed {
+        total.unwrap_or_else(|| rec.durable_bytes())
+    } else {
+        rec.durable_bytes()
+    };
+    DetailView {
+        progress: ProgressView {
+            id,
+            phase: if rec.state == RecordState::Completed {
+                Phase::Completed
+            } else {
+                Phase::Paused
+            },
+            name: None,
+            total,
+            received: done,
+            durable: done,
+            speed: 0.0,
+            eta_secs: None,
+            resumable: rec.resumable,
+            live: 0,
+            attempt: 0,
+            spans: coalesce(spans, DETAIL_SPANS),
+        },
+        connections: Vec::new(),
+        avg_speed: 0.0,
     }
 }
 

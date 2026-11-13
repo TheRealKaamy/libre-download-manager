@@ -578,3 +578,35 @@ async fn queues_can_be_renamed_and_deleted_but_not_builtins() {
     assert!(!s.queues.iter().any(|q| q.id == id));
     cleanup(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn watching_a_paused_download_sends_its_saved_map() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("stored-detail");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    let id = add(
+        &h,
+        srv.url("/file/m.bin?size=2MiB&agg_rate=256000&id=mapq"),
+        true,
+        None,
+    )
+    .await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.id == id && p.durable > 0)),
+    )
+    .await;
+    call(&h, Request::Pause { ids: vec![id] }).await;
+    wait_for(&mut rx, |e| matches!(e, Event::Idle(x) if *x == id)).await;
+    call(&h, Request::WatchDetail { id: Some(id) }).await;
+    let Event::Detail(d) = wait_for(&mut rx, |e| matches!(e, Event::Detail(_))).await else {
+        unreachable!()
+    };
+    assert_eq!(d.progress.id, id);
+    assert_eq!(d.progress.phase, Phase::Paused);
+    assert!(d.connections.is_empty());
+    let on_disk: u64 = d.progress.spans.iter().map(|s| s.durable - s.start).sum();
+    assert!(on_disk > 0 && on_disk == d.progress.durable);
+    cleanup(&dir);
+}

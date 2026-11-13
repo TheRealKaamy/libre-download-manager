@@ -415,6 +415,13 @@ impl Host {
                 if let Ok(mut d) = self.detail.lock() {
                     *d = id;
                 }
+                // Not running: send the saved segment map once (for the disk map).
+                if let Some(id) = id
+                    && !self.manager.is_running(id)
+                    && let Some(d) = self.stored_detail(id)?
+                {
+                    self.emit(Event::Detail(d));
+                }
                 self.wake_progress.notify_one();
                 Ok(Reply::Ok)
             }
@@ -523,6 +530,19 @@ impl Host {
                 Ok(Reply::Ok)
             }
         }
+    }
+
+    /// Detail of a download that isn't running, from its journal record.
+    fn stored_detail(&self, id: ItemId) -> ApiResult<Option<DetailView>> {
+        let Some(it) = self.catalog.item(id).map_err(internal)? else {
+            return Ok(None);
+        };
+        let Some(rec) = self.catalog.load(&it.key).map_err(internal)? else {
+            return Ok(None);
+        };
+        let facts = self.catalog.item_facts().map_err(internal)?;
+        let total = facts.get(&id).and_then(|f| f.total);
+        Ok(Some(views::stored_detail(id, &rec, total)))
     }
 
     fn new_key(&self) -> String {
@@ -1099,7 +1119,7 @@ async fn progress_fan_in(host: Arc<Host>) {
                     pv.speed
                 };
                 host.emit(Event::Detail(DetailView {
-                    progress: views::progress_view(*id, &v, slot, 4096),
+                    progress: views::progress_view(*id, &v, slot, views::DETAIL_SPANS),
                     connections: views::connections(&v),
                     avg_speed,
                 }));
