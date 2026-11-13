@@ -79,8 +79,6 @@ fn open_details(h: &mut Harness<'_, RdmApp>) {
     h.run();
     h.key_press(Key::Enter);
     h.run();
-    h.get_by_label_contains("Show details").click();
-    h.run();
     push_detail(4);
     h.run();
 }
@@ -132,6 +130,12 @@ type Scene = fn(&mut Harness<'_, RdmApp>);
 fn scenes() -> Vec<(&'static str, Scene)> {
     vec![
         ("main", |h| park(h)),
+        ("main-titlebar-gnome", |h| {
+            h.state_mut()
+                .set_fake_titlebar(Some(rdm_gui::TitleStyle::Gnome));
+            h.run();
+            park(h);
+        }),
         ("select", |h| {
             h.get_by_label("conference-talk-2026-keynote.mp4").click();
             h.run();
@@ -260,13 +264,24 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.key_press(Key::Delete);
             h.run();
         }),
-        ("dlg-progress", |h| {
-            h.get_by_label("conference-talk-2026-keynote.mp4").click();
-            h.run();
-            h.key_press(Key::Enter);
+        ("dlg-progress", open_details),
+        ("dlg-progress-collapsed", |h| {
+            open_details(h);
+            h.get_by_label_contains("Hide details").click();
             h.run();
         }),
-        ("dlg-progress-details", open_details),
+        ("dlg-progress-limit", |h| {
+            open_details(h);
+            h.get_by_label("Speed limit").click();
+            h.run();
+            h.get_by_label("500 KB/s").click();
+            h.run();
+        }),
+        ("dlg-progress-titlebar", |h| {
+            h.state_mut()
+                .set_fake_titlebar(Some(rdm_gui::TitleStyle::Windows));
+            open_details(h);
+        }),
         ("dlg-progress-connections", |h| {
             open_details(h);
             h.get_by_label("Connections").click();
@@ -287,10 +302,7 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.run();
         }),
         ("dlg-progress-when-done", |h| {
-            h.get_by_label("conference-talk-2026-keynote.mp4").click();
-            h.run();
-            h.key_press(Key::Enter);
-            h.run();
+            open_details(h);
             h.get_by_label("When done").click();
             h.run();
         }),

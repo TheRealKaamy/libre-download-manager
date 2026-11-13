@@ -6,7 +6,7 @@
 )]
 
 mod app;
-mod chrome;
+pub mod chrome;
 mod dialogs;
 pub mod fmt;
 mod list;
@@ -19,6 +19,7 @@ pub mod theme;
 pub mod widgets;
 
 pub use app::{Action, Density, RdmApp};
+pub use chrome::TitleStyle;
 use rdm_ipc::api::Client;
 
 struct Shell {
@@ -31,15 +32,30 @@ impl eframe::App for Shell {
     }
 }
 
+/// GUI options from the host's command line.
+#[derive(Debug, Clone, Default)]
+pub struct GuiOptions {
+    /// Draw title bars inside the windows (debugging on Hyprland); overrides
+    /// `RDM_TITLEBAR`.
+    pub fake_titlebar: Option<TitleStyle>,
+}
+
 /// Run a GUI session until the main window closes.
-pub fn run(client: Box<dyn Client>) -> Result<(), String> {
+pub fn run(client: Box<dyn Client>, gui: GuiOptions) -> Result<(), String> {
+    let fake = gui.fake_titlebar.or_else(|| {
+        std::env::var("RDM_TITLEBAR")
+            .ok()
+            .as_deref()
+            .and_then(TitleStyle::from_key)
+    });
     let opts = eframe::NativeOptions {
         run_and_return: true,
         viewport: egui::ViewportBuilder::default()
             .with_title("rdm")
             .with_app_id("rdm")
             .with_inner_size([1120.0, 700.0])
-            .with_min_inner_size([640.0, 400.0]),
+            .with_min_inner_size([640.0, 400.0])
+            .with_decorations(fake.is_none()),
         ..Default::default()
     };
     eframe::run_native(
@@ -47,9 +63,9 @@ pub fn run(client: Box<dyn Client>) -> Result<(), String> {
         opts,
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
-            Ok(Box::new(Shell {
-                app: RdmApp::new(client),
-            }))
+            let mut app = RdmApp::new(client);
+            app.set_fake_titlebar(fake);
+            Ok(Box::new(Shell { app }))
         }),
     )
     .map_err(|e| e.to_string())

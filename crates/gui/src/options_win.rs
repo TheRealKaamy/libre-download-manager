@@ -28,7 +28,7 @@ pub const QUOTA_KEY: &str = "quota";
 pub const LOADED_KEYS: [&str; 3] = [MAX_TOTAL_KEY, MAX_CONNECTIONS_KEY, QUOTA_KEY];
 
 const PAGES: [(&str, &str); 4] = [
-    (icon::SLIDERS_HORIZONTAL, "General"),
+    (icon::SLIDERS_HORIZONTAL, "Interface"),
     (icon::DOWNLOAD_SIMPLE, "Downloads"),
     (icon::FOLDERS, "Save to"),
     (icon::GAUGE, "Limits"),
@@ -294,28 +294,27 @@ impl RdmApp {
                 self.set_density(d);
             }
         });
-        ui.add_space(theme::SP2);
-        let Some(o) = self.options_win.as_mut() else {
-            return;
-        };
-        let mut n = o.max_total;
-        let changed = controls::row(ui, "At once", |ui| {
-            let c = form::spin(ui, egui::Id::new("opt-total"), &mut n, 1..=32, false, true);
-            ui.label(
-                RichText::new("downloads at the same time, in all")
-                    .color(theme::palette(ui.ctx()).text2),
-            );
-            c
+        controls::row(ui, "Font", |ui| {
+            let cur = self.font;
+            let mut set = None;
+            controls::dropdown(ui, "Font", cur.label(), 240.0, |ui| {
+                for f in crate::theme::UiFont::ALL {
+                    if menu::item(ui, Lead::Radio(cur == f), f.label(), None, true).clicked() {
+                        set = Some(f);
+                    }
+                }
+            });
+            if let Some(f) = set {
+                self.set_font(f);
+            }
         });
         form::hint(
             ui,
             controls::FACT_LABEL_W + theme::SP2,
-            "Counts every running download: started by you or by any queue.",
+            "Inter is the default. Fira Sans was the first one. \u{201c}System font\u{201d} \
+             uses your desktop's font when it has separate regular and bold files, \
+             otherwise Inter.",
         );
-        if changed {
-            o.max_total = n;
-            self.set(MAX_TOTAL_KEY, serde_json::json!(n));
-        }
     }
 
     fn downloads_page(
@@ -370,6 +369,28 @@ impl RdmApp {
         if conns {
             o.max_conns = n;
         }
+        ui.add_space(theme::SP2);
+        let mut total = o.max_total;
+        let total_changed = controls::row(ui, "At once", |ui| {
+            let c = form::spin(
+                ui,
+                egui::Id::new("opt-total"),
+                &mut total,
+                1..=32,
+                false,
+                true,
+            );
+            ui.label(RichText::new("downloads at the same time, in all").color(pal.text2));
+            c
+        });
+        form::hint(
+            ui,
+            indent,
+            "Counts every running download: started by you or by any queue.",
+        );
+        if total_changed {
+            o.max_total = total;
+        }
         let dir = o.default_dir.trim().to_string();
         ui.add_space(theme::SP3);
         form::group(ui, "Windows");
@@ -418,6 +439,9 @@ impl RdmApp {
         }
         if conns {
             self.set(MAX_CONNECTIONS_KEY, serde_json::json!(n));
+        }
+        if total_changed {
+            self.set(MAX_TOTAL_KEY, serde_json::json!(total));
         }
         if apply_dir {
             let cur = self.store.info.as_ref().map(|i| i.default_dir.clone());

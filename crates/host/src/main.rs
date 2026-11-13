@@ -14,6 +14,8 @@ struct Args {
     state_dir: Option<PathBuf>,
     /// Start this queue on launch (`-s`, `/s`).
     start_queue: Option<String>,
+    /// Debug: draw title bars inside the windows (`windows`, `gnome`, `macos`).
+    titlebar: Option<rdm_gui::TitleStyle>,
 }
 
 fn args() -> anyhow::Result<Args> {
@@ -21,6 +23,7 @@ fn args() -> anyhow::Result<Args> {
         headless: false,
         state_dir: None,
         start_queue: None,
+        titlebar: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -33,8 +36,18 @@ fn args() -> anyhow::Result<Args> {
             x if x.starts_with("--start-queue=") => {
                 a.start_queue = Some(x["--start-queue=".len()..].to_string())
             }
+            x if x.starts_with("--titlebar") => {
+                let style = x.strip_prefix("--titlebar=").unwrap_or("windows");
+                a.titlebar = Some(
+                    rdm_gui::TitleStyle::from_key(style)
+                        .context("--titlebar takes windows, gnome or macos")?,
+                );
+            }
             "-h" | "--help" => {
-                println!("usage: rdm [--headless] [--state-dir DIR] [-s | --start-queue[=NAME]]");
+                println!(
+                    "usage: rdm [--headless] [--state-dir DIR] [-s | --start-queue[=NAME]] \
+                     [--titlebar[=windows|gnome|macos]]"
+                );
                 std::process::exit(0);
             }
             other => anyhow::bail!("unknown argument {other:?} (try --help)"),
@@ -100,7 +113,12 @@ fn main() -> anyhow::Result<()> {
         h2.shutdown().await;
     });
     let client = LocalClient::connect(host.clone(), rt.handle());
-    let r = rdm_gui::run(Box::new(client));
+    let r = rdm_gui::run(
+        Box::new(client),
+        rdm_gui::GuiOptions {
+            fake_titlebar: a.titlebar,
+        },
+    );
     rt.block_on(host.shutdown());
     r.map_err(|e| anyhow::anyhow!("{e}"))
 }

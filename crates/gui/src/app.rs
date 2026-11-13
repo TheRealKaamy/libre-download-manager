@@ -124,6 +124,14 @@ pub struct RdmApp {
     pub(crate) speed_hist: VecDeque<(Instant, f64)>,
     /// Speed samples of downloads with an open window (its Speed tab).
     pub(crate) dl_hist: HashMap<ItemId, VecDeque<(Instant, f64)>>,
+    /// Eased live numbers of downloads with an open window.
+    pub(crate) live: HashMap<ItemId, crate::progress_win::Live>,
+    /// UI font (settings `ui.font`).
+    pub(crate) font: crate::theme::UiFont,
+    pending_font: Option<crate::theme::UiFont>,
+    /// Draw a title bar inside every window (debugging on compositors without
+    /// server-side decorations, e.g. Hyprland): `RDM_TITLEBAR` / `--titlebar`.
+    pub(crate) fake_titlebar: Option<crate::chrome::TitleStyle>,
     pub(crate) actions: Vec<Action>,
     pub(crate) now: jiff::Zoned,
     pub(crate) pending_theme: Option<egui::ThemePreference>,
@@ -173,6 +181,7 @@ pub(crate) const SHOW_FILE_INFO_KEY: &str = "downloads.show_file_info";
 pub(crate) const SHOW_PROGRESS_KEY: &str = "downloads.show_progress";
 pub(crate) const SHOW_COMPLETE_KEY: &str = "downloads.show_complete";
 pub(crate) const URL_HISTORY_KEY: &str = "ui.add_url_history";
+pub(crate) const FONT_KEY: &str = "ui.font";
 const URL_HISTORY_MAX: usize = 50;
 const ZOOM_STEPS: [f32; 9] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
 
@@ -242,6 +251,13 @@ impl RdmApp {
             notices: VecDeque::new(),
             speed_hist: VecDeque::new(),
             dl_hist: HashMap::new(),
+            live: HashMap::new(),
+            font: crate::theme::UiFont::default(),
+            pending_font: None,
+            fake_titlebar: std::env::var("RDM_TITLEBAR")
+                .ok()
+                .as_deref()
+                .and_then(crate::chrome::TitleStyle::from_key),
             actions: Vec::new(),
             now: jiff::Zoned::now(),
             pending_theme: None,
@@ -259,6 +275,7 @@ impl RdmApp {
             SHOW_PROGRESS_KEY,
             SHOW_COMPLETE_KEY,
             URL_HISTORY_KEY,
+            FONT_KEY,
         ] {
             app.request(
                 Request::GetSetting { key: key.into() },
@@ -311,6 +328,19 @@ impl RdmApp {
     pub(crate) fn set_theme(&mut self, t: egui::ThemePreference) {
         self.pending_theme = Some(t);
         self.save_setting(THEME_KEY, theme_str(t));
+    }
+
+    pub(crate) fn set_font(&mut self, f: crate::theme::UiFont) {
+        if f != self.font {
+            self.font = f;
+            self.pending_font = Some(f);
+            self.save_setting(FONT_KEY, f.key());
+        }
+    }
+
+    /// Show a title bar inside every window (see [`Self::fake_titlebar`]).
+    pub fn set_fake_titlebar(&mut self, style: Option<crate::chrome::TitleStyle>) {
+        self.fake_titlebar = style;
     }
 
     pub(crate) fn set_density(&mut self, d: Density) {
@@ -519,6 +549,13 @@ impl RdmApp {
                     }
                 }
                 let v = raw.as_str().unwrap_or_default();
+                if key == FONT_KEY
+                    && let Some(f) = crate::theme::UiFont::from_key(v)
+                    && f != self.font
+                {
+                    self.font = f;
+                    self.pending_font = Some(f);
+                }
                 if key == THEME_KEY
                     && std::env::var_os("RDM_THEME").is_none()
                     && let Some(t) = theme_from_str(v)
@@ -1080,6 +1117,10 @@ impl RdmApp {
         if let Some(z) = self.pending_zoom.take() {
             ctx.set_zoom_factor(z);
         }
+        if let Some(f) = self.pending_font.take() {
+            ctx.set_fonts(crate::theme::fonts(f));
+            ctx.request_discard("font changed");
+        }
         self.fill_speed_sample();
         self.now = jiff::Zoned::now();
         self.keyboard(&ctx);
@@ -1090,6 +1131,7 @@ impl RdmApp {
         } else {
             // Menu row across the top; the sidebar runs down the left; toolbar, list
             // and status strip share the rest.
+            self.fake_title_panel(ui, "main", "rdm");
             self.menu_bar(ui);
             if self.sidebar_open {
                 self.sidebar(ui);

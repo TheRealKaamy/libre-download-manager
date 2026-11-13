@@ -134,7 +134,7 @@ pub const SMALL: f32 = 12.5;
 pub const HEADING: f32 = 16.0;
 pub const TITLE: f32 = 18.0;
 
-/// Font family for headings and emphasis (Fira Sans Bold).
+/// Font family for headings and emphasis (the UI font's bold/semibold).
 pub fn bold() -> FontFamily {
     FontFamily::Name("bold".into())
 }
@@ -288,35 +288,132 @@ fn style(p: &Palette, dark: bool) -> Style {
     s
 }
 
-/// Fonts: Fira Sans (OFL, `assets/fonts/OFL.txt`) for text, Phosphor for icons,
-/// egui's bundled fonts as fallback for other scripts.
-pub fn fonts() -> egui::FontDefinitions {
+/// The UI font (Options > Interface > Font; settings key `ui.font`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiFont {
+    /// Inter (SIL OFL 1.1, `assets/fonts/OFL-Inter.txt`): wide, made for screens.
+    #[default]
+    Inter,
+    /// Fira Sans (SIL OFL 1.1, `assets/fonts/OFL-FiraSans.txt`): the first default.
+    FiraSans,
+    /// The desktop's UI font when it ships static Regular + Bold files (Segoe UI on
+    /// Windows; fontconfig's `sans-serif` on Linux); otherwise Inter.
+    System,
+}
+
+impl UiFont {
+    pub const ALL: [UiFont; 3] = [UiFont::Inter, UiFont::FiraSans, UiFont::System];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            UiFont::Inter => "inter",
+            UiFont::FiraSans => "fira",
+            UiFont::System => "system",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.key() == k)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            UiFont::Inter => "Inter",
+            UiFont::FiraSans => "Fira Sans",
+            UiFont::System => "System font",
+        }
+    }
+}
+
+const INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+const INTER_BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+const FIRA_REGULAR: &[u8] = include_bytes!("../assets/fonts/FiraSans-Regular.ttf");
+const FIRA_BOLD: &[u8] = include_bytes!("../assets/fonts/FiraSans-Bold.ttf");
+
+/// True for variable fonts (an `fvar` table): egui draws only their default
+/// instance, so bold would look regular.
+fn is_variable(data: &[u8]) -> bool {
+    let n = data
+        .get(4..6)
+        .map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)
+        .unwrap_or(0);
+    (0..n).any(|i| data.get(12 + 16 * i..16 + 16 * i) == Some(b"fvar".as_slice()))
+}
+
+/// Static regular + bold files of the desktop's UI font, if there are any.
+fn system_font() -> Option<(Vec<u8>, Vec<u8>)> {
+    let read = |p: &std::path::Path| std::fs::read(p).ok().filter(|d| !is_variable(d));
+    #[cfg(windows)]
+    {
+        let dir = std::path::PathBuf::from(std::env::var_os("WINDIR")?).join("Fonts");
+        return Some((
+            read(&dir.join("segoeui.ttf"))?,
+            read(&dir.join("segoeuisb.ttf")).or_else(|| read(&dir.join("segoeuib.ttf")))?,
+        ));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let ask = |pattern: &str| -> Option<std::path::PathBuf> {
+            let out = std::process::Command::new("fc-match")
+                .args(["-f", "%{file}", pattern])
+                .output()
+                .ok()?;
+            let p = String::from_utf8(out.stdout).ok()?;
+            (!p.is_empty()).then(|| p.into())
+        };
+        let r = ask("sans-serif:weight=regular")?;
+        let b = ask("sans-serif:weight=semibold").or_else(|| ask("sans-serif:bold"))?;
+        if r == b {
+            return None;
+        }
+        return Some((read(&r)?, read(&b)?));
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// Fonts: the chosen UI font for text, Phosphor for icons, egui's bundled fonts as
+/// fallback for other scripts.
+pub fn fonts(choice: UiFont) -> egui::FontDefinitions {
     use egui::FontData;
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "fira".into(),
-        std::sync::Arc::new(FontData::from_static(include_bytes!(
-            "../assets/fonts/FiraSans-Regular.ttf"
-        ))),
-    );
-    fonts.font_data.insert(
-        "fira-bold".into(),
-        std::sync::Arc::new(FontData::from_static(include_bytes!(
-            "../assets/fonts/FiraSans-Bold.ttf"
-        ))),
-    );
+    let (regular, bold_data): (FontData, FontData) = match choice {
+        UiFont::FiraSans => (
+            FontData::from_static(FIRA_REGULAR),
+            FontData::from_static(FIRA_BOLD),
+        ),
+        UiFont::System => match system_font() {
+            Some((r, b)) => (FontData::from_owned(r), FontData::from_owned(b)),
+            None => (
+                FontData::from_static(INTER_REGULAR),
+                FontData::from_static(INTER_BOLD),
+            ),
+        },
+        UiFont::Inter => (
+            FontData::from_static(INTER_REGULAR),
+            FontData::from_static(INTER_BOLD),
+        ),
+    };
+    fonts
+        .font_data
+        .insert("ui".into(), std::sync::Arc::new(regular));
+    fonts
+        .font_data
+        .insert("ui-bold".into(), std::sync::Arc::new(bold_data));
     let fallback: Vec<String> = fonts
         .families
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    let mut prop = vec!["fira".to_string()];
+    let mut prop = vec!["ui".to_string()];
     prop.extend(fallback.iter().cloned());
     fonts.families.insert(FontFamily::Proportional, prop);
-    let mut b = vec!["fira-bold".to_string()];
+    let mut b = vec!["ui-bold".to_string()];
     b.extend(fallback);
     fonts.families.insert(bold(), b);
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    // The bundled Inter has no private-use glyphs (removed when it was
+    // instanced), so Phosphor's icons there aren't shadowed.
     if let Some(b) = fonts.families.get_mut(&bold()) {
         b.insert(1, "phosphor".into());
     }
@@ -337,7 +434,7 @@ pub fn install(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(installed_id(), true));
     // The app handles Ctrl +/−/0 itself (fixed steps, remembered across restarts).
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
-    ctx.set_fonts(fonts());
+    ctx.set_fonts(fonts(UiFont::default()));
     ctx.set_style_of(Theme::Dark, style(&DARK, true));
     ctx.set_style_of(Theme::Light, style(&LIGHT, false));
 }
@@ -355,6 +452,12 @@ mod tests {
             p.bg_raised,
             p.menu_hover,
         ]
+    }
+
+    #[test]
+    fn bundled_fonts_are_static() {
+        assert!(!is_variable(INTER_REGULAR) && !is_variable(INTER_BOLD));
+        assert!(!is_variable(FIRA_REGULAR));
     }
 
     #[test]

@@ -21,6 +21,35 @@ pub fn size(b: u64) -> String {
     }
 }
 
+/// Like [`size`] but always with two decimals (a live counter that visibly moves).
+pub fn size_precise(b: u64) -> String {
+    const U: [&str; 6] = ["B", "kB", "MB", "GB", "TB", "PB"];
+    if b < 1000 {
+        return format!("{b} B");
+    }
+    let mut v = b as f64;
+    let mut i = 0;
+    while v >= 1000.0 && i < U.len() - 1 {
+        v /= 1000.0;
+        i += 1;
+    }
+    format!("{v:.2} {}", U[i])
+}
+
+/// "12 s", "1 min 05 s", "2 h 03 min", "3 days 4 h".
+pub fn eta_words(secs: u64) -> String {
+    let (d, h, m, s) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
+    if d > 0 {
+        format!("{d} {} {h} h", if d == 1 { "day" } else { "days" })
+    } else if h > 0 {
+        format!("{h} h {m:02} min")
+    } else if m > 0 {
+        format!("{m} min {s:02} s")
+    } else {
+        format!("{s} s")
+    }
+}
+
 pub fn speed(bps: f64) -> String {
     if !bps.is_finite() || bps < 1.0 {
         return "—".into();
@@ -111,6 +140,10 @@ mod tests {
         assert_eq!(eta(725), "12:05");
         assert_eq!(eta(3723), "1:02:03");
         assert_eq!(eta(3 * 86_400 + 4 * 3600), "3 d 4 h");
+        assert_eq!(eta_words(42), "42 s");
+        assert_eq!(eta_words(65), "1 min 05 s");
+        assert_eq!(eta_words(7380), "2 h 03 min");
+        assert_eq!(size_precise(67_041_000), "67.04 MB");
     }
 
     #[test]

@@ -191,6 +191,19 @@ pub fn spin(
     pad: bool,
     enabled: bool,
 ) -> bool {
+    spin_h(ui, id, value, range, pad, enabled, theme::CONTROL_H + 4.0)
+}
+
+/// [`spin`] with a custom height (native dialogs use push-button height).
+pub fn spin_h(
+    ui: &mut Ui,
+    id: Id,
+    value: &mut u32,
+    range: RangeInclusive<u32>,
+    pad: bool,
+    enabled: bool,
+    h: f32,
+) -> bool {
     let pal = theme::palette(ui.ctx());
     let show = |v: u32| {
         if pad {
@@ -201,10 +214,20 @@ pub fn spin(
     };
     let digits = show(*range.end()).len().max(2) as f32;
     let field_w = 20.0 + digits * 9.0;
-    let btn = theme::CONTROL_H;
-    let h = theme::CONTROL_H + 4.0;
+    let btn = h - 4.0;
     let (rect, _) = ui.allocate_exact_size(vec2(field_w + 2.0 * btn, h), Sense::hover());
-    let radius = CornerRadius::same(theme::RADIUS_CONTROL);
+    // Push-button height = the native dialog style: smaller corners, real border.
+    let native = h <= 32.0;
+    let radius = CornerRadius::same(if native {
+        super::native::RADIUS
+    } else {
+        theme::RADIUS_CONTROL
+    });
+    let edge = if native {
+        super::native::border(pal)
+    } else {
+        pal.hairline
+    };
     let focused = ui.ctx().memory(|m| m.has_focus(id));
     ui.painter().rect(
         rect,
@@ -213,7 +236,7 @@ pub fn spin(
         if focused {
             Stroke::new(1.5, pal.accent_b)
         } else {
-            Stroke::new(1.0, pal.hairline)
+            Stroke::new(1.0, edge)
         },
         egui::StrokeKind::Inside,
     );

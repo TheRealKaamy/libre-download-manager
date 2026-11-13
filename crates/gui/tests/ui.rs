@@ -39,10 +39,14 @@ fn three() -> Snapshot {
 }
 
 fn harness(snap: Snapshot) -> (Harness<'static, RdmApp>, Fake) {
+    harness_sized(snap, egui::vec2(1200.0, 700.0))
+}
+
+fn harness_sized(snap: Snapshot, size: egui::Vec2) -> (Harness<'static, RdmApp>, Fake) {
     let fake = Fake::new(snap);
     let app = RdmApp::new(Box::new(fake.clone()));
     let mut h = Harness::builder()
-        .with_size(egui::vec2(1200.0, 700.0))
+        .with_size(size)
         .build_ui_state(|ui, app: &mut RdmApp| app.frame(ui), app);
     h.run();
     (h, fake)
@@ -317,20 +321,26 @@ fn zoom_keys_step_and_are_saved() {
 
 #[test]
 fn enter_on_an_unfinished_download_opens_its_progress_window() {
-    let (mut h, f) = harness(three());
+    // Tall enough for the whole download window (embedded in tests).
+    let (mut h, f) = harness_sized(three(), egui::vec2(1200.0, 960.0));
     // Newest first: c.mp4 (downloading) is the first row.
     h.key_press(Key::ArrowDown);
     h.run();
     h.key_press(Key::Enter);
     h.run();
     assert_eq!(h.state().progress_windows(), vec![3]);
-    h.get_by_label_contains("Downloaded: 400 B  (40.0%)");
-    h.get_by_label_contains("Show details").click();
-    h.run();
+    // The counter moves on between samples (1 MB/s in the fixture), so only the row.
+    h.get_by_label_contains("Downloaded:");
+    h.get_by_label_contains("File size: 1.00 kB");
     assert!(
         sent(&f).contains(&Request::WatchDetail { id: Some(3) }),
-        "details ask the host for connections"
+        "details are open by default and ask the host for connections"
     );
+    h.get_by_label_contains("Hide details").click();
+    h.run();
+    assert!(sent(&f).contains(&Request::WatchDetail { id: None }));
+    h.get_by_label_contains("Show details").click();
+    h.run();
     h.get_by_label("Cancel").click();
     h.run();
     assert!(sent(&f).contains(&Request::Pause { ids: vec![3] }));
@@ -542,8 +552,6 @@ fn detail_tabs_switch_and_show_the_disk_map_legend() {
     h.run();
     h.key_press(Key::Enter);
     h.run();
-    h.get_by_label_contains("Show details").click();
-    h.run();
     h.get_by_label("Disk map");
     h.get_by_label("Connections").click();
     h.run();
@@ -657,12 +665,13 @@ fn options_apply_right_away() {
     h.run();
     assert!(sent(&f).iter().any(|r| matches!(r,
         Request::GetSetting { key } if key == "downloads.max_total")));
-    h.get_by_label("Increase").click();
+    h.query_all_by_label("Downloads").last().unwrap().click();
+    h.run();
+    // Connections, then downloads at once.
+    h.query_all_by_label("Increase").nth(1).unwrap().click();
     h.run();
     assert!(sent(&f).iter().any(|r| matches!(r,
         Request::SetSetting { key, value } if key == "downloads.max_total" && value == &serde_json::json!(5))));
-    h.query_all_by_label("Downloads").last().unwrap().click();
-    h.run();
     h.get_by_label("Ask where to save before downloading")
         .click();
     h.run();
@@ -678,4 +687,38 @@ fn options_apply_right_away() {
     h.key_press(Key::Escape);
     h.run();
     assert!(h.query_by_label("Limits").is_none(), "Esc closes Options");
+}
+
+#[test]
+fn font_choice_is_saved() {
+    let (mut h, f) = harness(three());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    h.run();
+    // The caption and the drop-down share the label; the drop-down comes last.
+    h.query_all_by_label("Font").last().unwrap().click();
+    h.run();
+    h.get_by_label("Fira Sans").click();
+    h.run();
+    assert!(sent(&f).iter().any(|r| matches!(r,
+        Request::SetSetting { key, value } if key == "ui.font" && value == &serde_json::json!("fira"))));
+}
+
+#[test]
+fn speed_limit_from_the_download_window() {
+    let (mut h, f) = harness(three());
+    h.key_press(Key::ArrowDown);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    h.get_by_label("Speed limit").click();
+    h.run();
+    h.get_by_label("1 MB/s").click();
+    h.run();
+    assert!(sent(&f).contains(&Request::SetSpeedLimit {
+        id: 3,
+        limit: Some(1_000_000)
+    }));
+    h.get_by_label("Limit this download to").click();
+    h.run();
+    assert!(sent(&f).contains(&Request::SetSpeedLimit { id: 3, limit: None }));
 }

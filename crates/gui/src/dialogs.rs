@@ -339,15 +339,19 @@ impl RdmApp {
         let fit = !spec.resizable;
         let has_footer = spec.footer;
         let mut content = Some(content);
+        let title_h = self.fake_titlebar.map_or(0.0, |t| t.height());
+        let title = spec.title.clone();
         let needed = if self.window_mode == WindowMode::Inline {
             let Some(ui) = inline.take() else {
                 return;
             };
             self.inline_size = Some(size);
+            self.fake_title_panel(ui, &format!("{id:?}"), &title);
             egui::CentralPanel::default()
                 .frame(frame)
                 .show(ui, |ui| body(self, ui, &mut content, has_footer))
                 .inner
+                + title_h
         } else {
             let builder = egui::ViewportBuilder::default()
                 .with_title(spec.title)
@@ -355,22 +359,28 @@ impl RdmApp {
                 .with_inner_size(size)
                 .with_min_inner_size(if fit { size } else { spec.size })
                 .with_resizable(spec.resizable)
-                .with_maximize_button(spec.resizable);
+                .with_maximize_button(spec.resizable)
+                // The debug title bar replaces the system's (where there is one).
+                .with_decorations(self.fake_titlebar.is_none());
             let embedded = ctx.embed_viewports();
             ctx.show_viewport_immediate(id, builder, |ui, _| {
                 if embedded {
-                    // In-window fallback (tests): lay out at the window's size.
-                    frame.show(ui, |ui| {
-                        ui.set_width(size.x - 2.0 * MARGIN);
-                        ui.set_height(size.y - 2.0 * MARGIN);
-                        body(self, ui, &mut content, has_footer);
-                    });
-                    size.y
+                    // In-window fallback (tests): lay out at the window's size, and
+                    // fit the height to the content like a real window.
+                    frame
+                        .show(ui, |ui| {
+                            ui.set_width(size.x - 2.0 * MARGIN);
+                            ui.set_height(size.y - 2.0 * MARGIN);
+                            body(self, ui, &mut content, has_footer)
+                        })
+                        .inner
                 } else {
+                    self.fake_title_panel(ui, &format!("{id:?}"), &title);
                     egui::CentralPanel::default()
                         .frame(frame)
                         .show(ui, |ui| body(self, ui, &mut content, has_footer))
                         .inner
+                        + title_h
                 }
             })
         };
