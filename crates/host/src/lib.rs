@@ -7,6 +7,7 @@
 
 pub mod host;
 pub mod local;
+pub mod scheduler;
 pub mod views;
 
 pub use host::{Host, HostConfig};

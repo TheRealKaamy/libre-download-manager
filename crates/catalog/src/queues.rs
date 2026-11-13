@@ -401,6 +401,17 @@ impl Catalog {
         Ok(())
     }
 
+    /// Rename a custom queue (built-in names are fixed).
+    pub fn rename_queue(&self, id: i64, name: &str) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE queues SET name = ?2 WHERE id = ?1 AND builtin = 0",
+            params![id, name],
+        )
+        .map_err(st)?;
+        Ok(())
+    }
+
     /// Delete a custom queue (built-in ones are kept). Items stay in the list.
     pub fn delete_queue(&self, id: i64) -> Result<()> {
         let conn = self.lock()?;

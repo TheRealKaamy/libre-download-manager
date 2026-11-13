@@ -24,11 +24,17 @@ use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tracing::{info, warn};
 use url::Url;
 
+use crate::scheduler::{self, SyncNext, Timers};
 use crate::views::{self, LIST_SPANS};
 
 /// Settings key: how many downloads may run at once (default 4).
 pub const MAX_TOTAL_KEY: &str = "downloads.max_total";
 pub const DEFAULT_MAX_TOTAL: u32 = 4;
+/// Settings key: download folder used when no category folder applies (overrides
+/// [`HostConfig::default_dir`]).
+pub const DEFAULT_DIR_KEY: &str = "downloads.default_dir";
+/// Settings key: connections per download (1 to 32; site rules may lower it).
+pub const MAX_CONNECTIONS_KEY: &str = "downloads.max_connections";
 /// Progress fan-in period (≤ 4 Hz).
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
@@ -56,6 +62,10 @@ pub struct Host {
     detail: Mutex<Option<ItemId>>,
     wake_progress: Notify,
     quit: Notify,
+    pub(crate) timers: Mutex<Timers>,
+    pub(crate) sched_wake: Notify,
+    /// Next start time last published per queue (unix seconds).
+    published_next: Mutex<HashMap<QueueId, Option<i64>>>,
 }
 
 impl std::fmt::Debug for Host {
@@ -122,9 +132,13 @@ impl Host {
             detail: Mutex::new(None),
             wake_progress: Notify::new(),
             quit: Notify::new(),
+            timers: Mutex::new(Timers::default()),
+            sched_wake: Notify::new(),
+            published_next: Mutex::new(HashMap::new()),
         });
         tokio::spawn(manager_events(host.clone()));
         tokio::spawn(progress_fan_in(host.clone()));
+        tokio::spawn(scheduler::run(host.clone()));
         host
     }
 
@@ -154,8 +168,28 @@ impl Host {
         HostInfo {
             version: env!("CARGO_PKG_VERSION").into(),
             protocol: rdm_ipc::PROTOCOL_VERSION,
-            default_dir: self.cfg.default_dir.to_string_lossy().into_owned(),
+            default_dir: self.default_dir().to_string_lossy().into_owned(),
         }
+    }
+
+    /// The download folder setting, else the configured one.
+    fn default_dir(&self) -> PathBuf {
+        self.catalog
+            .setting::<String>(DEFAULT_DIR_KEY)
+            .ok()
+            .flatten()
+            .filter(|d| !d.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.cfg.default_dir.clone())
+    }
+
+    /// Base policy with the user's settings applied.
+    fn policy(&self) -> Policy {
+        let mut p = self.cfg.policy.clone();
+        if let Ok(Some(n)) = self.catalog.setting::<u32>(MAX_CONNECTIONS_KEY) {
+            p.max_connections = n.clamp(1, 32);
+        }
+        p
     }
 
     /// Pause everything and wait (bounded) until downloads have committed.
@@ -208,6 +242,43 @@ impl Host {
         self.sessions.lock().is_ok_and(|s| s.contains_key(&q))
     }
 
+    pub(crate) fn is_queue_running(&self, q: QueueId) -> bool {
+        self.session_running(q)
+    }
+
+    /// When the queue starts next by itself (unix seconds); none while it runs.
+    fn next_start(&self, q: QueueId) -> Option<i64> {
+        if self.session_running(q) {
+            return None;
+        }
+        self.timers
+            .lock()
+            .ok()
+            .and_then(|t| t.next_for(q).map(|z| z.timestamp().as_second()))
+    }
+
+    /// Publish queues whose next start time changed since the last publish.
+    pub(crate) fn emit_queues_if_next_changed(&self) {
+        let Ok(rows) = self.catalog.queues() else {
+            return;
+        };
+        let mut changed = Vec::new();
+        if let Ok(mut last) = self.published_next.lock() {
+            last.retain(|id, _| rows.iter().any(|q| q.id == *id));
+            for q in &rows {
+                let n = self.next_start(q.id);
+                // Unseen queues count as "no next start": nothing to announce.
+                if last.get(&q.id).copied().flatten() != n {
+                    last.insert(q.id, n);
+                    changed.push(q.id);
+                }
+            }
+        }
+        for id in changed {
+            self.emit_queue(id);
+        }
+    }
+
     fn queue_view(&self, id: QueueId) -> ApiResult<Option<QueueView>> {
         let rows = self.catalog.queues().map_err(internal)?;
         let Some(row) = rows.into_iter().find(|q| q.id == id) else {
@@ -218,6 +289,7 @@ impl Host {
             &row,
             self.session_running(id),
             items,
+            self.next_start(id),
         )))
     }
 
@@ -256,7 +328,12 @@ impl Host {
         let mut queues = Vec::new();
         for q in self.catalog.queues().map_err(internal)? {
             let items = self.catalog.queue_items(q.id).map_err(internal)?;
-            queues.push(views::queue_view(&q, self.session_running(q.id), items));
+            queues.push(views::queue_view(
+                &q,
+                self.session_running(q.id),
+                items,
+                self.next_start(q.id),
+            ));
         }
         let categories = self
             .catalog
@@ -350,6 +427,17 @@ impl Host {
                     QueueKind::Download => "download",
                     QueueKind::Sync => "sync",
                 };
+                if self
+                    .catalog
+                    .queue_by_name(name)
+                    .map_err(internal)?
+                    .is_some()
+                {
+                    return Err(err(
+                        ErrorCode::Conflict,
+                        format!("a queue named \u{201c}{name}\u{201d} already exists"),
+                    ));
+                }
                 let id = self
                     .catalog
                     .create_queue(name, kind)
@@ -359,9 +447,21 @@ impl Host {
             }
             Request::UpdateQueue { id, patch } => self.update_queue(id, patch).map(|_| Reply::Ok),
             Request::DeleteQueue { id } => {
+                let row = self.queue_row(id)?;
+                if row.builtin {
+                    return Err(err(
+                        ErrorCode::InvalidRequest,
+                        "built-in queues can't be deleted",
+                    ));
+                }
+                let items = self.catalog.queue_items(id).map_err(internal)?;
                 self.stop_queue(id);
                 self.catalog.delete_queue(id).map_err(internal)?;
                 self.emit(Event::QueueRemoved(id));
+                for it in items {
+                    self.emit_item(it);
+                }
+                self.sched_wake.notify_one();
                 Ok(Reply::Ok)
             }
             Request::StartQueue { id } => self.start_queue(id).map(|_| Reply::Ok),
@@ -401,6 +501,11 @@ impl Host {
                     .unwrap_or(serde_json::Value::Null),
             )),
             Request::SetSetting { key, value } => {
+                if key == MAX_CONNECTIONS_KEY
+                    && !value.as_u64().is_some_and(|n| (1..=32).contains(&n))
+                {
+                    return Err(err(ErrorCode::InvalidRequest, "expected 1 to 32"));
+                }
                 if key == MAX_TOTAL_KEY {
                     let n = value
                         .as_u64()
@@ -433,7 +538,7 @@ impl Host {
             .filter(|r| !r.is_empty())
             .map(|r| vec![("Referer".to_string(), r)])
             .unwrap_or_default();
-        let p = rdm_core::download::probe(&url, &headers, &self.cfg.policy)
+        let p = rdm_core::download::probe(&url, &headers, &self.policy())
             .await
             .map_err(|e| err(ErrorCode::Network, e.to_string()))?;
         let rules = self
@@ -448,7 +553,7 @@ impl Host {
             final_url: p.final_url.to_string(),
             dest_dir: rules
                 .folder
-                .unwrap_or_else(|| self.cfg.default_dir.clone())
+                .unwrap_or_else(|| self.default_dir())
                 .to_string_lossy()
                 .into_owned(),
             file_name: p.file_name,
@@ -484,7 +589,7 @@ impl Host {
             .as_deref()
             .map(PathBuf::from)
             .or(rules.folder)
-            .unwrap_or_else(|| self.cfg.default_dir.clone());
+            .unwrap_or_else(|| self.default_dir());
 
         let existing = self
             .catalog
@@ -585,9 +690,10 @@ impl Host {
         if it.status == CatStatus::Completed {
             return Ok(());
         }
+        let base = self.policy();
         let policy = Policy {
-            max_attempts: self.cfg.policy.max_attempts.max(1),
-            ..self.cfg.policy.clone()
+            max_attempts: base.max_attempts.max(1),
+            ..base
         };
         self.manager
             .start(it, SchedKind::Download, &policy, Origin::Manual);
@@ -704,14 +810,28 @@ impl Host {
         }
     }
 
-    fn start_queue(self: &Arc<Self>, id: QueueId) -> ApiResult<()> {
-        let row = self
-            .catalog
+    fn queue_row(&self, id: QueueId) -> ApiResult<rdm_catalog::queues::QueueRow> {
+        self.catalog
             .queues()
             .map_err(internal)?
             .into_iter()
             .find(|q| q.id == id)
-            .ok_or_else(|| not_found("queue", id))?;
+            .ok_or_else(|| not_found("queue", id))
+    }
+
+    fn start_queue(self: &Arc<Self>, id: QueueId) -> ApiResult<()> {
+        self.start_queue_at(id, None)
+    }
+
+    /// Start (or top up) a queue run. The queue's stop time applies to every run;
+    /// `window_start` is the start of a synchronization window this pass continues
+    /// (the stop time counts from there), `None` for a new run.
+    pub(crate) fn start_queue_at(
+        self: &Arc<Self>,
+        id: QueueId,
+        window_start: Option<jiff::Zoned>,
+    ) -> ApiResult<()> {
+        let row = self.queue_row(id)?;
         // Items the user paused rejoin when the queue is (re)started.
         for item in self.catalog.queue_items(id).map_err(internal)? {
             if let Ok(Some(it)) = self.catalog.item(item)
@@ -740,12 +860,28 @@ impl Host {
             },
         );
         drop(sessions);
+        let pass_start = jiff::Zoned::now();
+        let window_start = window_start.unwrap_or_else(|| pass_start.clone());
+        let sch = scheduler::schedule_of(row.schedule_json.as_deref());
+        let stop_at = sch
+            .as_ref()
+            .and_then(|s| s.stop_after(&window_start))
+            .map(|t| std::time::Instant::now() + pass_start.duration_until(&t).unsigned_abs());
         let opts = RunOptions {
             manager: Some(self.manager.clone()),
+            stop_at,
+            policy: Policy {
+                max_attempts: 1,
+                ..self.policy()
+            },
             ..RunOptions::default()
         };
         let me = self.clone();
         let name = row.name.clone();
+        let sync = row.kind == "sync";
+        if let Ok(mut t) = self.timers.lock() {
+            t.sync.remove(&id);
+        }
         tokio::spawn(async move {
             let r = run_queue_with(me.catalog.clone(), &name, opts, stop_rx, ctl_rx).await;
             if let Ok(mut s) = me.sessions.lock() {
@@ -753,20 +889,42 @@ impl Host {
             }
             match r {
                 Ok(sum) if sum.finished_naturally => {
-                    me.emit(Event::Notice {
-                        level: NoticeLevel::Info,
-                        text: format!("Queue \u{201c}{name}\u{201d} finished"),
-                        item: None,
-                    });
+                    // Synchronization repeats inside its window.
+                    let next = sync
+                        .then(|| me.catalog.queues().ok())
+                        .flatten()
+                        .and_then(|rows| rows.into_iter().find(|q| q.id == id))
+                        .and_then(|q| scheduler::schedule_of(q.schedule_json.as_deref()))
+                        .and_then(|s| s.next_sync(&pass_start, &window_start));
+                    match next {
+                        Some(at) => {
+                            if let Ok(mut t) = me.timers.lock() {
+                                t.sync.insert(id, SyncNext { at, window_start });
+                            }
+                            me.sched_wake.notify_one();
+                        }
+                        None => me.emit(Event::Notice {
+                            level: NoticeLevel::Info,
+                            text: format!(
+                                "Queue \u{201c}{}\u{201d} finished",
+                                views::queue_display_name(&name)
+                            ),
+                            item: None,
+                        }),
+                    }
                 }
                 Ok(_) => {}
                 Err(e) => me.emit(Event::Notice {
                     level: NoticeLevel::Error,
-                    text: format!("Queue \u{201c}{name}\u{201d} stopped: {e}"),
+                    text: format!(
+                        "Queue \u{201c}{}\u{201d} stopped: {e}",
+                        views::queue_display_name(&name)
+                    ),
                     item: None,
                 }),
             }
             me.emit_queue(id);
+            me.sched_wake.notify_one();
         });
         self.emit_queue(id);
         self.wake_progress.notify_one();
@@ -789,11 +947,33 @@ impl Host {
             .into_iter()
             .find(|q| q.id == id)
             .ok_or_else(|| not_found("queue", id))?;
-        if p.name.is_some() {
-            return Err(err(
-                ErrorCode::Unsupported,
-                "renaming queues isn't available yet",
-            ));
+        if let Some(n) = &p.name {
+            let n = n.trim();
+            if n != row.name {
+                if row.builtin {
+                    return Err(err(
+                        ErrorCode::InvalidRequest,
+                        "built-in queues can't be renamed",
+                    ));
+                }
+                if n.is_empty() {
+                    return Err(err(ErrorCode::InvalidRequest, "a queue needs a name"));
+                }
+                if self.session_running(id) {
+                    return Err(err(
+                        ErrorCode::Conflict,
+                        "stop the queue before renaming it",
+                    ));
+                }
+                if self.catalog.queue_by_name(n).map_err(internal)?.is_some() {
+                    return Err(err(
+                        ErrorCode::Conflict,
+                        format!("a queue named \u{201c}{n}\u{201d} already exists"),
+                    ));
+                }
+                self.catalog.rename_queue(id, n).map_err(internal)?;
+                row.name = n.to_string();
+            }
         }
         if let Some(n) = p.max_parallel {
             row.max_parallel = n.clamp(1, 64);
@@ -807,8 +987,14 @@ impl Host {
         if let Some(a) = p.actions {
             row.actions_json = a.to_string();
         }
+        if let Some(s) = &row.schedule_json
+            && serde_json::from_str::<rdm_sched::schedule::Schedule>(s).is_err()
+        {
+            return Err(err(ErrorCode::InvalidRequest, "not a valid schedule"));
+        }
         self.catalog.update_queue(&row).map_err(internal)?;
         self.emit_queue(id);
+        self.sched_wake.notify_one();
         Ok(())
     }
 

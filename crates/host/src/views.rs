@@ -75,7 +75,21 @@ pub fn item_view(it: &Item, facts: Option<&ItemFacts>, queue: Option<i64>) -> It
     }
 }
 
-pub fn queue_view(q: &QueueRow, running: bool, items: Vec<i64>) -> QueueView {
+/// Built-in queues are stored as `main`/`sync`; user-facing text uses words.
+pub fn queue_display_name(name: &str) -> &str {
+    match name {
+        "main" => "Main queue",
+        "sync" => "Synchronization",
+        n => n,
+    }
+}
+
+pub fn queue_view(
+    q: &QueueRow,
+    running: bool,
+    items: Vec<i64>,
+    next_start_unix: Option<i64>,
+) -> QueueView {
     QueueView {
         id: q.id,
         name: q.name.clone(),
@@ -94,6 +108,7 @@ pub fn queue_view(q: &QueueRow, running: bool, items: Vec<i64>) -> QueueView {
         actions: serde_json::from_str(&q.actions_json).unwrap_or(serde_json::Value::Array(vec![])),
         running,
         items,
+        next_start_unix,
     }
 }
 

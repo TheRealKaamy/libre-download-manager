@@ -145,6 +145,10 @@ pub struct QueueView {
     /// Items in queue order.
     #[serde(default)]
     pub items: Vec<ItemId>,
+    /// When the queue starts next by itself (scheduled start or the next
+    /// synchronization pass), unix seconds; `None` while it runs or unscheduled.
+    #[serde(default)]
+    pub next_start_unix: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

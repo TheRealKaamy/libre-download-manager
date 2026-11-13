@@ -532,6 +532,7 @@ pub(crate) mod tests {
                 actions: serde_json::json!([]),
                 running: false,
                 items: vec![],
+                next_start_unix: None,
             }],
             categories: vec![],
             progress: vec![],

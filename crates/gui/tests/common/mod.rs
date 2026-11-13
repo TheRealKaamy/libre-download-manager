@@ -133,6 +133,7 @@ pub fn queue(id: i64, name: &str, kind: QueueKind, builtin: bool) -> QueueView {
         actions: serde_json::json!([]),
         running: false,
         items: vec![],
+        next_start_unix: None,
     }
 }
 

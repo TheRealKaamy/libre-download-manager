@@ -399,3 +399,182 @@ async fn overwrite_replaces_the_existing_file() {
     assert!(!dir.join("o (1).bin").exists(), "no numbered copy");
     cleanup(&dir);
 }
+
+/// Schedule JSON (rdm_sched::schedule::Schedule) starting daily at `start` and
+/// optionally stopping at `stop`.
+fn schedule(
+    start: Option<jiff::civil::Time>,
+    stop: Option<jiff::civil::Time>,
+) -> serde_json::Value {
+    let s = rdm_sched::schedule::Schedule {
+        start: start.map(|t| (t, rdm_sched::schedule::Days::Daily)),
+        stop,
+        sync_every: None,
+    };
+    serde_json::to_value(s).unwrap()
+}
+
+/// A time of day `secs` from now (whole seconds; tests near midnight are rare and
+/// would only wait a day for the "daily" start, which the 30 s cap turns into a
+/// failure rather than a hang).
+fn in_secs(secs: i64) -> jiff::civil::Time {
+    let t = jiff::Zoned::now()
+        .checked_add(jiff::SignedDuration::from_secs(secs))
+        .unwrap();
+    jiff::civil::time(t.hour(), t.minute(), t.second(), 0)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scheduler_starts_a_queue_at_its_start_time() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("sched-start");
+    let h = host(&dir);
+    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+        panic!()
+    };
+    let main = s.queues.iter().find(|q| q.name == "main").unwrap().id;
+    let mut rx = h.subscribe();
+    let id = add(
+        &h,
+        srv.url("/file/t.bin?size=128KiB&rate=1MB"),
+        false,
+        Some(main),
+    )
+    .await;
+    call(
+        &h,
+        Request::UpdateQueue {
+            id: main,
+            patch: rdm_ipc::api::QueuePatch {
+                schedule: Some(Some(schedule(Some(in_secs(2)), None))),
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    // The view announces the next start, then the queue runs by itself.
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::QueueChanged(q) if q.id == main && q.next_start_unix.is_some()),
+    )
+    .await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::QueueChanged(q) if q.id == main && q.running),
+    )
+    .await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Finished { id: f, by_queue: true } if *f == id),
+    )
+    .await;
+    assert_eq!(status(&h, id).await, ItemStatus::Completed);
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_time_pauses_a_running_queue() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("sched-stop");
+    let h = host(&dir);
+    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+        panic!()
+    };
+    let main = s.queues.iter().find(|q| q.name == "main").unwrap().id;
+    let mut rx = h.subscribe();
+    let id = add(
+        &h,
+        // ~16 s at this rate: still running when the stop time comes.
+        srv.url("/file/st.bin?size=4MiB&agg_rate=256000&id=stopq"),
+        false,
+        Some(main),
+    )
+    .await;
+    call(
+        &h,
+        Request::UpdateQueue {
+            id: main,
+            patch: rdm_ipc::api::QueuePatch {
+                schedule: Some(Some(schedule(None, Some(in_secs(3))))),
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    // A manual start honors the stop time too.
+    call(&h, Request::StartQueue { id: main }).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::QueueChanged(q) if q.id == main && q.running),
+    )
+    .await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::QueueChanged(q) if q.id == main && !q.running),
+    )
+    .await;
+    let st = status(&h, id).await;
+    assert!(
+        matches!(st, ItemStatus::Paused | ItemStatus::Queued),
+        "stopped, not finished: {st:?}"
+    );
+    assert!(h.manager().running_ids().is_empty());
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queues_can_be_renamed_and_deleted_but_not_builtins() {
+    let dir = tmpdir("queue-edit");
+    let h = host(&dir);
+    let Reply::QueueCreated(id) = call(
+        &h,
+        Request::CreateQueue {
+            name: "nightly".into(),
+            kind: rdm_ipc::api::QueueKind::Download,
+        },
+    )
+    .await
+    else {
+        panic!()
+    };
+    let dup = h
+        .handle(Request::CreateQueue {
+            name: "nightly".into(),
+            kind: rdm_ipc::api::QueueKind::Download,
+        })
+        .await;
+    assert!(dup.is_err(), "names are unique");
+    call(
+        &h,
+        Request::UpdateQueue {
+            id,
+            patch: rdm_ipc::api::QueuePatch {
+                name: Some("weekend".into()),
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+        panic!()
+    };
+    assert!(s.queues.iter().any(|q| q.id == id && q.name == "weekend"));
+    let main = s.queues.iter().find(|q| q.name == "main").unwrap().id;
+    assert!(h.handle(Request::DeleteQueue { id: main }).await.is_err());
+    let bad = h
+        .handle(Request::UpdateQueue {
+            id,
+            patch: rdm_ipc::api::QueuePatch {
+                schedule: Some(Some(serde_json::json!({"start": "soon"}))),
+                ..Default::default()
+            },
+        })
+        .await;
+    assert!(bad.is_err(), "schedules are validated");
+    call(&h, Request::DeleteQueue { id }).await;
+    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+        panic!()
+    };
+    assert!(!s.queues.iter().any(|q| q.id == id));
+    cleanup(&dir);
+}
