@@ -104,12 +104,41 @@ pub fn cells(total: u64, spans: &[Span], done: u64, n: usize) -> (Vec<Cell>, Cou
     (cells, counts)
 }
 
+/// Block layout inside a rect.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Layout {
+    pub cols: usize,
+    pub rows: usize,
+    /// Block width and height (the width stretches so the last column ends flush).
+    pub cw: f32,
+    pub ch: f32,
+}
+
+/// Smallest and largest block height.
+const MIN_CELL: f32 = 6.0;
+const MAX_CELL: f32 = 14.0;
+
+/// The layout for `rect`. Rows are a power of two (32, 16, 8 and so on, the most that keep
+/// blocks at least 6 px tall), so each row is 1/rows of the file and the equal
+/// parts a download starts with (16, 8, 4 connections) begin at the left edge of
+/// a row instead of drifting into diagonals.
+pub fn layout(rect: Rect) -> Layout {
+    let h = rect.height().max(1.0);
+    let mut rows = 32usize;
+    while rows > 1 && (h - GAP * (rows as f32 - 1.0)) / (rows as f32) < MIN_CELL {
+        rows /= 2;
+    }
+    let ch = ((h - GAP * (rows as f32 - 1.0)) / rows as f32).clamp(1.0, MAX_CELL);
+    // Near-square blocks across the width.
+    let cols = (((rect.width() + GAP) / (ch + GAP)).floor() as usize).max(1);
+    let cw = ((rect.width() - GAP * (cols as f32 - 1.0)) / cols as f32).max(1.0);
+    Layout { cols, rows, cw, ch }
+}
+
 /// Columns and rows that fit `rect`.
 pub fn grid(rect: Rect) -> (usize, usize) {
-    let pitch = CELL + GAP;
-    let cols = (((rect.width() + GAP) / pitch).floor() as usize).max(1);
-    let rows = (((rect.height() + GAP) / pitch).floor() as usize).max(1);
-    (cols, rows)
+    let l = layout(rect);
+    (l.cols, l.rows)
 }
 
 fn quad(mesh: &mut Mesh, r: Rect, c: Color32) {
@@ -151,12 +180,10 @@ pub fn show(
     state: BarState,
 ) -> Counts {
     let p = theme::palette(ui.ctx());
-    let (cols, rows) = grid(rect);
+    let Layout { cols, rows, cw, ch } = layout(rect);
     let (cells, counts) = cells(total, spans, done, cols * rows);
-    // Spread the actual blocks over the full width: the last column ends flush.
-    let cw = ((rect.width() - GAP * (cols as f32 - 1.0)) / cols as f32).max(2.0);
     let pitch_x = cw + GAP;
-    let pitch_y = CELL + GAP;
+    let pitch_y = ch + GAP;
     let at = |i: usize| -> Rect {
         let (c, r) = (i % cols, i / cols);
         Rect::from_min_size(
@@ -164,7 +191,7 @@ pub fn show(
                 rect.left() + c as f32 * pitch_x,
                 rect.top() + r as f32 * pitch_y,
             ),
-            vec2(cw, CELL),
+            vec2(cw, ch),
         )
     };
     let mut mesh = Mesh::default();
@@ -264,15 +291,14 @@ pub fn swatch(ui: &mut Ui, c: Color32, outline: Option<Color32>) {
 /// Centre of the block that holds `off` (tests).
 #[doc(hidden)]
 pub fn block_center(rect: Rect, off: u64, total: u64) -> Pos2 {
-    let (cols, rows) = grid(rect);
+    let Layout { cols, rows, cw, ch } = layout(rect);
     let n = (cols * rows)
         .min(usize::try_from(total).unwrap_or(usize::MAX))
         .max(1);
     let i = block_of(off, n, total);
-    let cw = ((rect.width() - GAP * (cols as f32 - 1.0)) / cols as f32).max(2.0);
     pos2(
         rect.left() + (i % cols) as f32 * (cw + GAP) + cw / 2.0,
-        rect.top() + (i / cols) as f32 * (CELL + GAP) + CELL / 2.0,
+        rect.top() + (i / cols) as f32 * (ch + GAP) + ch / 2.0,
     )
 }
 
@@ -312,6 +338,26 @@ mod tests {
         assert_eq!(cells.len(), 3);
         assert_eq!(c.on_disk, 2);
         assert_eq!(c.remaining, 1);
+    }
+
+    #[test]
+    fn rows_are_a_power_of_two_so_equal_parts_start_at_the_left() {
+        for h in [120.0, 200.0, 232.0, 300.0, 500.0] {
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(580.0, h));
+            let l = layout(rect);
+            assert!(l.rows.is_power_of_two(), "{h}: {l:?}");
+            assert!(l.ch >= MIN_CELL || l.rows == 1, "{h}: {l:?}");
+            // 16 equal parts: every part starts in column 0.
+            let n = l.cols * l.rows;
+            if l.rows >= 16 {
+                for k in 0..16u64 {
+                    let start = 1_600_000 * k;
+                    assert_eq!(block_of(start, n, 25_600_000) % l.cols, 0, "{h}: part {k}");
+                }
+            }
+        }
+        let l = layout(Rect::from_min_size(pos2(0.0, 0.0), vec2(580.0, 200.0)));
+        assert_eq!(l.rows, 16);
     }
 
     #[test]

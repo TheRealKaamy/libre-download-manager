@@ -373,6 +373,53 @@ pub fn fact_w(ui: &mut Ui, label: &str, value: &str, label_w: f32) {
     }
 }
 
+/// A part of a [`fact_slots`] row: its text, and the sample text whose width the
+/// slot reserves (`None` = the rest of the row). Secondary parts are drawn muted.
+#[derive(Debug, Clone, Copy)]
+pub struct Slot<'a> {
+    pub text: &'a str,
+    pub reserve: Option<&'a str>,
+    pub muted: bool,
+}
+
+/// A [`fact`] row whose value is split into fixed-width slots, so a live number
+/// changing width never moves what follows it (e.g. speed, then the average).
+pub fn fact_slots(ui: &mut Ui, label: &str, slots: &[Slot<'_>]) {
+    let pal = theme::palette(ui.ctx());
+    let font = theme::font(theme::BODY);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let lg = galley(ui.painter(), label, font.clone(), pal.text2, FACT_LABEL_W);
+    ui.painter().galley(
+        egui::pos2(r.left(), r.center().y - lg.size().y / 2.0),
+        lg,
+        pal.text2,
+    );
+    let mut x = r.left() + FACT_LABEL_W + theme::SP2;
+    for s in slots {
+        let c = if s.muted { pal.text2 } else { pal.text };
+        let room = r.right() - x;
+        let g = galley(ui.painter(), s.text, font.clone(), c, room.max(1.0));
+        let w = match s.reserve {
+            Some(sample) => {
+                let sg = galley(ui.painter(), sample, font.clone(), c, 1000.0);
+                sg.size().x.max(g.size().x) + theme::SP3
+            }
+            None => g.size().x,
+        };
+        ui.painter()
+            .galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g, c);
+        x += w;
+    }
+    let all: Vec<&str> = slots.iter().map(|s| s.text).collect();
+    resp.widget_info(|| {
+        WidgetInfo::labeled(
+            WidgetType::Label,
+            true,
+            format!("{label}: {}", all.join(" ")),
+        )
+    });
+}
+
 /// A labelled row for forms: caption on the left, the control fills the rest.
 pub fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     row_with_id(ui, label, |ui, _| add(ui))

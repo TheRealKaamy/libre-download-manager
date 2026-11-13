@@ -66,5 +66,6 @@ get URL *ARGS:
 
 # Offscreen GUI renders (kittest + wgpu, no window): PNGs in target/gui-renders/.
 # `just renders menu` renders only scenes whose name contains "menu".
+# One test thread: two wgpu devices in parallel crashed the GPU driver (SIGSEGV).
 renders ONLY="":
-    RDM_RENDER_ONLY='{{ONLY}}' cargo test -q -p rdm-gui --test render -- --ignored --nocapture
+    RDM_RENDER_ONLY='{{ONLY}}' cargo test -q -p rdm-gui --test render -- --ignored --nocapture --test-threads=1

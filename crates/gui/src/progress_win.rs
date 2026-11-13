@@ -25,7 +25,7 @@ use crate::fmt;
 use crate::list::{bar_state, galley, status_text, type_icon};
 use crate::store::{Shown, shown};
 use crate::theme;
-use crate::widgets::controls::{self, Kind};
+use crate::widgets::controls::{self, Kind, Slot};
 use crate::widgets::diskmap;
 use crate::widgets::form;
 use crate::widgets::graph;
@@ -430,15 +430,7 @@ impl RdmApp {
             let mut pause = false;
             let mut resume = false;
             footer(ui, |ui| {
-                // Right to left: Pause/Resume rightmost, Cancel to its left.
-                if active {
-                    if controls::button(ui, "Pause", Kind::Secondary, true).clicked() {
-                        pause = true;
-                    }
-                } else if !finished && controls::button(ui, "Resume", Kind::Primary, true).clicked()
-                {
-                    resume = true;
-                }
+                // Right to left: Cancel on the far right, Pause/Resume to its left.
                 if controls::button(ui, "Cancel", Kind::Secondary, true)
                     .on_hover_text("Stop the download and close this window")
                     .clicked()
@@ -447,6 +439,14 @@ impl RdmApp {
                         pause = true;
                     }
                     close = true;
+                }
+                if active {
+                    if controls::button(ui, "Pause", Kind::Secondary, true).clicked() {
+                        pause = true;
+                    }
+                } else if !finished && controls::button(ui, "Resume", Kind::Primary, true).clicked()
+                {
+                    resume = true;
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     if disclosure(ui, w.details, "Hide details", "Show details") {
@@ -520,28 +520,67 @@ fn download_page(
         "File size",
         &total.map(fmt::size).unwrap_or_else(|| "Unknown".into()),
     );
-    let got = match pct {
-        Some(v) => format!("{}   ({v:.1}%)", fmt::size_precise(done)),
-        None => fmt::size_precise(done),
-    };
-    controls::fact(ui, "Downloaded", &got);
-    let rate = if active && live_speed >= 1.0 {
-        match detail {
-            Some(d) if d.avg_speed > 0.0 => format!(
-                "{}   (average {})",
-                fmt::speed(live_speed),
-                fmt::speed(d.avg_speed)
-            ),
-            _ => fmt::speed(live_speed),
-        }
+    // Live values sit in fixed slots: what follows them never moves.
+    let got = fmt::size_precise(done);
+    let pct_text = pct.map(|v| format!("{v:.1}%")).unwrap_or_default();
+    controls::fact_slots(
+        ui,
+        "Downloaded",
+        &[
+            Slot {
+                text: &got,
+                reserve: Some("888.88 MB"),
+                muted: false,
+            },
+            Slot {
+                text: &pct_text,
+                reserve: None,
+                muted: true,
+            },
+        ],
+    );
+    let (rate, avg) = if active && live_speed >= 1.0 {
+        (
+            fmt::speed(live_speed),
+            detail
+                .filter(|d| d.avg_speed > 0.0)
+                .map(|d| format!("average {}", fmt::speed(d.avg_speed)))
+                .unwrap_or_default(),
+        )
     } else {
-        "—".into()
+        ("—".into(), String::new())
     };
-    controls::fact(ui, "Transfer rate", &rate);
-    let eta = match total {
-        Some(t) if active && live_speed > 1.0 => {
-            fmt::eta_words((t.saturating_sub(done) as f64 / live_speed) as u64)
-        }
+    controls::fact_slots(
+        ui,
+        "Transfer rate",
+        &[
+            Slot {
+                text: &rate,
+                reserve: Some("88.8 MB/s"),
+                muted: false,
+            },
+            Slot {
+                text: &avg,
+                reserve: None,
+                muted: true,
+            },
+        ],
+    );
+    // Time left from the engine's slow (5 s) average, not the fast speed shown
+    // above, so it doesn't jump with every burst: the rate implied by its estimate
+    // at the last sample, applied to the bytes still to go now.
+    let eta = match (total, p) {
+        (Some(t), Some(pv)) if active => match pv.eta_secs.filter(|e| *e > 0) {
+            Some(e) => {
+                let slow = t.saturating_sub(pv.received) as f64 / e as f64;
+                if slow > 1.0 {
+                    fmt::eta_words((t.saturating_sub(done) as f64 / slow) as u64)
+                } else {
+                    "—".into()
+                }
+            }
+            None => "—".into(),
+        },
         _ => "—".into(),
     };
     controls::fact(ui, "Time left", &eta);
