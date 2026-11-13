@@ -716,3 +716,84 @@ async fn probe_reports_name_size_and_resumability_without_downloading() {
     let u = Url::parse(&srv.url("/file/g.bin?status=404")).unwrap();
     assert!(probe(&u, &[], &policy()).await.is_err());
 }
+
+/// The record a fresh download commits before creating its part file.
+fn early_record(
+    key: &str,
+    url: &str,
+    dir: &std::path::Path,
+    name: &str,
+    size: u64,
+) -> rdm_core::journal::JournalRecord {
+    use rdm_core::journal::{JournalRecord, RecordState, SourceRecord};
+    let dest = dir.join(name);
+    JournalRecord {
+        key: key.into(),
+        state: RecordState::Downloading,
+        sources: vec![SourceRecord {
+            original_url: url.into(),
+            final_url: Some(url.into()),
+            headers: vec![],
+        }],
+        part_path: rdm_core::storage::part_path_for(&dest),
+        dest_path: dest,
+        resumable: true,
+        identity: rdm_core::proto::Identity {
+            total: Some(size),
+            ..Default::default()
+        },
+        expected_digest: None,
+        actual_sha256: None,
+        segments: vec![rdm_core::alloc::SegSnap {
+            start: 0,
+            end: size,
+            mark: 0,
+        }],
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn crash_after_journal_before_part_file_starts_clean() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("crash-early");
+    let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
+    let url = srv.url("/file/ce.bin?size=1MiB&seed=9");
+    // Killed between the commit and the file's creation: record, no file.
+    j.commit(&early_record(
+        &format!("{dir:?}|{url}"),
+        &url,
+        &dir,
+        "ce.bin",
+        1 << 20,
+    ))
+    .unwrap();
+    let r = get(&url, &dir, policy(), j).await;
+    let c = completed(&r);
+    assert_eq!(c.path, dir.join("ce.bin"), "same name, not a numbered one");
+    assert_content(c, 1 << 20, 9, 0);
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "nothing left over"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn crash_right_after_part_file_creation_resumes_into_it() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("crash-created");
+    let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
+    let url = srv.url("/file/cc.bin?size=1MiB&seed=10");
+    let rec = early_record(&format!("{dir:?}|{url}"), &url, &dir, "cc.bin", 1 << 20);
+    drop(rdm_core::storage::PartFile::create(&rec.part_path, Some(1 << 20)).unwrap());
+    j.commit(&rec).unwrap();
+    let r = get(&url, &dir, policy(), j).await;
+    let c = completed(&r);
+    assert_eq!(c.path, dir.join("cc.bin"));
+    assert_content(c, 1 << 20, 10, 0);
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "nothing left over"
+    );
+}

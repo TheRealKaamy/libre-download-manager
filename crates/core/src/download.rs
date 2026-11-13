@@ -386,6 +386,12 @@ async fn attempt_once(
                 // The finished file was removed: start over.
                 journal_remove(journal, &req.key).await?;
             }
+            _ if rec.part_path.exists() && !rec.resumable && rec.durable_bytes() == 0 => {
+                // Nothing kept and nothing resumable (e.g. killed right after the
+                // file was created): start over instead of failing.
+                storage::remove_owned_file(&rec.part_path).map_err(DownloadError::Io)?;
+                journal_remove(journal, &req.key).await?;
+            }
             _ if rec.part_path.exists() => {
                 match resume(req, policy, journal, transport, progress, stop.clone(), rec).await {
                     Err(e @ (DownloadError::FileChanged(_) | DownloadError::NotResumable(_)))
@@ -724,13 +730,6 @@ async fn fresh(
     });
     info!(url = %opened.final_url, ?total, resumable, dest = %dest.display(), "probe accepted");
 
-    let part = {
-        let p = part_path.clone();
-        tokio::task::spawn_blocking(move || PartFile::create(&p, total))
-            .await
-            .map_err(|e| DownloadError::Io(io::Error::other(e.to_string())))?
-            .map_err(map_create_error)?
-    };
     let mut rec = JournalRecord {
         key: req.key.clone(),
         state: RecordState::Downloading,
@@ -756,7 +755,23 @@ async fn fresh(
             })
             .unwrap_or_default(),
     };
+    // Journal first, then create the file: a crash in between leaves
+    // a record whose part file is missing (dropped on the next run) instead of a
+    // temp file nobody owns.
     journal_commit(journal, &rec).await?;
+    let created = {
+        let p = part_path.clone();
+        tokio::task::spawn_blocking(move || PartFile::create(&p, total))
+            .await
+            .map_err(|e| DownloadError::Io(io::Error::other(e.to_string())))?
+    };
+    let part = match created {
+        Ok(p) => p,
+        Err(e) => {
+            journal_remove(journal, &req.key).await?;
+            return Err(map_create_error(e));
+        }
+    };
 
     let Some(total) = total else {
         // Unknown length: one sequential stream, not resumable.
