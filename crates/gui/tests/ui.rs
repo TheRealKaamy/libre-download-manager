@@ -338,7 +338,6 @@ fn enter_on_an_unfinished_download_opens_its_progress_window() {
     );
     h.get_by_label_contains("Hide details").click();
     h.run();
-    assert!(sent(&f).contains(&Request::WatchDetail { id: None }));
     h.get_by_label_contains("Show details").click();
     h.run();
     h.get_by_label("Cancel").click();

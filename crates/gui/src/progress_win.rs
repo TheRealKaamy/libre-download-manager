@@ -57,6 +57,8 @@ pub struct ProgressWin {
 
 /// Window width; the height follows the content.
 pub const WIDTH: f32 = 620.0;
+/// Height of the page area under the top tabs (fits the Download page).
+pub const PAGE_H: f32 = 224.0;
 /// Height of the details area under its tabs.
 pub const DETAILS_H: f32 = 232.0;
 /// Seconds of speed history the graph shows.
@@ -210,7 +212,8 @@ impl RdmApp {
         self.dl_hist
             .retain(|id, _| wins.iter().any(|w| w.id == *id));
         self.live.retain(|id, _| wins.iter().any(|w| w.id == *id));
-        let want = wins.iter().rev().find(|w| w.details).map(|w| w.id);
+        // The newest window, details shown or not (the average speed comes with it).
+        let want = wins.last().map(|w| w.id);
         if want != self.watched {
             self.watched = want;
             self.request(
@@ -235,7 +238,7 @@ impl RdmApp {
             .store
             .detail
             .as_ref()
-            .filter(|d| d.progress.id == w.id && w.details)
+            .filter(|d| d.progress.id == w.id)
             .cloned();
         let p = self.store.progress.get(&w.id).cloned();
         let s = shown(&it, p.as_ref());
@@ -302,11 +305,19 @@ impl RdmApp {
             }
             form::tabs(ui, "pw-tabs", &mut next.tab, &pages);
             ui.add_space(theme::SP3);
-            let page_h_id = egui::Id::new(("pw-page-h", w.id));
-            let top = ui.cursor().top();
+            // The pages share one fixed-height area, so the bar and details below
+            // never move when switching tabs.
+            let (page_rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), PAGE_H), egui::Sense::hover());
+            let mut page = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(page_rect)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            page.set_clip_rect(page_rect.intersect(ui.clip_rect()));
             match next.tab {
                 0 => download_page(
-                    ui,
+                    &mut page,
                     &it,
                     p.as_ref(),
                     detail.as_ref(),
@@ -317,25 +328,17 @@ impl RdmApp {
                     live_speed,
                 ),
                 1 => {
-                    set_limit = speed_limit_page(ui, &mut next, it.speed_limit, live_speed, active)
+                    set_limit =
+                        speed_limit_page(&mut page, &mut next, it.speed_limit, live_speed, active)
                 }
-                _ => when_done(ui, &mut next.on_done),
-            }
-            // Pages take the height of the tallest one seen, so switching tabs
-            // doesn't keep resizing the window.
-            let used = ui.cursor().top() - top;
-            let want: f32 = ui.ctx().data(|d| d.get_temp(page_h_id)).unwrap_or(0.0);
-            if next.tab == w.tab && used > want + 0.5 {
-                ui.ctx().data_mut(|d| d.insert_temp(page_h_id, used));
-            } else if want > used {
-                ui.add_space(want - used);
+                _ => when_done(&mut page, &mut next.on_done),
             }
 
             // -- progress ---------------------------------------------------------
             ui.add_space(theme::SP3);
             let pct_w = 56.0;
             let (row, bresp) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 14.0), egui::Sense::hover());
+                ui.allocate_exact_size(vec2(ui.available_width(), 10.0), egui::Sense::hover());
             let bar =
                 egui::Rect::from_min_max(row.min, egui::pos2(row.right() - pct_w, row.bottom()));
             // The overall bar: the list's bar drawn as one span (gradient, on-disk

@@ -310,7 +310,15 @@ impl RdmApp {
                 .with_title(spec.title)
                 .with_app_id("rdm")
                 .with_inner_size(size)
-                .with_min_inner_size(if fit { size } else { spec.size })
+                .with_min_inner_size(if fit { size } else { spec.size });
+            // Fixed-size windows pin min = max = size (that is also what makes
+            // tiling compositors float them).
+            let builder = if fit {
+                builder.with_max_inner_size(size)
+            } else {
+                builder
+            };
+            let builder = builder
                 .with_resizable(spec.resizable)
                 .with_maximize_button(spec.resizable)
                 // The debug title bar replaces the system's (where there is one).
@@ -340,6 +348,28 @@ impl RdmApp {
         let needed = needed.round();
         if fit && (needed - size.y).abs() >= 1.0 {
             self.win_heights.insert(id, needed);
+            if self.window_mode == WindowMode::Native && !ctx.embed_viewports() {
+                // Resize in an order the size limits allow: on Wayland a fixed
+                // window's min and max equal its size, and a resize outside them is
+                // ignored (egui's own patch sends the size before the limits).
+                let new = vec2(size.x, needed);
+                let cmds = if needed < size.y {
+                    [
+                        ViewportCommand::MinInnerSize(new),
+                        ViewportCommand::InnerSize(new),
+                        ViewportCommand::MaxInnerSize(new),
+                    ]
+                } else {
+                    [
+                        ViewportCommand::MaxInnerSize(new),
+                        ViewportCommand::InnerSize(new),
+                        ViewportCommand::MinInnerSize(new),
+                    ]
+                };
+                for c in cmds {
+                    ctx.send_viewport_cmd_to(id, c);
+                }
+            }
             ctx.request_repaint();
         }
     }
