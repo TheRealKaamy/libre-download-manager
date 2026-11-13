@@ -509,6 +509,7 @@ pub(crate) mod tests {
             last_error: None,
             queue: None,
             referer: None,
+            speed_limit: None,
         }
     }
 

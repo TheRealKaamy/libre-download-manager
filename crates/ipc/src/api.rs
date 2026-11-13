@@ -77,6 +77,9 @@ pub struct ItemView {
     pub queue: Option<QueueId>,
     #[serde(default)]
     pub referer: Option<String>,
+    /// Speed limit in bytes/s.
+    #[serde(default)]
+    pub speed_limit: Option<u64>,
 }
 
 /// A segment of the progress map: `[start, end)`, received up to `cursor`, durable
@@ -312,6 +315,10 @@ pub enum Request {
     RemoveCompleted,
     #[serde(rename = "items.update")]
     Update { id: ItemId, patch: ItemPatch },
+    /// Set (`Some`) or clear a download's speed limit in bytes/s; applies at once
+    /// if it is running and is kept for later runs.
+    #[serde(rename = "items.set_speed_limit")]
+    SetSpeedLimit { id: ItemId, limit: Option<u64> },
     #[serde(rename = "items.watch_detail")]
     WatchDetail { id: Option<ItemId> },
     #[serde(rename = "queues.create")]

@@ -17,6 +17,7 @@ use rdm_core::download::{
     self, DownloadError, DownloadRequest, DownloadView, Outcome, Policy, RemoteState, check_remote,
 };
 use rdm_core::journal::{Journal, RecordState};
+use rdm_core::limit::Limiter;
 use tokio::sync::{Semaphore, broadcast, watch};
 use tracing::{debug, info, warn};
 use url::Url;
@@ -93,6 +94,8 @@ pub struct Manager {
     slots: Arc<Semaphore>,
     max_total: Mutex<u32>,
     running: Mutex<HashMap<i64, Handle>>,
+    /// Speed limiters of running downloads (changed live by [`Manager::set_speed_limit`]).
+    limiters: Mutex<HashMap<i64, Limiter>>,
     events: broadcast::Sender<ManagerEvent>,
 }
 
@@ -118,6 +121,7 @@ impl Manager {
             slots: Arc::new(Semaphore::new(max_total as usize)),
             max_total: Mutex::new(max_total),
             running: Mutex::new(HashMap::new()),
+            limiters: Mutex::new(HashMap::new()),
             events: broadcast::channel(256).0,
         })
     }
@@ -246,6 +250,9 @@ impl Manager {
             if let Ok(mut m) = me.running.lock() {
                 m.remove(&id);
             }
+            if let Ok(mut m) = me.limiters.lock() {
+                m.remove(&id);
+            }
             let _ = done_tx.send(Some(done.clone()));
             let _ = me.events.send(ManagerEvent::Finished { id, done, origin });
         });
@@ -297,10 +304,25 @@ impl Manager {
         }
     }
 
+    /// Change a running download's speed limit (`None` = unlimited). The caller
+    /// stores it too; downloads that aren't running pick it up when they start.
+    pub fn set_speed_limit(&self, id: i64, limit: Option<u64>) {
+        if let Ok(m) = self.limiters.lock()
+            && let Some(l) = m.get(&id)
+        {
+            l.set_rate(limit);
+        }
+    }
+
     /// Base policy refined by pre-probe site rules (host, extension, origin).
     fn policy_for(&self, it: &Item, base: &Policy) -> Policy {
         let mut policy = base.clone();
         policy.overwrite |= it.overwrite;
+        let limiter = Limiter::new(it.speed_limit);
+        if let Ok(mut m) = self.limiters.lock() {
+            m.insert(it.id, limiter.clone());
+        }
+        policy.limiter = limiter;
         if let Ok(url) = Url::parse(&it.url) {
             let name = it
                 .file_name

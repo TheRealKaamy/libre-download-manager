@@ -10,6 +10,7 @@
 pub mod alloc;
 pub mod download;
 pub mod journal;
+pub mod limit;
 pub mod proto;
 pub mod storage;
 pub mod transport;

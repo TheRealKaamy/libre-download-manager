@@ -75,6 +75,7 @@ pub fn item_view(it: &Item, facts: Option<&ItemFacts>, queue: Option<i64>) -> It
         last_error: it.last_error.clone(),
         queue,
         referer: referer(&it.headers),
+        speed_limit: it.speed_limit,
     }
 }
 

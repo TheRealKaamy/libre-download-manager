@@ -610,3 +610,44 @@ async fn watching_a_paused_download_sends_its_saved_map() {
     assert!(on_disk > 0 && on_disk == d.progress.durable);
     cleanup(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speed_limit_is_kept_and_changes_a_running_download() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("speed-limit");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    let id = add(&h, srv.url("/file/sl.bin?size=4MiB&seed=8"), false, None).await;
+    call(
+        &h,
+        Request::SetSpeedLimit {
+            id,
+            limit: Some(200_000),
+        },
+    )
+    .await;
+    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+        panic!()
+    };
+    assert_eq!(
+        s.items.iter().find(|i| i.id == id).unwrap().speed_limit,
+        Some(200_000)
+    );
+    let t = std::time::Instant::now();
+    call(&h, Request::Start { ids: vec![id] }).await;
+    // ~1.5 s at 200 kB/s: well under 1 MiB.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+        panic!()
+    };
+    let p = s.progress.iter().find(|p| p.id == id).expect("running");
+    assert!(p.received < 1 << 20, "limit ignored: {} bytes", p.received);
+    call(&h, Request::SetSpeedLimit { id, limit: None }).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Finished { id: f, .. } if *f == id),
+    )
+    .await;
+    assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
+    cleanup(&dir);
+}

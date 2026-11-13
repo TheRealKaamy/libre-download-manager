@@ -118,6 +118,7 @@ pub fn item(id: i64, name: &str, status: ItemStatus, added: i64) -> ItemView {
         last_error: None,
         queue: Some(1),
         referer: None,
+        speed_limit: None,
     }
 }
 

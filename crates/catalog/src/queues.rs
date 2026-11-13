@@ -74,6 +74,8 @@ pub struct Item {
     pub last_error: Option<String>,
     /// Replace an existing file at the destination (the user chose "Overwrite").
     pub overwrite: bool,
+    /// Speed limit in bytes/s.
+    pub speed_limit: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,7 +125,7 @@ pub struct ItemEdit {
 }
 
 const ITEM_COLS: &str = "id, key, url, dest_dir, file_name, headers_json, description, category, status, \
-                         added_unix, last_try_unix, last_error, overwrite";
+                         added_unix, last_try_unix, last_error, overwrite, speed_limit";
 
 fn item_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Item, String)> {
     Ok((
@@ -141,6 +143,7 @@ fn item_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Item, String)> {
             last_try_unix: r.get(10)?,
             last_error: r.get(11)?,
             overwrite: r.get(12)?,
+            speed_limit: r.get::<_, Option<i64>>(13)?.map(|v| v.max(0) as u64),
         },
         r.get(5)?,
     ))
@@ -193,6 +196,17 @@ impl Catalog {
             |r| r.get(0),
         )
         .map_err(st)
+    }
+
+    /// Set or clear (`None`) an item's speed limit.
+    pub fn set_item_speed_limit(&self, id: i64, limit: Option<u64>) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE items SET speed_limit = ?2 WHERE id = ?1",
+            params![id, limit.map(|v| v.min(i64::MAX as u64) as i64)],
+        )
+        .map_err(st)?;
+        Ok(())
     }
 
     pub fn item(&self, id: i64) -> Result<Option<Item>> {
@@ -560,6 +574,17 @@ mod tests {
             category: None,
             overwrite: false,
         }
+    }
+
+    #[test]
+    fn speed_limit_is_stored_per_item() {
+        let c = Catalog::open_in_memory().unwrap();
+        let a = c.add_item(&new_item(1), "ka").unwrap();
+        assert_eq!(c.item(a).unwrap().unwrap().speed_limit, None);
+        c.set_item_speed_limit(a, Some(250_000)).unwrap();
+        assert_eq!(c.item(a).unwrap().unwrap().speed_limit, Some(250_000));
+        c.set_item_speed_limit(a, None).unwrap();
+        assert_eq!(c.item(a).unwrap().unwrap().speed_limit, None);
     }
 
     #[test]

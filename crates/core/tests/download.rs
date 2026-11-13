@@ -797,3 +797,40 @@ async fn crash_right_after_part_file_creation_resumes_into_it() {
         "nothing left over"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speed_limit_holds_and_can_change_while_running() {
+    use rdm_core::limit::Limiter;
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("limit");
+    // 2 MiB at 1 MB/s: about 2 s (the first burst is free).
+    let url = srv.url("/file/lim.bin?size=2MiB&seed=3");
+    let pol = Policy {
+        limiter: Limiter::new(Some(1_000_000)),
+        ..policy()
+    };
+    let t = std::time::Instant::now();
+    let r = get(&url, &dir, pol, Arc::new(MemJournal::default())).await;
+    let took = t.elapsed();
+    assert_content(completed(&r), 2 << 20, 3, 0);
+    assert!(
+        took >= Duration::from_millis(1700) && took < Duration::from_secs(5),
+        "limited to 1 MB/s, took {took:?}"
+    );
+
+    // 4 MiB at 100 kB/s would take 40 s; lifting the limit after 0.5 s finishes it.
+    let url = srv.url("/file/lim2.bin?size=4MiB&seed=4");
+    let lim = Limiter::new(Some(100_000));
+    let pol = Policy {
+        limiter: lim.clone(),
+        ..policy()
+    };
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        lim.set_rate(None);
+    });
+    let t = std::time::Instant::now();
+    let r = get(&url, &dir, pol, Arc::new(MemJournal::default())).await;
+    assert_content(completed(&r), 4 << 20, 4, 0);
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+}

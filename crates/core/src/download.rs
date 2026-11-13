@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 
 use crate::alloc::{AllocConfig, Assignment, Estimates, SegId, SegSnap, SegmentTable, WorkerId};
 use crate::journal::{Journal, JournalError, JournalRecord, RecordState, SourceRecord};
+use crate::limit::Limiter;
 use crate::proto::{
     self, DigestAlgo, DigestOrigin, ExpectedDigest, Identity, IdentityDiff, parse_content_range,
 };
@@ -80,6 +81,9 @@ pub struct Policy {
     /// files unless the hash frontier keeps up during the download).
     pub compute_sha256: bool,
     pub http: HttpConfig,
+    /// Speed limit shared by this download's connections. It can change while
+    /// the download runs. Default: unlimited.
+    pub limiter: Limiter,
 }
 
 impl Default for Policy {
@@ -99,6 +103,7 @@ impl Default for Policy {
             overwrite: false,
             user_agent: concat!("rdm/", env!("CARGO_PKG_VERSION")).to_string(),
             buffer_size: 1 << 20,
+            limiter: Limiter::default(),
             compute_sha256: false,
             http: HttpConfig::default(),
         }
@@ -1128,9 +1133,16 @@ async fn stream_unknown(
             Some(data) => {
                 let p = part.clone();
                 let n = data.len() as u64;
+                policy.limiter.consume(n);
                 blocking(move || p.write_at(off, &data)).await?;
                 off += n;
                 progress.send_modify(|v| v.received = off);
+                tokio::select! {
+                    _ = policy.limiter.wait() => {}
+                    _ = until_stopped(&mut stop) => {
+                        return Ok(Outcome::Paused { durable: 0, total: None });
+                    }
+                }
             }
             None => break,
         }
@@ -1194,6 +1206,7 @@ struct Shared {
     drain_max: u64,
     buffer_size: usize,
     stop: watch::Receiver<bool>,
+    limiter: Limiter,
     primary: SocketAddr,
 }
 
@@ -1536,6 +1549,7 @@ async fn engine(
         drain_max: policy.drain_max,
         buffer_size: policy.buffer_size.max(64 << 10),
         stop: stop_rx,
+        limiter: policy.limiter.clone(),
         primary,
     });
     let mut endpoints: Vec<Endpoint> = ctx
@@ -1649,7 +1663,7 @@ async fn engine(
         v.cap = ramp.cap;
     });
 
-    let mut tick = interval(Duration::from_millis(250));
+    let mut tick = interval(PROGRESS_TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         // Fill free slots.
@@ -1659,7 +1673,7 @@ async fn engine(
             let est = estimates(&workers, latency);
             loop {
                 let used = workers.len() as u32 + backoffs.len() as u32;
-                if used >= ramp.target {
+                if used >= limited_target(ramp.target, &sh.limiter) {
                     break;
                 }
                 let has_work = {
@@ -1721,7 +1735,7 @@ async fn engine(
                 let Some(ev) = ev else { continue };
                 match ev {
                     Ev::Ready { w, after, reply } => {
-                        let a = if stopping || fatal.is_some() || (workers.len() as u32 > ramp.target && after.is_some()) {
+                        let a = if stopping || fatal.is_some() || (workers.len() as u32 > limited_target(ramp.target, &sh.limiter) && after.is_some()) {
                             sh.table().release(w);
                             Assignment::Retire
                         } else {
@@ -1949,6 +1963,21 @@ async fn hash_frontier(sh: Arc<Shared>) -> Option<HashState> {
             return Some((h, upto));
         }
         sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Coordinator tick: progress is published at this rate (5 times a second).
+const PROGRESS_TICK: Duration = Duration::from_millis(200);
+
+/// Bytes per second one connection is worth under a speed limit: more connections
+/// than `limit / this` only add overhead.
+const LIMITED_PER_CONN: u64 = 256 << 10;
+
+/// The connection target, lowered while a speed limit is set.
+fn limited_target(target: u32, limiter: &Limiter) -> u32 {
+    match limiter.rate() {
+        Some(r) => target.min((r / LIMITED_PER_CONN).clamp(1, u64::from(u32::MAX)) as u32),
+        None => target,
     }
 }
 
@@ -2215,7 +2244,7 @@ async fn worker(
                     // Drain the rest of this response so the connection can be reused.
                     loop {
                         match timeout(sh.stall, c.chunk()).await {
-                            Ok(Ok(Some(_))) => {}
+                            Ok(Ok(Some(d))) => sh.limiter.consume(d.len() as u64),
                             Ok(Ok(None)) => break,
                             _ => {
                                 c.abandon();
@@ -2275,6 +2304,7 @@ async fn stream(
             Ok(Ok(Some(d))) => d,
         };
         let n = data.len() as u64;
+        sh.limiter.consume(n);
         let claim = sh.table().claim(w, active.seg, pos, n);
         if let Some((off, len)) = claim.take {
             if !buf.data.is_empty() && off != buf.end() {
@@ -2294,6 +2324,13 @@ async fn stream(
         pos += n;
         if claim.done {
             return Ok(StreamEnd::RangeDone { pos });
+        }
+        // Speed limit: wait out the debt before reading more (stall timer not running).
+        if sh.limiter.rate().is_some() {
+            tokio::select! {
+                _ = sh.limiter.wait() => {}
+                _ = until_stopped(stop) => return Ok(StreamEnd::Stopped),
+            }
         }
     }
 }

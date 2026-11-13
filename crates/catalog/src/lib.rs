@@ -20,7 +20,7 @@ pub mod queues;
 pub mod rules;
 
 /// Current schema version (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const MIGRATIONS: &[&str] = &[
     // v1
@@ -128,6 +128,10 @@ const MIGRATIONS: &[&str] = &[
     // v3 (additive): the user chose "Overwrite" for a duplicate.
     r#"
     ALTER TABLE items ADD COLUMN overwrite INTEGER NOT NULL DEFAULT 0;
+    "#,
+    // v4 (additive): per-download speed limit in bytes/s; NULL means none.
+    r#"
+    ALTER TABLE items ADD COLUMN speed_limit INTEGER;
     "#,
 ];
 

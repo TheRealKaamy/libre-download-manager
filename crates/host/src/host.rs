@@ -35,8 +35,9 @@ pub const DEFAULT_MAX_TOTAL: u32 = 4;
 pub const DEFAULT_DIR_KEY: &str = "downloads.default_dir";
 /// Settings key: connections per download (1 to 32; site rules may lower it).
 pub const MAX_CONNECTIONS_KEY: &str = "downloads.max_connections";
-/// Progress fan-in period (≤ 4 Hz).
-const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+/// How often progress is collected and sent (5 times a second; the GUI moves the
+/// numbers smoothly in between).
+const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone)]
 pub struct HostConfig {
@@ -411,6 +412,18 @@ impl Host {
                 Ok(Reply::Ok)
             }
             Request::Update { id, patch } => self.update_item(id, patch).map(|_| Reply::Ok),
+            Request::SetSpeedLimit { id, limit } => {
+                self.item(id)?;
+                let limit = limit
+                    .filter(|l| *l > 0)
+                    .map(|l| l.max(rdm_core::limit::MIN_RATE));
+                self.catalog
+                    .set_item_speed_limit(id, limit)
+                    .map_err(internal)?;
+                self.manager.set_speed_limit(id, limit);
+                self.emit_item(id);
+                Ok(Reply::Ok)
+            }
             Request::WatchDetail { id } => {
                 if let Ok(mut d) = self.detail.lock() {
                     *d = id;
