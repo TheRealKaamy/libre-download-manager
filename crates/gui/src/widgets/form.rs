@@ -216,18 +216,7 @@ pub fn spin_h(
     let field_w = 20.0 + digits * 9.0;
     let btn = h - 4.0;
     let (rect, _) = ui.allocate_exact_size(vec2(field_w + 2.0 * btn, h), Sense::hover());
-    // Push-button height = the native dialog style: smaller corners, real border.
-    let native = h <= 32.0;
-    let radius = CornerRadius::same(if native {
-        super::native::RADIUS
-    } else {
-        theme::RADIUS_CONTROL
-    });
-    let edge = if native {
-        super::native::border(pal)
-    } else {
-        pal.hairline
-    };
+    let radius = CornerRadius::same(theme::RADIUS_CONTROL);
     let focused = ui.ctx().memory(|m| m.has_focus(id));
     ui.painter().rect(
         rect,
@@ -236,7 +225,7 @@ pub fn spin_h(
         if focused {
             Stroke::new(1.5, pal.accent_b)
         } else {
-            Stroke::new(1.0, edge)
+            Stroke::new(1.0, pal.hairline)
         },
         egui::StrokeKind::Inside,
     );

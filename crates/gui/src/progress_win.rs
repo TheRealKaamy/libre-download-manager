@@ -1,11 +1,12 @@
 //! The download window: one per download.
 //!
-//! A classic desktop dialog, so it feels native and not like a web page: a
-//! notebook with *Download*, *Speed limit* and *When done* pages; the
-//! overall progress bar with the per-connection strip under it; the details notebook
-//! (*Disk map*, *Connections*, *Speed*), shown by default; and the buttons at the
-//! bottom right (Cancel, then Pause/Resume). The window has a fixed size, so tiling
-//! compositors float it; showing or hiding details changes its height in place.
+//! A familiar layout, drawn in the app's own style: tabs *Download*, *Speed limit*
+//! and *When done*; the facts as one column of rows; the overall progress bar with
+//! the per-connection strip under it; the details tabs (*Disk map*, *Connections*,
+//! *Speed*), shown by default; and the button bar at the bottom ("Hide details" on
+//! the left, Cancel and Pause/Resume on the right). The window has a fixed size, so
+//! tiling compositors float it; showing or hiding details changes its height in
+//! place (no re-open).
 //!
 //! Live numbers: the host sends progress 5 times a second; between samples the window
 //! moves the byte counter along at the measured speed and eases the speed toward
@@ -15,19 +16,20 @@
 use std::time::{Duration, Instant};
 
 use egui::{Align, Key, Layout, RichText, Ui, vec2};
-use rdm_ipc::api::{DetailView, ItemId, ProgressView, Request, Span};
+use egui_phosphor::regular as icon;
+use rdm_ipc::api::{DetailView, ItemId, ItemView, ProgressView, Request, Span};
 
 use crate::app::{Action, Pending, RdmApp};
-use crate::dialogs::{Spec, close_requested, muted};
+use crate::dialogs::{Spec, close_requested, disclosure, footer, muted};
 use crate::fmt;
 use crate::list::{bar_state, galley, status_text, type_icon};
 use crate::store::{Shown, shown};
 use crate::theme;
+use crate::widgets::controls::{self, Kind};
 use crate::widgets::diskmap;
 use crate::widgets::form;
 use crate::widgets::graph;
 use crate::widgets::menu::{self, Lead};
-use crate::widgets::native;
 use crate::widgets::segbar::{self, Bar, BarState};
 
 /// What happens when this download finishes, chosen per window.
@@ -55,8 +57,8 @@ pub struct ProgressWin {
 
 /// Window width; the height follows the content.
 pub const WIDTH: f32 = 620.0;
-/// Height of the details notebook page.
-pub const DETAILS_H: f32 = 236.0;
+/// Height of the details area under its tabs.
+pub const DETAILS_H: f32 = 232.0;
 /// Seconds of speed history the graph shows.
 pub const GRAPH_SPAN: f32 = 120.0;
 /// Redraw interval while animating (about 30 fps).
@@ -262,8 +264,8 @@ impl RdmApp {
             Some(v) if active => format!("{v:.0}% {}", it.name),
             _ => it.name.clone(),
         };
-        let mut spec = Spec::new(("progress", w.id), title, (WIDTH, 560.0));
-        spec.footer = false;
+        // Fixed size (floats on tiling compositors); the height fits the content.
+        let spec = Spec::new(("progress", w.id), title, (WIDTH, 560.0));
         let hist: Vec<(f32, f64)> = {
             let now = Instant::now();
             self.dl_hist
@@ -283,84 +285,93 @@ impl RdmApp {
             let mut set_limit: Option<Option<u64>> = None;
             let focused = ui.input(|i| i.viewport().focused.unwrap_or(false));
             animate = active && focused;
-            ui.spacing_mut().item_spacing.y = theme::SP1;
+            ui.spacing_mut().item_spacing.y = theme::SP1 + 2.0;
 
-            // -- top notebook -----------------------------------------------------
-            // Every page takes the Download page's height: switching tabs never
-            // resizes the window.
+            // -- pages ------------------------------------------------------------
+            let pages = ["Download", "Speed limit", "When done"];
+            let (fwd, back) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::CTRL, Key::Tab),
+                    i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::Tab),
+                )
+            });
+            if fwd {
+                next.tab = (next.tab + 1) % pages.len();
+            } else if back {
+                next.tab = (next.tab + pages.len() - 1) % pages.len();
+            }
+            form::tabs(ui, "pw-tabs", &mut next.tab, &pages);
+            ui.add_space(theme::SP3);
             let page_h_id = egui::Id::new(("pw-page-h", w.id));
-            let want_h: Option<f32> = ui.ctx().data(|d| d.get_temp(page_h_id));
-            let page_h = if next.tab == 0 { None } else { want_h };
-            let mut tab_now = next.tab;
-            let measured = native::notebook(
-                ui,
-                "pw-tabs",
-                &mut tab_now,
-                &["Download", "Speed limit", "When done"],
-                page_h,
-                true,
-                |ui, tab| {
-                    let top = ui.cursor().top();
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    match tab {
-                        0 => download_page(
-                            ui,
-                            &it,
-                            p.as_ref(),
-                            detail.as_ref(),
-                            s,
-                            total,
-                            done,
-                            pct,
-                            live_speed,
-                        ),
-                        1 => {
-                            set_limit =
-                                speed_limit_page(ui, &mut next, it.speed_limit, live_speed, active);
-                        }
-                        _ => when_done(ui, &mut next.on_done),
-                    }
-                    ui.cursor().top() - top
-                },
-            );
-            next.tab = tab_now;
-            if next.tab == 0 && w.tab == 0 {
-                let h = measured + 2.0 * theme::SP3;
-                if want_h.is_none_or(|x| (x - h).abs() > 0.5) {
-                    ui.ctx().data_mut(|d| d.insert_temp(page_h_id, h));
+            let top = ui.cursor().top();
+            match next.tab {
+                0 => download_page(
+                    ui,
+                    &it,
+                    p.as_ref(),
+                    detail.as_ref(),
+                    s,
+                    total,
+                    done,
+                    pct,
+                    live_speed,
+                ),
+                1 => {
+                    set_limit = speed_limit_page(ui, &mut next, it.speed_limit, live_speed, active)
                 }
+                _ => when_done(ui, &mut next.on_done),
+            }
+            // Pages take the height of the tallest one seen, so switching tabs
+            // doesn't keep resizing the window.
+            let used = ui.cursor().top() - top;
+            let want: f32 = ui.ctx().data(|d| d.get_temp(page_h_id)).unwrap_or(0.0);
+            if next.tab == w.tab && used > want + 0.5 {
+                ui.ctx().data_mut(|d| d.insert_temp(page_h_id, used));
+            } else if want > used {
+                ui.add_space(want - used);
             }
 
             // -- progress ---------------------------------------------------------
             ui.add_space(theme::SP3);
             let pct_w = 56.0;
-            let (row, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 22.0), egui::Sense::hover());
+            let (row, bresp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 14.0), egui::Sense::hover());
             let bar =
                 egui::Rect::from_min_max(row.min, egui::pos2(row.right() - pct_w, row.bottom()));
-            let fill = match bar_state(s) {
-                BarState::Done => pal.done,
-                BarState::Failed => pal.error,
-                BarState::Paused | BarState::Waiting => theme::desaturate(pal, pal.accent_b),
-                BarState::Active => pal.accent_b,
-            };
-            let frac = if finished {
-                Some(1.0)
-            } else {
-                pct.map(|v| v / 100.0)
-            };
-            native::progress(ui, bar, frac, fill);
-            let pt = pct.map(|v| format!("{v:.1} %")).unwrap_or_default();
-            let g = galley(ui.painter(), &pt, theme::font(theme::BODY), pal.text, pct_w);
+            // The overall bar: the list's bar drawn as one span (gradient, on-disk
+            // band), so it reads the same as in the main window.
+            segbar::paint(
+                ui.painter(),
+                bar,
+                &Bar {
+                    total: if finished { total.or(Some(1)) } else { total },
+                    done,
+                    spans: &[],
+                    state: bar_state(s),
+                    ticks: false,
+                },
+                pal,
+            );
+            let pt = pct.map(|v| format!("{v:.1}%")).unwrap_or_default();
+            let g = galley(
+                ui.painter(),
+                &pt,
+                theme::font_bold(theme::BODY),
+                pal.text,
+                pct_w,
+            );
             ui.painter().galley(
                 egui::pos2(row.right() - g.size().x, row.center().y - g.size().y / 2.0),
                 g,
                 pal.text,
             );
-            // Where each connection is (the classic second bar), thin and quiet.
+            if let Some(v) = pct {
+                bresp.on_hover_text(format!("{v:.1}% received"));
+            }
+            // Where each connection is (the classic second bar).
             ui.add_space(theme::SP1);
             let (strip, sresp) = ui.allocate_exact_size(
-                vec2(ui.available_width() - pct_w, 8.0),
+                vec2(ui.available_width() - pct_w, 6.0),
                 egui::Sense::hover(),
             );
             let spans: Vec<Span> = match (&detail, &p) {
@@ -384,54 +395,51 @@ impl RdmApp {
 
             // -- details ----------------------------------------------------------
             if w.details {
-                ui.add_space(theme::SP3);
-                native::notebook(
+                ui.add_space(theme::SP4);
+                form::tabs(
                     ui,
                     "pw-detail-tabs",
                     &mut next.detail_tab,
                     &["Disk map", "Connections", "Speed"],
-                    Some(DETAILS_H),
-                    false,
-                    |page, tab| match tab {
-                        0 => disk_map(
-                            page,
-                            total,
-                            &detail,
-                            p.as_ref().map(|p| p.spans.as_slice()),
-                            if finished { done } else { it.done },
-                            bar_state(s),
-                        ),
-                        1 => connection_table(page, detail.as_ref(), active),
-                        _ => speed_page(page, &hist, detail.as_ref(), active),
-                    },
                 );
+                ui.add_space(theme::SP3);
+                let (area, _) = ui.allocate_exact_size(
+                    vec2(ui.available_width(), DETAILS_H),
+                    egui::Sense::hover(),
+                );
+                let mut page = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(area)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                match next.detail_tab {
+                    0 => disk_map(
+                        &mut page,
+                        total,
+                        &detail,
+                        p.as_ref().map(|p| p.spans.as_slice()),
+                        if finished { done } else { it.done },
+                        bar_state(s),
+                    ),
+                    1 => connection_table(&mut page, detail.as_ref(), active),
+                    _ => speed_page(&mut page, &hist, detail.as_ref(), active),
+                }
             }
 
-            // -- buttons ----------------------------------------------------------
-            ui.add_space(theme::SP4);
-            let (row, _) = ui.allocate_exact_size(
-                vec2(ui.available_width(), native::BUTTON_H),
-                egui::Sense::hover(),
-            );
-            let mut buttons = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(row)
-                    .layout(Layout::right_to_left(Align::Center)),
-            );
-            buttons.spacing_mut().item_spacing.x = theme::SP2;
+            // -- button bar ---------------------------------------------------------
             let mut pause = false;
             let mut resume = false;
-            {
-                let ui = &mut buttons;
+            footer(ui, |ui| {
                 // Right to left: Pause/Resume rightmost, Cancel to its left.
                 if active {
-                    if native::button(ui, "Pause", false, true).clicked() {
+                    if controls::button(ui, "Pause", Kind::Secondary, true).clicked() {
                         pause = true;
                     }
-                } else if !finished && native::button(ui, "Resume", true, true).clicked() {
+                } else if !finished && controls::button(ui, "Resume", Kind::Primary, true).clicked()
+                {
                     resume = true;
                 }
-                if native::button(ui, "Cancel", false, true)
+                if controls::button(ui, "Cancel", Kind::Secondary, true)
                     .on_hover_text("Stop the download and close this window")
                     .clicked()
                 {
@@ -441,19 +449,11 @@ impl RdmApp {
                     close = true;
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let (t, g) = if w.details {
-                        ("Hide details", egui_phosphor::regular::CARET_UP)
-                    } else {
-                        ("Show details", egui_phosphor::regular::CARET_DOWN)
-                    };
-                    if ui
-                        .add(egui::Button::new(format!("{g}  {t}")).frame(false))
-                        .clicked()
-                    {
+                    if disclosure(ui, w.details, "Hide details", "Show details") {
                         next.details = !next.details;
                     }
                 });
-            }
+            });
             let typing = ui.ctx().egui_wants_keyboard_input();
             if !typing && ui.input(|i| i.key_pressed(Key::Space)) {
                 if active {
@@ -500,7 +500,7 @@ impl RdmApp {
 #[allow(clippy::too_many_arguments)]
 fn download_page(
     ui: &mut Ui,
-    it: &rdm_ipc::api::ItemView,
+    it: &ItemView,
     p: Option<&ProgressView>,
     detail: Option<&DetailView>,
     s: Shown,
@@ -513,23 +513,18 @@ fn download_page(
     let active = s.is_active();
     header(ui, &it.name, &it.url);
     ui.add_space(theme::SP3);
-    let status = status_text(it, p, pal);
-    let status_color = match s {
-        Shown::Failed => Some(pal.error),
-        Shown::Completed => Some(pal.done),
-        _ => None,
-    };
-    native::row_colored(ui, "Status:", &status.line_long(), status_color);
-    native::row(
+    ui.spacing_mut().item_spacing.y = 0.0;
+    controls::fact(ui, "Status", &status_text(it, p, pal).line_long());
+    controls::fact(
         ui,
-        "File size:",
+        "File size",
         &total.map(fmt::size).unwrap_or_else(|| "Unknown".into()),
     );
     let got = match pct {
-        Some(v) => format!("{}   ({v:.1} %)", fmt::size_precise(done)),
+        Some(v) => format!("{}   ({v:.1}%)", fmt::size_precise(done)),
         None => fmt::size_precise(done),
     };
-    native::row(ui, "Downloaded:", &got);
+    controls::fact(ui, "Downloaded", &got);
     let rate = if active && live_speed >= 1.0 {
         match detail {
             Some(d) if d.avg_speed > 0.0 => format!(
@@ -542,18 +537,18 @@ fn download_page(
     } else {
         "—".into()
     };
-    native::row(ui, "Transfer rate:", &rate);
+    controls::fact(ui, "Transfer rate", &rate);
     let eta = match total {
         Some(t) if active && live_speed > 1.0 => {
             fmt::eta_words((t.saturating_sub(done) as f64 / live_speed) as u64)
         }
         _ => "—".into(),
     };
-    native::row(ui, "Time left:", &eta);
+    controls::fact(ui, "Time left", &eta);
     let resumable = p.map(|p| p.resumable).unwrap_or(it.resumable);
-    native::row(
+    controls::fact(
         ui,
-        "Resume:",
+        "Resume",
         if resumable {
             "Yes, it can continue after a pause or a lost connection"
         } else {
@@ -564,7 +559,7 @@ fn download_page(
         .speed_limit
         .map(|l| fmt::speed(l as f64))
         .unwrap_or_else(|| "None".into());
-    native::row(ui, "Speed limit:", &limit);
+    controls::fact(ui, "Speed limit", &limit);
 }
 
 /// File-type tile, name and address.
@@ -572,15 +567,18 @@ fn header(ui: &mut Ui, name: &str, url: &str) {
     let pal = theme::palette(ui.ctx());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::SP3;
-        let (tile, _) = ui.allocate_exact_size(vec2(38.0, 38.0), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(tile, native::RADIUS, pal.accent_b.gamma_multiply(0.14));
+        let (tile, _) = ui.allocate_exact_size(vec2(40.0, 40.0), egui::Sense::hover());
+        ui.painter().rect_filled(
+            tile,
+            egui::CornerRadius::same(theme::RADIUS_CARD),
+            pal.accent_b.gamma_multiply(0.16),
+        );
         let g = galley(
             ui.painter(),
             type_icon(name),
-            theme::font(22.0),
+            theme::font(theme::ICON_TOOL + 2.0),
             pal.accent_b,
-            38.0,
+            40.0,
         );
         ui.painter()
             .galley(tile.center() - g.size() / 2.0, g, pal.accent_b);
@@ -589,7 +587,7 @@ fn header(ui: &mut Ui, name: &str, url: &str) {
             ui.add(
                 egui::Label::new(
                     RichText::new(name)
-                        .font(theme::font_bold(theme::BODY + 1.0))
+                        .font(theme::font_bold(theme::HEADING))
                         .color(pal.text),
                 )
                 .truncate(),
@@ -614,27 +612,28 @@ fn speed_limit_page(
     let mut changed = false;
     ui.spacing_mut().item_spacing.y = theme::SP2;
     form::line(ui, |ui| {
-        if crate::widgets::controls::checkbox(ui, &mut on, "Limit this download to").changed() {
+        if controls::checkbox(ui, &mut on, "Limit this download to").changed() {
             changed = true;
         }
-        if form::spin_h(
+        if form::spin(
             ui,
             egui::Id::new(("pw-limit", w.id)),
             &mut w.limit_amount,
             1..=99_999,
             false,
             on,
-            native::BUTTON_H,
         ) {
             changed = true;
         }
         let mut unit = w.limit_unit;
-        native::combo(ui, "Unit", UNITS[unit.min(1)].0, 84.0, on, |ui| {
-            for (i, (u, _)) in UNITS.iter().enumerate() {
-                if menu::item(ui, Lead::Radio(unit == i), u, None, true).clicked() {
-                    unit = i;
+        ui.add_enabled_ui(on, |ui| {
+            controls::dropdown(ui, "Unit", UNITS[unit.min(1)].0, 96.0, |ui| {
+                for (i, (u, _)) in UNITS.iter().enumerate() {
+                    if menu::item(ui, Lead::Radio(unit == i), u, None, true).clicked() {
+                        unit = i;
+                    }
                 }
-            }
+            });
         });
         if unit != w.limit_unit {
             w.limit_unit = unit;
@@ -651,7 +650,8 @@ fn speed_limit_page(
     let mut pick: Option<(u32, usize)> = None;
     form::line(ui, |ui| {
         ui.add_space(26.0);
-        ui.label(RichText::new("Quick:").color(pal.text2));
+        ui.label(RichText::new("Quick").color(pal.text2));
+        ui.add_space(theme::SP1);
         ui.spacing_mut().item_spacing.x = theme::SP1;
         for (a, u, label) in [
             (100, 0, "100 KB/s"),
@@ -660,7 +660,7 @@ fn speed_limit_page(
             (5, 1, "5 MB/s"),
         ] {
             let sel = on && w.limit_amount == a && w.limit_unit == u;
-            if native::button(ui, label, sel, true).clicked() {
+            if form::chip(ui, sel, label, true).clicked() {
                 pick = Some((a, u));
             }
         }
@@ -677,28 +677,33 @@ fn speed_limit_page(
     } else {
         "—".into()
     };
-    native::row(ui, "Current speed:", &now);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(icon::GAUGE)
+                .size(theme::ICON_SM)
+                .color(pal.text2),
+        );
+        ui.label(RichText::new(format!("Current speed  {now}")).color(pal.text2));
+    });
     changed.then(|| on.then(|| u64::from(w.limit_amount) * UNITS[w.limit_unit.min(1)].1))
 }
 
 fn when_done(ui: &mut Ui, on_done: &mut OnDone) {
-    native::group(ui, "When this download finishes", |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for (v, label) in [
-            (
-                OnDone::ShowWindow,
-                "Show the \u{201c}Download complete\u{201d} window",
-            ),
-            (OnDone::OpenFile, "Open the file"),
-            (OnDone::OpenFolder, "Open the folder that holds it"),
-            (OnDone::Nothing, "Do nothing"),
-        ] {
-            if form::radio(ui, *on_done == v, label).clicked() {
-                *on_done = v;
-            }
+    form::group(ui, "When this download finishes");
+    for (v, label) in [
+        (
+            OnDone::ShowWindow,
+            "Show the \u{201c}Download complete\u{201d} window",
+        ),
+        (OnDone::OpenFile, "Open the file"),
+        (OnDone::OpenFolder, "Open the folder that holds it"),
+        (OnDone::Nothing, "Do nothing"),
+    ] {
+        if form::radio(ui, *on_done == v, label).clicked() {
+            *on_done = v;
         }
-    });
-    ui.add_space(theme::SP2);
+    }
+    ui.add_space(theme::SP1);
     form::hint(
         ui,
         0.0,
@@ -784,7 +789,7 @@ fn connection_table(ui: &mut Ui, detail: Option<&DetailView>, active: bool) {
                 color: egui::Color32,
                 font: egui::FontId,
                 speed: Option<f64>| {
-        let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), egui::Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), egui::Sense::hover());
         let mut x = r.left();
         for (i, t) in cells.iter().enumerate() {
             let g = galley(ui.painter(), t, font.clone(), color, widths[i] - theme::SP2);
@@ -822,7 +827,7 @@ fn connection_table(ui: &mut Ui, detail: Option<&DetailView>, active: bool) {
     ui.painter().hline(
         egui::Rangef::new(ui.cursor().left(), ui.cursor().left() + w),
         y,
-        egui::Stroke::new(1.0, native::border(pal)),
+        egui::Stroke::new(1.0, pal.hairline),
     );
     match detail {
         Some(d) if !d.connections.is_empty() => {

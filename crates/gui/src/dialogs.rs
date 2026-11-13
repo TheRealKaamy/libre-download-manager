@@ -30,7 +30,7 @@ pub enum WindowMode {
     Inline,
 }
 
-pub(crate) const MARGIN: f32 = theme::SP5;
+pub(crate) const MARGIN: f32 = controls::DIALOG_MARGIN;
 /// Indent that lines hints up with the fields of [`controls::row`].
 const FIELD_X: f32 = controls::FACT_LABEL_W + theme::SP2;
 
@@ -227,30 +227,6 @@ pub mod size {
     pub const PROPERTIES: (f32, f32) = (600.0, 540.0);
 }
 
-/// Bottom button bar under a hairline. Buttons are added right to left, default
-/// button first so it ends up rightmost (GNOME/macOS order).
-pub(crate) fn footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    let pal = theme::palette(ui.ctx());
-    let rect = ui.max_rect();
-    let top = rect.bottom() - theme::CONTROL_H - MARGIN;
-    ui.painter().hline(
-        egui::Rangef::new(rect.left() - MARGIN, rect.right() + MARGIN),
-        top,
-        egui::Stroke::new(1.0, pal.hairline),
-    );
-    let inner = egui::Rect::from_min_max(
-        egui::pos2(rect.left(), rect.bottom() - theme::CONTROL_H),
-        rect.max,
-    );
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-    );
-    child.spacing_mut().item_spacing.x = theme::SP2;
-    add(&mut child);
-}
-
 /// Draw a dialog body; returns the window height it needs (content, gap, button
 /// bar, margins).
 fn body<F: FnOnce(&mut RdmApp, &mut Ui)>(
@@ -273,30 +249,7 @@ fn body<F: FnOnce(&mut RdmApp, &mut Ui)>(
     used + bar + 2.0 * MARGIN
 }
 
-/// A flat text button for disclosure toggles ("More options").
-pub(crate) fn disclosure(ui: &mut Ui, open: bool, open_text: &str, closed_text: &str) -> bool {
-    let (t, g) = if open {
-        (open_text, icon::CARET_DOWN)
-    } else {
-        (closed_text, icon::CARET_RIGHT)
-    };
-    ui.add(egui::Button::new(format!("{g}  {t}")).frame(false))
-        .clicked()
-}
-
-pub(crate) fn heading(ui: &mut Ui, text: &str) {
-    let pal = theme::palette(ui.ctx());
-    ui.label(
-        RichText::new(text)
-            .font(theme::font_bold(theme::HEADING))
-            .color(pal.text),
-    );
-}
-
-pub(crate) fn muted(ui: &mut Ui, text: &str) {
-    let pal = theme::palette(ui.ctx());
-    ui.label(RichText::new(text).color(pal.text2));
-}
+pub(crate) use controls::{disclosure, footer, heading, muted};
 
 pub(crate) fn pressed(ui: &Ui, k: Key) -> bool {
     ui.input(|i| i.key_pressed(k))
@@ -494,13 +447,7 @@ impl RdmApp {
                             }
                         }
                         ui.add_space(theme::SP1);
-                        if ui
-                            .add(
-                                egui::Button::new(format!("{}  Clear history", icon::TRASH))
-                                    .frame(false),
-                            )
-                            .clicked()
-                        {
+                        if controls::flat_button(ui, icon::TRASH, "Clear history").clicked() {
                             clear = true;
                         }
                     });

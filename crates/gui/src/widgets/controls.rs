@@ -7,7 +7,7 @@ use egui::{
 };
 
 use crate::list::galley;
-use crate::theme::{self, Palette};
+use crate::theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -100,71 +100,99 @@ pub fn field(ui: &mut Ui, id: Id, text: &mut String, hint: &str) -> Response {
     )
 }
 
-/// The frame every dialog uses.
-pub fn dialog_frame(pal: &Palette, ctx: &egui::Context) -> Frame {
-    Frame::NONE
-        .fill(pal.bg_raised)
-        .stroke(Stroke::new(1.0, pal.hairline))
-        .corner_radius(CornerRadius::same(theme::RADIUS_PANEL))
-        .shadow(ctx.global_style().visuals.window_shadow)
-        .inner_margin(Margin::same(theme::SP6 as i8))
-}
+/// Margin around a dialog window's body.
+pub const DIALOG_MARGIN: f32 = theme::SP5;
 
-/// Dialog header: a tinted icon tile, a bold title and an optional subtitle.
-pub fn dialog_title(ui: &mut Ui, glyph: &str, tint: Color32, title: &str, sub: Option<&str>) {
+/// Bottom button bar of a dialog: a hairline across the window, then the buttons.
+/// They are added right to left, default button first so it ends up rightmost
+/// (GNOME/macOS order); `ui.with_layout(left_to_right)` inside puts secondary
+/// actions at the far left.
+pub fn footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let pal = theme::palette(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = theme::SP3;
-        let (tile, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-        ui.painter().rect_filled(
-            tile,
-            CornerRadius::same(theme::RADIUS_CARD),
-            tint.gamma_multiply(0.16),
-        );
-        let g = galley(
-            ui.painter(),
-            glyph,
-            theme::font(theme::ICON_TOOL),
-            tint,
-            30.0,
-        );
-        ui.painter().galley(tile.center() - g.size() / 2.0, g, tint);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            if sub.is_none() {
-                ui.add_space(9.0);
-            }
-            ui.label(
-                egui::RichText::new(title)
-                    .font(theme::font_bold(theme::TITLE))
-                    .color(pal.text),
-            );
-            if let Some(s) = sub {
-                ui.label(egui::RichText::new(s).size(theme::SMALL).color(pal.text2));
-            }
-        });
-    });
-    ui.add_space(theme::SP5);
+    let rect = ui.max_rect();
+    let top = rect.bottom() - theme::CONTROL_H - DIALOG_MARGIN;
+    ui.painter().hline(
+        egui::Rangef::new(rect.left() - DIALOG_MARGIN, rect.right() + DIALOG_MARGIN),
+        top,
+        Stroke::new(1.0, pal.hairline),
+    );
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), rect.bottom() - theme::CONTROL_H),
+        rect.max,
+    );
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    child.spacing_mut().item_spacing.x = theme::SP2;
+    add(&mut child);
 }
 
-/// A field caption.
-pub fn caption(ui: &mut Ui, text: &str) {
+/// A frameless text button with a leading glyph (secondary actions such as
+/// "Clear history"); hover shows a soft fill.
+pub fn flat_button(ui: &mut Ui, glyph: &str, text: &str) -> Response {
+    let pal = theme::palette(ui.ctx());
+    let label = format!("{glyph}  {text}");
+    let g = galley(
+        ui.painter(),
+        &label,
+        theme::font(theme::BODY),
+        pal.text,
+        600.0,
+    );
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(g.size().x + 2.0 * theme::SP2, theme::CONTROL_H - 4.0),
+        Sense::click(),
+    );
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme::RADIUS_ITEM), pal.menu_hover);
+    }
+    let fg = if resp.hovered() { pal.text } else { pal.text2 };
+    let g = galley(ui.painter(), &label, theme::font(theme::BODY), fg, 600.0);
+    ui.painter().galley(
+        egui::pos2(rect.left() + theme::SP2, rect.center().y - g.size().y / 2.0),
+        g,
+        fg,
+    );
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(1.5),
+            CornerRadius::same(theme::RADIUS_ITEM + 2),
+            Stroke::new(2.0, pal.accent_b),
+            egui::StrokeKind::Outside,
+        );
+    }
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
+    resp
+}
+
+/// A [`flat_button`] that shows or hides a section ("More options", "Show details").
+/// Returns true when clicked.
+pub fn disclosure(ui: &mut Ui, open: bool, open_text: &str, closed_text: &str) -> bool {
+    let (t, g) = if open {
+        (open_text, egui_phosphor::regular::CARET_DOWN)
+    } else {
+        (closed_text, egui_phosphor::regular::CARET_RIGHT)
+    };
+    flat_button(ui, g, t).clicked()
+}
+
+/// A dialog's one-line question or a page heading.
+pub fn heading(ui: &mut Ui, text: &str) {
     let pal = theme::palette(ui.ctx());
     ui.label(
         egui::RichText::new(text)
-            .size(theme::SMALL)
-            .color(pal.text2),
+            .font(theme::font_bold(theme::HEADING))
+            .color(pal.text),
     );
-    ui.add_space(2.0);
 }
 
-/// Right-aligned button row with the standard gap above it.
-pub fn footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    ui.add_space(theme::SP6);
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = theme::SP2;
-        add(ui)
-    });
+/// Secondary body text.
+pub fn muted(ui: &mut Ui, text: &str) {
+    let pal = theme::palette(ui.ctx());
+    ui.label(egui::RichText::new(text).color(pal.text2));
 }
 
 /// Painted inline message (error/info) with a glyph.
