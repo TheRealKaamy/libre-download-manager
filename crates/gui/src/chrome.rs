@@ -192,6 +192,18 @@ impl RdmApp {
             menu::separator(ui);
             if item(
                 ui,
+                Lead::Icon(icon::GEAR_SIX),
+                "Options…",
+                Some(&shortcut_sym(&ctx, ",")),
+                true,
+            )
+            .clicked()
+            {
+                self.act(Action::Options);
+            }
+            menu::separator(ui);
+            if item(
+                ui,
                 Lead::Icon(icon::SIGN_OUT),
                 "Exit",
                 Some(&shortcut(&ctx, egui::Key::Q)),
@@ -257,6 +269,18 @@ impl RdmApp {
             }
         });
         ui.menu_button("Queues", |ui| {
+            if item(
+                ui,
+                Lead::Icon(icon::CALENDAR_DOTS),
+                "Queues and scheduler…",
+                None,
+                true,
+            )
+            .clicked()
+            {
+                self.act(Action::Queues(self.focused_queue()));
+            }
+            menu::separator(ui);
             let queues: Vec<(i64, String, bool)> = self
                 .store
                 .queues
@@ -503,8 +527,13 @@ impl RdmApp {
         }
         v.extend([
             None,
-            t(icon::CALENDAR_DOTS, "Scheduler", false, None),
-            t(icon::GEAR_SIX, "Options", false, None),
+            t(
+                icon::CALENDAR_DOTS,
+                "Scheduler",
+                true,
+                Some(Action::Queues(q)),
+            ),
+            t(icon::GEAR_SIX, "Options", true, Some(Action::Options)),
         ]);
         v
     }

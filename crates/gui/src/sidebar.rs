@@ -130,6 +130,18 @@ impl RdmApp {
                     {
                         self.act(Action::StartQueue(id));
                     }
+                    menu::separator(ui);
+                    if menu::item(
+                        ui,
+                        Lead::Icon(icon::CALENDAR_DOTS),
+                        "Schedule and settings…",
+                        None,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.act(Action::Queues(Some(id)));
+                    }
                 });
         }
     }

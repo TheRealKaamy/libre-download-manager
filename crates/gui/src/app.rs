@@ -10,9 +10,10 @@ use rdm_ipc::api::{
     NoticeLevel, QueueId, Reply, Request,
 };
 
-use crate::dialogs::{
-    AddUrl, CompleteWin, Confirm, Duplicate, FileInfo, ProgressWin, Properties, WindowMode,
-};
+use crate::dialogs::{AddUrl, CompleteWin, Confirm, Duplicate, FileInfo, Properties, WindowMode};
+use crate::options_win::OptionsWin;
+use crate::progress_win::ProgressWin;
+use crate::queues_win::QueuesWin;
 use crate::store::{Col, Store, View, shown};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +39,9 @@ pub enum Action {
     Properties(ItemId),
     CopyUrl(ItemId),
     MoveToQueue(Option<QueueId>),
+    /// The Queues & scheduler window, with this queue selected.
+    Queues(Option<QueueId>),
+    Options,
     SelectAll,
     ToggleSidebar,
     /// +1 in, -1 out, 0 back to 100 %.
@@ -56,6 +60,11 @@ pub(crate) enum Pending {
     Probe,
     Add(AddRequest),
     Update,
+    /// A queue change from the Queues window (errors show there).
+    Queue(&'static str),
+    QueueCreated,
+    /// A setting the Options window asked for.
+    OptionValue(&'static str),
     Other(&'static str),
 }
 
@@ -100,6 +109,8 @@ pub struct RdmApp {
     pub(crate) properties: Option<Properties>,
     pub(crate) progress_wins: Vec<ProgressWin>,
     pub(crate) complete_wins: Vec<CompleteWin>,
+    pub(crate) queues_win: Option<QueuesWin>,
+    pub(crate) options_win: Option<OptionsWin>,
     pub(crate) window_mode: WindowMode,
     pub(crate) watched: Option<ItemId>,
     pub(crate) flow: Flow,
@@ -111,6 +122,8 @@ pub struct RdmApp {
     pub(crate) win_heights: HashMap<egui::ViewportId, f32>,
     pub(crate) notices: VecDeque<Notice>,
     pub(crate) speed_hist: VecDeque<(Instant, f64)>,
+    /// Speed samples of downloads with an open window (its Speed tab).
+    pub(crate) dl_hist: HashMap<ItemId, VecDeque<(Instant, f64)>>,
     pub(crate) actions: Vec<Action>,
     pub(crate) now: jiff::Zoned,
     pub(crate) pending_theme: Option<egui::ThemePreference>,
@@ -180,6 +193,13 @@ pub(crate) fn theme_str(t: egui::ThemePreference) -> &'static str {
     }
 }
 
+fn what_of_queue(p: Pending) -> &'static str {
+    match p {
+        Pending::Queue(w) => w,
+        _ => "Couldn't create the queue",
+    }
+}
+
 impl RdmApp {
     /// Create the app. Theme and repaint waker are installed on the first frame.
     pub fn new(client: Box<dyn Client>) -> Self {
@@ -206,6 +226,8 @@ impl RdmApp {
             properties: None,
             progress_wins: Vec::new(),
             complete_wins: Vec::new(),
+            queues_win: None,
+            options_win: None,
             window_mode: WindowMode::Native,
             watched: None,
             flow: Flow {
@@ -219,6 +241,7 @@ impl RdmApp {
             win_heights: HashMap::new(),
             notices: VecDeque::new(),
             speed_hist: VecDeque::new(),
+            dl_hist: HashMap::new(),
             actions: Vec::new(),
             now: jiff::Zoned::now(),
             pending_theme: None,
@@ -429,19 +452,18 @@ impl RdmApp {
         while let Some(m) = self.client.try_recv() {
             match m {
                 Incoming::Event(e) => {
-                    if let Event::Progress(_) = &e.event {
+                    if let Event::Progress(ps) = &e.event {
                         self.sample_speed();
+                        self.sample_download_speeds(ps);
                     }
                     match &e.event {
                         Event::Notice { level, text, .. } => self.notify(*level, text.clone()),
                         Event::Finished { id, by_queue } => {
-                            let had_window = self.progress_wins.iter().any(|w| w.id == *id);
-                            self.progress_wins.retain(|w| w.id != *id);
-                            // Not for queue/scheduler runs.
-                            if self.flow.complete && (!*by_queue || had_window) {
-                                self.show_complete(*id);
-                            }
+                            self.progress_finished(*id, *by_queue);
                         }
+                        // The watched download stopped: watch again to get its
+                        // saved map instead of live detail.
+                        Event::Idle(id) if self.watched == Some(*id) => self.watched = None,
                         Event::Quitting => self.act(Action::Quit),
                         Event::ItemRemoved(id) => {
                             self.progress_wins.retain(|w| w.id != *id);
@@ -568,6 +590,33 @@ impl RdmApp {
                     self.notify(NoticeLevel::Error, e.message);
                 }
                 self.duplicate = None;
+            }
+            (Some(Pending::OptionValue(key)), Ok(Reply::Value(v))) => {
+                if let Some(o) = &mut self.options_win {
+                    o.loaded(key, &v);
+                }
+            }
+            (Some(Pending::QueueCreated), Ok(Reply::QueueCreated(id))) => {
+                if let Some(w) = &mut self.queues_win {
+                    w.sel = Some(id);
+                    w.tab = 2;
+                    w.focus_name = true;
+                    w.error = None;
+                }
+            }
+            (Some(Pending::Queue(_)), Ok(_)) => {
+                if let Some(w) = &mut self.queues_win {
+                    w.error = None;
+                }
+            }
+            (Some(p @ (Pending::Queue(_) | Pending::QueueCreated)), Err(e)) => {
+                let what = what_of_queue(p);
+                match &mut self.queues_win {
+                    Some(w) => w.error = Some(format!("{what}: {}", e.message)),
+                    None => self.notify(NoticeLevel::Error, format!("{what}: {}", e.message)),
+                }
+                // The form showed the change before the host refused it.
+                self.request(Request::List, Pending::List);
             }
             (Some(Pending::Other(what)), Err(e)) => {
                 self.notify(NoticeLevel::Error, format!("{what}: {}", e.message));
@@ -819,6 +868,8 @@ impl RdmApp {
                     );
                 }
             }
+            Action::Queues(q) => self.open_queues(q),
+            Action::Options => self.open_options(),
             Action::SelectAll => {
                 self.sel = self.store.index().iter().copied().collect();
             }
@@ -894,6 +945,9 @@ impl RdmApp {
         }
         if cmd(Key::B) {
             self.act(Action::ToggleSidebar);
+        }
+        if cmd(Key::Comma) {
+            self.act(Action::Options);
         }
         if cmd(Key::Plus) || cmd(Key::Equals) {
             self.act(Action::Zoom(1));
@@ -974,6 +1028,22 @@ impl RdmApp {
     #[doc(hidden)]
     pub fn progress_windows(&self) -> Vec<ItemId> {
         self.progress_wins.iter().map(|w| w.id).collect()
+    }
+
+    /// Replace a download's speed history with (seconds ago, bytes/s) samples
+    /// (renders of the Speed tab).
+    #[doc(hidden)]
+    pub fn inject_speed_history(&mut self, id: ItemId, samples: &[(f32, f64)]) {
+        let now = Instant::now();
+        let mut h: VecDeque<(Instant, f64)> = samples
+            .iter()
+            .filter_map(|(ago, v)| {
+                now.checked_sub(Duration::from_secs_f32(*ago))
+                    .map(|t| (t, *v))
+            })
+            .collect();
+        h.make_contiguous().sort_by_key(|x| x.0);
+        self.dl_hist.insert(id, h);
     }
 
     /// Draw dialogs in the main window instead of their own windows (for offscreen

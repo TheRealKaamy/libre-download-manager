@@ -3358,6 +3358,7 @@ dependencies = [
  "open",
  "rdm-ipc",
  "rfd",
+ "serde",
  "serde_json",
  "url",
 ]

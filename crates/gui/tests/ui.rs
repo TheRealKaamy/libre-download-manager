@@ -510,3 +510,172 @@ fn added_addresses_are_remembered_and_can_be_cleared() {
     h.run();
     assert!(saved(serde_json::json!([])));
 }
+
+#[test]
+fn when_done_choice_opens_the_folder_instead_of_the_complete_window() {
+    use rdm_ipc::api::Event;
+    let (mut h, f) = harness(three());
+    h.key_press(Key::ArrowDown);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    h.get_by_label("When done").click();
+    h.run();
+    h.get_by_label("Do nothing").click();
+    h.run();
+    f.push_event(Event::Finished {
+        id: 3,
+        by_queue: false,
+    });
+    h.run();
+    assert!(h.state().progress_windows().is_empty());
+    assert!(
+        h.query_by_label("Don't show this window again").is_none(),
+        "the window's choice wins over the setting"
+    );
+}
+
+#[test]
+fn detail_tabs_switch_and_show_the_disk_map_legend() {
+    let (mut h, _f) = harness(three());
+    h.key_press(Key::ArrowDown);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    h.get_by_label_contains("Show details").click();
+    h.run();
+    h.get_by_label("Disk map");
+    h.get_by_label("Connections").click();
+    h.run();
+    h.get_by_label_contains("Connection details appear");
+}
+
+fn queue_snapshot() -> Snapshot {
+    let mut s = three();
+    s.queues.push(common::queue(
+        7,
+        "nightly",
+        rdm_ipc::api::QueueKind::Download,
+        false,
+    ));
+    s.queues[0].items = vec![1, 3];
+    s
+}
+
+#[test]
+fn schedule_edits_are_saved_at_once() {
+    let (mut h, f) = harness(queue_snapshot());
+    h.get_by_label("Scheduler").click();
+    h.run();
+    h.get_by_label("nightly").click();
+    h.run();
+    h.get_by_label("Start the queue by itself").click();
+    h.run();
+    let sched = sent(&f).into_iter().rev().find_map(|r| match r {
+        Request::UpdateQueue { id: 7, patch } => patch.schedule,
+        _ => None,
+    });
+    assert_eq!(
+        sched,
+        Some(Some(serde_json::json!({
+            "start": ["02:00:00", "daily"], "stop": null, "sync_every": null
+        })))
+    );
+    h.get_by_label("On these days").click();
+    h.run();
+    h.get_by_label("Sat").click();
+    h.run();
+    let last = sent(&f).into_iter().rev().find_map(|r| match r {
+        Request::UpdateQueue { id: 7, patch } => patch.schedule,
+        _ => None,
+    });
+    // Mon-Fri preset plus Saturday.
+    assert_eq!(
+        last,
+        Some(Some(serde_json::json!({
+            "start": ["02:00:00", {"weekdays": 0b011_1111}], "stop": null, "sync_every": null
+        })))
+    );
+    h.get_by_label("Start the queue by itself").click();
+    h.run();
+    assert!(sent(&f).iter().any(|r| matches!(r,
+        Request::UpdateQueue { id: 7, patch } if patch.schedule == Some(None))));
+}
+
+#[test]
+fn queue_files_reorder_and_settings_change() {
+    let (mut h, f) = harness(queue_snapshot());
+    h.get_by_label("Scheduler").click();
+    h.run();
+    h.get_by_label("Files").click();
+    h.run();
+    // The dialog is drawn over the main list (embedded in tests): its row is last.
+    h.query_all_by_label("c.mp4").last().unwrap().click();
+    h.run();
+    h.get_by_label_contains("Move up").click();
+    h.run();
+    assert!(sent(&f).contains(&Request::SetQueueOrder {
+        id: 1,
+        ids: vec![3, 1]
+    }));
+    h.get_by_label("Remove from queue").click();
+    h.run();
+    assert!(sent(&f).contains(&Request::MoveToQueue {
+        ids: vec![3],
+        to: None
+    }));
+    h.get_by_label("Settings").click();
+    h.run();
+    // "At once" is the first spin box on the page.
+    h.query_all_by_label("Increase").next().unwrap().click();
+    h.run();
+    assert!(sent(&f).iter().any(|r| matches!(r,
+        Request::UpdateQueue { id: 1, patch } if patch.max_parallel == Some(5))));
+}
+
+#[test]
+fn custom_queues_can_be_deleted_after_confirming() {
+    let (mut h, f) = harness(queue_snapshot());
+    h.get_by_label("Scheduler").click();
+    h.run();
+    h.get_by_label("nightly").click();
+    h.run();
+    h.get_by_label("Settings").click();
+    h.run();
+    h.get_by_label("Delete queue…").click();
+    h.run();
+    assert!(!sent(&f).contains(&Request::DeleteQueue { id: 7 }));
+    h.get_by_label("Delete queue").click();
+    h.run();
+    assert!(sent(&f).contains(&Request::DeleteQueue { id: 7 }));
+}
+
+#[test]
+fn options_apply_right_away() {
+    let (mut h, f) = harness(three());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    h.run();
+    assert!(sent(&f).iter().any(|r| matches!(r,
+        Request::GetSetting { key } if key == "downloads.max_total")));
+    h.get_by_label("Increase").click();
+    h.run();
+    assert!(sent(&f).iter().any(|r| matches!(r,
+        Request::SetSetting { key, value } if key == "downloads.max_total" && value == &serde_json::json!(5))));
+    h.query_all_by_label("Downloads").last().unwrap().click();
+    h.run();
+    h.get_by_label("Ask where to save before downloading")
+        .click();
+    h.run();
+    assert!(sent(&f).iter().any(|r| matches!(r,
+        Request::SetSetting { key, value } if key == "downloads.show_file_info" && value == &serde_json::json!(false))));
+    h.get_by_label("Limits").click();
+    h.run();
+    h.get_by_label("Limit how much queues download").click();
+    h.run();
+    assert!(sent(&f).iter().any(|r| matches!(r,
+        Request::SetSetting { key, value } if key == "quota"
+            && value == &serde_json::json!({"limit_bytes": 1_000_000_000u64, "window_secs": 86_400}))));
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Limits").is_none(), "Esc closes Options");
+}

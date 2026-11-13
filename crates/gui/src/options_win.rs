@@ -1,0 +1,605 @@
+//! Options window: pages on the left
+//! (General, Downloads, Save to, Limits), the page on the right. Changes apply at
+//! once; text fields apply when you leave them or press Enter.
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+use egui::{Align, Key, Layout, RichText, Ui, vec2};
+use egui_phosphor::regular as icon;
+use rdm_ipc::api::{CategoryView, Request};
+
+use crate::app::{
+    Density, Pending, RdmApp, SHOW_COMPLETE_KEY, SHOW_FILE_INFO_KEY, SHOW_PROGRESS_KEY,
+};
+use crate::dialogs::{Spec, close_requested, footer, heading, pick_folder};
+use crate::theme;
+use crate::widgets::controls::{self, Kind};
+use crate::widgets::form;
+use crate::widgets::menu::{self, Lead};
+
+/// Host settings keys (rdm-host `host.rs`, rdm-sched `service.rs`).
+pub const MAX_TOTAL_KEY: &str = "downloads.max_total";
+pub const MAX_CONNECTIONS_KEY: &str = "downloads.max_connections";
+pub const DEFAULT_DIR_KEY: &str = "downloads.default_dir";
+pub const QUOTA_KEY: &str = "quota";
+
+/// Keys the window reads when it opens.
+pub const LOADED_KEYS: [&str; 3] = [MAX_TOTAL_KEY, MAX_CONNECTIONS_KEY, QUOTA_KEY];
+
+const PAGES: [(&str, &str); 4] = [
+    (icon::SLIDERS_HORIZONTAL, "General"),
+    (icon::DOWNLOAD_SIMPLE, "Downloads"),
+    (icon::FOLDERS, "Save to"),
+    (icon::GAUGE, "Limits"),
+];
+
+/// Where a folder picked with Browse goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PickFor {
+    Default,
+    Category(String),
+}
+
+#[derive(Debug)]
+pub struct OptionsWin {
+    pub page: usize,
+    pub max_total: u32,
+    pub max_conns: u32,
+    pub default_dir: String,
+    pub quota_on: bool,
+    /// Amount in `quota_unit`s.
+    pub quota_amount: u32,
+    /// 0 = MB, 1 = GB.
+    pub quota_unit: usize,
+    pub quota_hours: u32,
+    /// Category edits not applied yet: (extensions, folder) per name.
+    cats: Vec<(String, String, String)>,
+    picking: Option<(PickFor, mpsc::Receiver<Option<PathBuf>>)>,
+}
+
+impl OptionsWin {
+    pub fn new(default_dir: String, cats: &[CategoryView]) -> Self {
+        Self {
+            page: 0,
+            max_total: 4,
+            max_conns: 16,
+            default_dir,
+            quota_on: false,
+            quota_amount: 1,
+            quota_unit: 1,
+            quota_hours: 24,
+            cats: cat_rows(cats),
+            picking: None,
+        }
+    }
+
+    /// A setting the window asked for arrived.
+    pub fn loaded(&mut self, key: &str, v: &serde_json::Value) {
+        match key {
+            MAX_TOTAL_KEY => {
+                if let Some(n) = v.as_u64() {
+                    self.max_total = n.clamp(1, 32) as u32;
+                }
+            }
+            MAX_CONNECTIONS_KEY => {
+                if let Some(n) = v.as_u64() {
+                    self.max_conns = n.clamp(1, 32) as u32;
+                }
+            }
+            QUOTA_KEY => {
+                let limit = v.get("limit_bytes").and_then(|x| x.as_u64());
+                let window = v.get("window_secs").and_then(|x| x.as_i64());
+                if let (Some(l), Some(w)) = (limit, window) {
+                    self.quota_on = true;
+                    let gb = 1_000_000_000;
+                    if l >= gb && l % gb == 0 {
+                        self.quota_unit = 1;
+                        self.quota_amount = (l / gb).clamp(1, 9999) as u32;
+                    } else {
+                        self.quota_unit = 0;
+                        self.quota_amount = (l / 1_000_000).clamp(1, 9999) as u32;
+                    }
+                    self.quota_hours = (w / 3600).clamp(1, 720) as u32;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn quota_value(&self) -> serde_json::Value {
+        if !self.quota_on {
+            return serde_json::Value::Null;
+        }
+        let unit: u64 = if self.quota_unit == 1 {
+            1_000_000_000
+        } else {
+            1_000_000
+        };
+        serde_json::json!({
+            "limit_bytes": u64::from(self.quota_amount) * unit,
+            "window_secs": i64::from(self.quota_hours) * 3600,
+        })
+    }
+}
+
+fn cat_rows(cats: &[CategoryView]) -> Vec<(String, String, String)> {
+    cats.iter()
+        .map(|c| {
+            (
+                c.name.clone(),
+                c.extensions.join(" "),
+                c.folder.clone().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+pub mod size {
+    pub const OPTIONS: (f32, f32) = (820.0, 580.0);
+}
+
+const NAV_W: f32 = 190.0;
+
+impl RdmApp {
+    pub(crate) fn open_options(&mut self) {
+        if self.options_win.is_some() {
+            self.focus_dialog("options");
+            return;
+        }
+        let dir = self
+            .store
+            .info
+            .as_ref()
+            .map(|i| i.default_dir.clone())
+            .unwrap_or_default();
+        self.options_win = Some(OptionsWin::new(dir, &self.store.categories));
+        for key in LOADED_KEYS {
+            self.request(
+                Request::GetSetting { key: key.into() },
+                Pending::OptionValue(key),
+            );
+        }
+    }
+
+    fn set(&mut self, key: &'static str, value: serde_json::Value) {
+        self.request(
+            Request::SetSetting {
+                key: key.into(),
+                value,
+            },
+            Pending::Other("Couldn't save the option"),
+        );
+    }
+
+    pub(crate) fn options_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
+        let mut spec = Spec::new("options", "Options", size::OPTIONS);
+        spec.resizable = true;
+        let repaint = ctx.clone();
+        self.window(ctx, inline, spec, |app, ui| {
+            let pal = theme::palette(ui.ctx());
+            let mut close = close_requested(ui);
+            let Some(o) = app.options_win.as_mut() else {
+                return;
+            };
+            // A folder picked with Browse arrives here.
+            let mut picked: Option<(PickFor, String)> = None;
+            if let Some((target, rx)) = &o.picking
+                && let Ok(p) = rx.try_recv()
+            {
+                if let Some(p) = p {
+                    picked = Some((target.clone(), p.to_string_lossy().into_owned()));
+                }
+                o.picking = None;
+            }
+            let body_h = ui.available_height() - theme::CONTROL_H - theme::SP4 - theme::SP5;
+            let mut page = o.page;
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(NAV_W);
+                    ui.set_height(body_h);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (i, (g, l)) in PAGES.iter().enumerate() {
+                        if form::nav_item(ui, g, l, page == i, None).clicked() {
+                            page = i;
+                        }
+                    }
+                });
+                let (sep, _) = ui.allocate_exact_size(vec2(1.0, body_h), egui::Sense::hover());
+                ui.painter().vline(
+                    sep.center().x,
+                    sep.y_range(),
+                    egui::Stroke::new(1.0, pal.hairline),
+                );
+                ui.add_space(theme::SP5);
+                ui.vertical(|ui| {
+                    ui.set_height(body_h);
+                    heading(ui, PAGES[page].1);
+                    ui.add_space(theme::SP3);
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = theme::SP2;
+                            match page {
+                                0 => app.general_page(ui),
+                                1 => app.downloads_page(ui, &repaint, &mut picked),
+                                2 => app.save_to_page(ui, &repaint, &mut picked),
+                                _ => app.limits_page(ui),
+                            }
+                        });
+                });
+            });
+            if let Some(o) = app.options_win.as_mut() {
+                o.page = page;
+            }
+            footer(ui, |ui| {
+                if controls::button(ui, "Close", Kind::Primary, true).clicked() {
+                    close = true;
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("Changes apply right away.")
+                            .size(theme::SMALL)
+                            .color(pal.text2),
+                    );
+                });
+            });
+            if close {
+                app.options_win = None;
+            }
+        });
+    }
+
+    fn general_page(&mut self, ui: &mut Ui) {
+        let pref = ui.ctx().options(|o| o.theme_preference);
+        controls::row(ui, "Appearance", |ui| {
+            let cur = match pref {
+                egui::ThemePreference::System => "Follow the system",
+                egui::ThemePreference::Light => "Light",
+                egui::ThemePreference::Dark => "Dark",
+            };
+            let mut set = None;
+            controls::dropdown(ui, "Appearance", cur, 240.0, |ui| {
+                for (p, l) in [
+                    (egui::ThemePreference::System, "Follow the system"),
+                    (egui::ThemePreference::Light, "Light"),
+                    (egui::ThemePreference::Dark, "Dark"),
+                ] {
+                    if menu::item(ui, Lead::Radio(pref == p), l, None, true).clicked() {
+                        set = Some(p);
+                    }
+                }
+            });
+            if let Some(p) = set {
+                self.set_theme(p);
+            }
+        });
+        controls::row(ui, "List rows", |ui| {
+            let cur = match self.density {
+                Density::Comfortable => "Comfortable (two lines)",
+                Density::Compact => "Compact",
+            };
+            let mut set = None;
+            controls::dropdown(ui, "List rows", cur, 240.0, |ui| {
+                for (d, l) in [
+                    (Density::Comfortable, "Comfortable (two lines)"),
+                    (Density::Compact, "Compact"),
+                ] {
+                    if menu::item(ui, Lead::Radio(self.density == d), l, None, true).clicked() {
+                        set = Some(d);
+                    }
+                }
+            });
+            if let Some(d) = set {
+                self.set_density(d);
+            }
+        });
+        ui.add_space(theme::SP2);
+        let Some(o) = self.options_win.as_mut() else {
+            return;
+        };
+        let mut n = o.max_total;
+        let changed = controls::row(ui, "At once", |ui| {
+            let c = form::spin(ui, egui::Id::new("opt-total"), &mut n, 1..=32, false, true);
+            ui.label(
+                RichText::new("downloads at the same time, in all")
+                    .color(theme::palette(ui.ctx()).text2),
+            );
+            c
+        });
+        form::hint(
+            ui,
+            controls::FACT_LABEL_W + theme::SP2,
+            "Counts every running download: started by you or by any queue.",
+        );
+        if changed {
+            o.max_total = n;
+            self.set(MAX_TOTAL_KEY, serde_json::json!(n));
+        }
+    }
+
+    fn downloads_page(
+        &mut self,
+        ui: &mut Ui,
+        repaint: &egui::Context,
+        picked: &mut Option<(PickFor, String)>,
+    ) {
+        let pal = theme::palette(ui.ctx());
+        let indent = controls::FACT_LABEL_W + theme::SP2;
+        let Some(o) = self.options_win.as_mut() else {
+            return;
+        };
+        let mut apply_dir = false;
+        if let Some((PickFor::Default, d)) = picked.take_if(|p| p.0 == PickFor::Default) {
+            o.default_dir = d;
+            apply_dir = true;
+        }
+        let picking = o.picking.is_some();
+        let (r, browse) = form::folder_row(
+            ui,
+            "Folder",
+            egui::Id::new("opt-dir"),
+            &mut o.default_dir,
+            "folder",
+            !picking,
+        );
+        if r.lost_focus() || (r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
+            apply_dir = true;
+        }
+        if browse {
+            o.picking = Some((PickFor::Default, pick_folder(repaint, o.default_dir.trim())));
+        }
+        form::hint(
+            ui,
+            indent,
+            "Where downloads go unless their category has its own folder (Save to).",
+        );
+        ui.add_space(theme::SP2);
+        let mut n = o.max_conns;
+        let conns = controls::row(ui, "Connections", |ui| {
+            let c = form::spin(ui, egui::Id::new("opt-conns"), &mut n, 1..=32, false, true);
+            ui.label(RichText::new("per download, at most").color(pal.text2));
+            c
+        });
+        form::hint(
+            ui,
+            indent,
+            "rdm opens up to this many and backs off by itself when a server refuses \
+             more. Site rules can set a lower number for a site.",
+        );
+        if conns {
+            o.max_conns = n;
+        }
+        let dir = o.default_dir.trim().to_string();
+        ui.add_space(theme::SP3);
+        form::group(ui, "Windows");
+        let mut flow = self.flow;
+        let mut changed: Vec<(&'static str, bool)> = Vec::new();
+        if controls::checkbox(
+            ui,
+            &mut flow.file_info,
+            "Ask where to save before downloading",
+        )
+        .changed()
+        {
+            changed.push((SHOW_FILE_INFO_KEY, flow.file_info));
+        }
+        form::hint(
+            ui,
+            26.0,
+            "Off: Add URL starts the download right away with the usual folder and name.",
+        );
+        if controls::checkbox(
+            ui,
+            &mut flow.progress,
+            "Open the download window when a download starts",
+        )
+        .changed()
+        {
+            changed.push((SHOW_PROGRESS_KEY, flow.progress));
+        }
+        if controls::checkbox(
+            ui,
+            &mut flow.complete,
+            "Show a window when a download finishes",
+        )
+        .changed()
+        {
+            changed.push((SHOW_COMPLETE_KEY, flow.complete));
+        }
+        form::hint(
+            ui,
+            26.0,
+            "Never for downloads that a queue or the scheduler started.",
+        );
+        self.flow = flow;
+        for (k, v) in changed {
+            self.save_value(k, serde_json::json!(v));
+        }
+        if conns {
+            self.set(MAX_CONNECTIONS_KEY, serde_json::json!(n));
+        }
+        if apply_dir {
+            let cur = self.store.info.as_ref().map(|i| i.default_dir.clone());
+            if !dir.is_empty() && cur.as_deref() != Some(dir.as_str()) {
+                if let Some(i) = self.store.info.as_mut() {
+                    i.default_dir = dir.clone();
+                }
+                self.set(DEFAULT_DIR_KEY, serde_json::json!(dir));
+            }
+        }
+    }
+
+    fn save_to_page(
+        &mut self,
+        ui: &mut Ui,
+        repaint: &egui::Context,
+        picked: &mut Option<(PickFor, String)>,
+    ) {
+        let pal = theme::palette(ui.ctx());
+        ui.label(
+            RichText::new(
+                "Files are sorted into categories by their extension. A category with a \
+                 folder saves there; one without uses the download folder.",
+            )
+            .color(pal.text2),
+        );
+        ui.add_space(theme::SP2);
+        let Some(o) = self.options_win.as_mut() else {
+            return;
+        };
+        let mut apply: Vec<usize> = Vec::new();
+        if let Some((PickFor::Category(c), d)) =
+            picked.take_if(|p| matches!(p.0, PickFor::Category(_)))
+            && let Some(i) = o.cats.iter().position(|x| x.0 == c)
+        {
+            o.cats[i].2 = d;
+            apply.push(i);
+        }
+        let picking = o.picking.is_some();
+        let mut pick: Option<(String, String)> = None;
+        for (i, (name, exts, folder)) in o.cats.iter_mut().enumerate() {
+            ui.add_space(theme::SP1);
+            form::group(ui, name);
+            let r = controls::field_row(
+                ui,
+                "Extensions",
+                egui::Id::new(("opt-ext", i)),
+                exts,
+                "extensions, separated by spaces",
+            );
+            if r.lost_focus() || (r.has_focus() && ui.input(|x| x.key_pressed(Key::Enter))) {
+                apply.push(i);
+            }
+            let (r, browse) = form::folder_row(
+                ui,
+                "Folder",
+                egui::Id::new(("opt-folder", i)),
+                folder,
+                "the download folder",
+                !picking,
+            );
+            if r.lost_focus() || (r.has_focus() && ui.input(|x| x.key_pressed(Key::Enter))) {
+                apply.push(i);
+            }
+            if browse {
+                pick = Some((name.clone(), folder.clone()));
+            }
+        }
+        if let Some((name, start)) = pick {
+            o.picking = Some((PickFor::Category(name), pick_folder(repaint, start.trim())));
+        }
+        apply.sort_unstable();
+        apply.dedup();
+        let rows: Vec<CategoryView> = apply
+            .into_iter()
+            .filter_map(|i| o.cats.get(i))
+            .map(|(name, exts, folder)| CategoryView {
+                name: name.clone(),
+                extensions: exts
+                    .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+                    .map(|e| e.trim().trim_start_matches('.').to_lowercase())
+                    .filter(|e| !e.is_empty())
+                    .collect(),
+                folder: Some(folder.trim().to_string()).filter(|f| !f.is_empty()),
+            })
+            .collect();
+        for c in rows {
+            if self.store.categories.contains(&c) {
+                continue;
+            }
+            self.request(
+                Request::SetCategory(c),
+                Pending::Other("Couldn't save the category"),
+            );
+        }
+    }
+
+    fn limits_page(&mut self, ui: &mut Ui) {
+        let pal = theme::palette(ui.ctx());
+        let Some(o) = self.options_win.as_mut() else {
+            return;
+        };
+        let before = o.quota_value();
+        form::group(ui, "Download limit");
+        controls::checkbox(ui, &mut o.quota_on, "Limit how much queues download");
+        let on = o.quota_on;
+        form::line(ui, |ui| {
+            ui.add_space(26.0);
+            ui.label(RichText::new("At most").color(pal.text2));
+            form::spin(
+                ui,
+                egui::Id::new("opt-q-amount"),
+                &mut o.quota_amount,
+                1..=9999,
+                false,
+                on,
+            );
+            ui.add_enabled_ui(on, |ui| {
+                let units = ["MB", "GB"];
+                let mut unit = o.quota_unit;
+                controls::dropdown(ui, "Unit", units[unit.min(1)], 84.0, |ui| {
+                    for (i, u) in units.iter().enumerate() {
+                        if menu::item(ui, Lead::Radio(unit == i), u, None, true).clicked() {
+                            unit = i;
+                        }
+                    }
+                });
+                o.quota_unit = unit;
+            });
+            ui.label(RichText::new("every").color(pal.text2));
+            form::spin(
+                ui,
+                egui::Id::new("opt-q-hours"),
+                &mut o.quota_hours,
+                1..=720,
+                false,
+                on,
+            );
+            ui.label(RichText::new("hours").color(pal.text2));
+        });
+        form::hint(
+            ui,
+            26.0,
+            "For metered connections. When a queue reaches the limit its downloads \
+             pause, and they continue once the window has room again. Applies to queue \
+             runs started after the change; downloads you start yourself aren't counted.",
+        );
+        ui.add_space(theme::SP3);
+        form::group(ui, "Speed limit");
+        ui.label(
+            RichText::new("A speed limiter comes later.")
+                .color(pal.text2),
+        );
+        let after = o.quota_value();
+        if after != before {
+            self.set(QUOTA_KEY, after);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quota_round_trip() {
+        let mut o = OptionsWin::new("/d".into(), &[]);
+        assert_eq!(o.quota_value(), serde_json::Value::Null);
+        o.loaded(
+            QUOTA_KEY,
+            &serde_json::json!({"limit_bytes": 5_000_000_000u64, "window_secs": 86_400}),
+        );
+        assert!(o.quota_on);
+        assert_eq!((o.quota_amount, o.quota_unit, o.quota_hours), (5, 1, 24));
+        assert_eq!(
+            o.quota_value(),
+            serde_json::json!({"limit_bytes": 5_000_000_000u64, "window_secs": 86_400})
+        );
+        o.loaded(
+            QUOTA_KEY,
+            &serde_json::json!({"limit_bytes": 750_000_000u64, "window_secs": 3_600}),
+        );
+        assert_eq!((o.quota_amount, o.quota_unit, o.quota_hours), (750, 0, 1));
+    }
+}

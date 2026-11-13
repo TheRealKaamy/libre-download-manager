@@ -12,18 +12,14 @@ use std::sync::mpsc;
 
 use egui::{Key, RichText, Ui, Vec2, ViewportCommand, ViewportId, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{
-    AddRequest, DetailView, DuplicateChoice, ItemId, ItemPatch, ProbeView, QueueId, Request, Span,
-};
+use rdm_ipc::api::{AddRequest, DuplicateChoice, ItemId, ItemPatch, ProbeView, QueueId, Request};
 
 use crate::app::{Action, Pending, RdmApp};
 use crate::fmt;
-use crate::list::{bar_state, galley, status_text};
-use crate::store::{Shown, shown};
+use crate::list::status_text;
 use crate::theme;
 use crate::widgets::controls::{self, Kind};
 use crate::widgets::menu::{self, Lead};
-use crate::widgets::segbar::{self, Bar};
 
 /// Where dialog windows go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +30,7 @@ pub enum WindowMode {
     Inline,
 }
 
-const MARGIN: f32 = theme::SP5;
+pub(crate) const MARGIN: f32 = theme::SP5;
 /// Indent that lines hints up with the fields of [`controls::row`].
 const FIELD_X: f32 = controls::FACT_LABEL_W + theme::SP2;
 
@@ -173,12 +169,6 @@ impl Confirm {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ProgressWin {
-    pub id: ItemId,
-    pub details: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub struct CompleteWin {
     pub id: ItemId,
     pub dont_show: bool,
@@ -196,15 +186,18 @@ pub struct Properties {
 }
 
 /// What a dialog window asks for.
-struct Spec {
-    id: ViewportId,
-    title: String,
-    size: Vec2,
-    resizable: bool,
+pub(crate) struct Spec {
+    pub id: ViewportId,
+    pub title: String,
+    pub size: Vec2,
+    pub resizable: bool,
+    /// The body ends with a [`footer`] button bar (fixed-size windows reserve room
+    /// for it when they measure their height).
+    pub footer: bool,
 }
 
 impl Spec {
-    fn new(
+    pub(crate) fn new(
         key: impl std::hash::Hash + std::fmt::Debug,
         title: impl Into<String>,
         (w, h): (f32, f32),
@@ -214,6 +207,7 @@ impl Spec {
             title: title.into(),
             size: vec2(w, h),
             resizable: false,
+            footer: true,
         }
     }
 }
@@ -229,15 +223,13 @@ pub mod size {
     pub const FILE_INFO: (f32, f32) = (600.0, 470.0);
     pub const DUPLICATE: (f32, f32) = (620.0, 190.0);
     pub const DELETE: (f32, f32) = (480.0, 190.0);
-    pub const PROGRESS: (f32, f32) = (560.0, 380.0);
-    pub const PROGRESS_DETAILS: (f32, f32) = (560.0, 600.0);
     pub const COMPLETE: (f32, f32) = (540.0, 300.0);
     pub const PROPERTIES: (f32, f32) = (600.0, 540.0);
 }
 
 /// Bottom button bar under a hairline. Buttons are added right to left, default
 /// button first so it ends up rightmost (GNOME/macOS order).
-fn footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let pal = theme::palette(ui.ctx());
     let rect = ui.max_rect();
     let top = rect.bottom() - theme::CONTROL_H - MARGIN;
@@ -261,18 +253,28 @@ fn footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 
 /// Draw a dialog body; returns the window height it needs (content, gap, button
 /// bar, margins).
-fn body<F: FnOnce(&mut RdmApp, &mut Ui)>(app: &mut RdmApp, ui: &mut Ui, f: &mut Option<F>) -> f32 {
+fn body<F: FnOnce(&mut RdmApp, &mut Ui)>(
+    app: &mut RdmApp,
+    ui: &mut Ui,
+    f: &mut Option<F>,
+    footer: bool,
+) -> f32 {
     let top = ui.max_rect().top();
     if let Some(f) = f.take() {
         f(app, ui);
     }
     // The layout cursor, not min_rect: panels size their Ui to the whole window.
     let used = ui.cursor().top() - ui.spacing().item_spacing.y - top;
-    used + theme::SP4 + MARGIN + theme::CONTROL_H + 2.0 * MARGIN
+    let bar = if footer {
+        theme::SP4 + MARGIN + theme::CONTROL_H
+    } else {
+        0.0
+    };
+    used + bar + 2.0 * MARGIN
 }
 
 /// A flat text button for disclosure toggles ("More options").
-fn disclosure(ui: &mut Ui, open: bool, open_text: &str, closed_text: &str) -> bool {
+pub(crate) fn disclosure(ui: &mut Ui, open: bool, open_text: &str, closed_text: &str) -> bool {
     let (t, g) = if open {
         (open_text, icon::CARET_DOWN)
     } else {
@@ -282,7 +284,7 @@ fn disclosure(ui: &mut Ui, open: bool, open_text: &str, closed_text: &str) -> bo
         .clicked()
 }
 
-fn heading(ui: &mut Ui, text: &str) {
+pub(crate) fn heading(ui: &mut Ui, text: &str) {
     let pal = theme::palette(ui.ctx());
     ui.label(
         RichText::new(text)
@@ -291,16 +293,16 @@ fn heading(ui: &mut Ui, text: &str) {
     );
 }
 
-fn muted(ui: &mut Ui, text: &str) {
+pub(crate) fn muted(ui: &mut Ui, text: &str) {
     let pal = theme::palette(ui.ctx());
     ui.label(RichText::new(text).color(pal.text2));
 }
 
-fn pressed(ui: &Ui, k: Key) -> bool {
+pub(crate) fn pressed(ui: &Ui, k: Key) -> bool {
     ui.input(|i| i.key_pressed(k))
 }
 
-fn close_requested(ui: &Ui) -> bool {
+pub(crate) fn close_requested(ui: &Ui) -> bool {
     ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape))
 }
 
@@ -316,7 +318,7 @@ impl RdmApp {
     /// Show one dialog window; `content` draws into its body. Fixed-size windows
     /// take the height their content needs (measured each frame; the size in `spec`
     /// is the first guess), so text never runs into the button bar.
-    fn window(
+    pub(crate) fn window(
         &mut self,
         ctx: &egui::Context,
         inline: &mut Option<&mut Ui>,
@@ -335,6 +337,7 @@ impl RdmApp {
         }
         let id = spec.id;
         let fit = !spec.resizable;
+        let has_footer = spec.footer;
         let mut content = Some(content);
         let needed = if self.window_mode == WindowMode::Inline {
             let Some(ui) = inline.take() else {
@@ -343,7 +346,7 @@ impl RdmApp {
             self.inline_size = Some(size);
             egui::CentralPanel::default()
                 .frame(frame)
-                .show(ui, |ui| body(self, ui, &mut content))
+                .show(ui, |ui| body(self, ui, &mut content, has_footer))
                 .inner
         } else {
             let builder = egui::ViewportBuilder::default()
@@ -360,13 +363,13 @@ impl RdmApp {
                     frame.show(ui, |ui| {
                         ui.set_width(size.x - 2.0 * MARGIN);
                         ui.set_height(size.y - 2.0 * MARGIN);
-                        body(self, ui, &mut content);
+                        body(self, ui, &mut content, has_footer);
                     });
                     size.y
                 } else {
                     egui::CentralPanel::default()
                         .frame(frame)
-                        .show(ui, |ui| body(self, ui, &mut content))
+                        .show(ui, |ui| body(self, ui, &mut content, has_footer))
                         .inner
                 }
             })
@@ -386,6 +389,8 @@ impl RdmApp {
             || self.properties.is_some()
             || !self.progress_wins.is_empty()
             || !self.complete_wins.is_empty()
+            || self.queues_win.is_some()
+            || self.options_win.is_some()
     }
 
     /// Draw every open dialog. In [`WindowMode::Inline`] only the topmost one is
@@ -394,6 +399,12 @@ impl RdmApp {
         let mut inline = root;
         if self.duplicate.is_some() {
             self.duplicate_dialog(ctx, &mut inline);
+        }
+        if self.options_win.is_some() {
+            self.options_dialog(ctx, &mut inline);
+        }
+        if self.queues_win.is_some() {
+            self.queues_dialog(ctx, &mut inline);
         }
         if self.file_info.is_some() {
             self.file_info_dialog(ctx, &mut inline);
@@ -703,18 +714,18 @@ impl RdmApp {
                     }
                 });
             });
-            controls::row_with_id(ui, "Save to", |ui, lid| {
-                let browse_w = 104.0;
-                let field_w = ui.available_width() - browse_w - theme::SP2;
-                ui.allocate_ui(vec2(field_w, theme::CONTROL_H + 4.0), |ui| {
-                    controls::field(ui, egui::Id::new("fi-dir"), &mut f.dest_dir, "folder")
-                        .labelled_by(lid)
-                });
-                if controls::button(ui, "Browse…", Kind::Secondary, f.picking.is_none()).clicked()
-                {
-                    f.picking = Some(pick_folder(&repaint, f.dest_dir.trim()));
-                }
-            });
+            let can_browse = f.picking.is_none();
+            let (_, browse) = crate::widgets::form::folder_row(
+                ui,
+                "Save to",
+                egui::Id::new("fi-dir"),
+                &mut f.dest_dir,
+                "folder",
+                can_browse,
+            );
+            if browse {
+                f.picking = Some(pick_folder(&repaint, f.dest_dir.trim()));
+            }
             if let Some(c) = f.category.clone() {
                 ui.horizontal(|ui| {
                     ui.add_space(FIELD_X);
@@ -906,179 +917,6 @@ impl RdmApp {
                     },
                     Pending::Other("Couldn't remove"),
                 );
-            }
-        });
-    }
-
-    // -- Progress ------------------------------------------------------------------
-
-    /// Open (or bring forward) the progress window of `id`.
-    pub(crate) fn show_progress(&mut self, id: ItemId) {
-        if self.progress_wins.iter().any(|w| w.id == id) {
-            self.focus_dialog(("progress", id));
-        } else {
-            self.progress_wins.push(ProgressWin { id, details: false });
-        }
-    }
-
-    /// Ask the host for connection detail of the newest window showing details.
-    fn update_watch(&mut self) {
-        let want = self
-            .progress_wins
-            .iter()
-            .rev()
-            .find(|w| w.details)
-            .map(|w| w.id);
-        if want != self.watched {
-            self.watched = want;
-            self.request(
-                Request::WatchDetail { id: want },
-                Pending::Other("Couldn't read download details"),
-            );
-        }
-    }
-
-    fn progress_dialog(
-        &mut self,
-        ctx: &egui::Context,
-        inline: &mut Option<&mut Ui>,
-        w: ProgressWin,
-    ) {
-        // The item may not have arrived yet (the Add reply can beat its event);
-        // the window goes away on ItemRemoved.
-        let Some(it) = self.store.items.get(&w.id).cloned() else {
-            return;
-        };
-        let p = self.store.progress.get(&w.id).cloned();
-        let s = shown(&it, p.as_ref());
-        let finished = s == Shown::Completed;
-        let total = p.as_ref().and_then(|p| p.total).or(it.total);
-        let done = if finished {
-            total.unwrap_or(it.done)
-        } else {
-            p.as_ref().map(|p| p.received).unwrap_or(it.done)
-        };
-        let pct = fmt::percent(done, total);
-        let title = match pct {
-            Some(v) if s.is_active() => format!("{v:.0}% {}", it.name),
-            _ => it.name.clone(),
-        };
-        let sz = if w.details {
-            size::PROGRESS_DETAILS
-        } else {
-            size::PROGRESS
-        };
-        let mut spec = Spec::new(("progress", w.id), title, sz);
-        spec.resizable = w.details;
-        self.window(ctx, inline, spec, |app, ui| {
-            let pal = theme::palette(ui.ctx());
-            let mut close = close_requested(ui);
-            let mut toggle = false;
-            ui.spacing_mut().item_spacing.y = theme::SP1 + 2.0;
-            heading(ui, &it.name);
-            ui.add(
-                egui::Label::new(RichText::new(&it.url).size(theme::SMALL).color(pal.text2))
-                    .truncate(),
-            );
-            ui.add_space(theme::SP3);
-            controls::fact(ui, "Status", &status_text(&it, p.as_ref(), pal).line_long());
-            controls::fact(
-                ui,
-                "File size",
-                &total.map(fmt::size).unwrap_or_else(|| "Unknown".into()),
-            );
-            let got = match pct {
-                Some(v) => format!("{}  ({v:.1}%)", fmt::size(done)),
-                None => fmt::size(done),
-            };
-            controls::fact(ui, "Downloaded", &got);
-            let detail = app
-                .store
-                .detail
-                .as_ref()
-                .filter(|d| d.progress.id == w.id && w.details)
-                .cloned();
-            let rate = match (&p, &detail) {
-                (Some(p), Some(d)) if s.is_active() => format!(
-                    "{}  (average {})",
-                    fmt::speed(p.speed),
-                    fmt::speed(d.avg_speed)
-                ),
-                (Some(p), _) if s.is_active() => fmt::speed(p.speed),
-                _ => "—".into(),
-            };
-            controls::fact(ui, "Transfer rate", &rate);
-            let eta = p
-                .as_ref()
-                .filter(|_| s.is_active())
-                .and_then(|p| p.eta_secs)
-                .map(fmt::eta)
-                .unwrap_or_else(|| "—".into());
-            controls::fact(ui, "Time left", &eta);
-            let resumable = p.as_ref().map(|p| p.resumable).unwrap_or(it.resumable);
-            controls::fact(ui, "Can resume", if resumable { "Yes" } else { "No" });
-            ui.add_space(theme::SP3);
-            let (bar, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 14.0), egui::Sense::hover());
-            let spans: Vec<Span> = match (&detail, &p) {
-                (Some(d), _) => d.progress.spans.clone(),
-                (None, Some(p)) => p.spans.clone(),
-                _ => Vec::new(),
-            };
-            segbar::paint(
-                ui.painter(),
-                bar,
-                &Bar {
-                    total: if finished { total.or(Some(1)) } else { total },
-                    done,
-                    spans: &spans,
-                    state: bar_state(s),
-                    ticks: true,
-                },
-                pal,
-            );
-            if w.details {
-                ui.add_space(theme::SP4);
-                connection_table(ui, detail.as_ref());
-            }
-            let active = s.is_active();
-            footer(ui, |ui| {
-                if active {
-                    if controls::button(ui, "Pause", Kind::Secondary, true).clicked() {
-                        app.request(
-                            Request::Pause { ids: vec![w.id] },
-                            Pending::Other("Couldn't pause"),
-                        );
-                    }
-                } else if !finished && controls::button(ui, "Resume", Kind::Primary, true).clicked()
-                {
-                    app.request(
-                        Request::Start { ids: vec![w.id] },
-                        Pending::Other("Couldn't resume"),
-                    );
-                }
-                if controls::button(ui, "Cancel", Kind::Secondary, true)
-                    .on_hover_text("Stop the download and close this window")
-                    .clicked()
-                {
-                    if active || s == Shown::Queued {
-                        app.request(
-                            Request::Pause { ids: vec![w.id] },
-                            Pending::Other("Couldn't stop"),
-                        );
-                    }
-                    close = true;
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    if disclosure(ui, w.details, "Hide details", "Show details") {
-                        toggle = true;
-                    }
-                });
-            });
-            if close {
-                app.progress_wins.retain(|x| x.id != w.id);
-            } else if toggle && let Some(x) = app.progress_wins.iter_mut().find(|x| x.id == w.id) {
-                x.details = !x.details;
             }
         });
     }
@@ -1307,7 +1145,7 @@ impl RdmApp {
 
 /// Folder picker on a helper thread (the portal call blocks); the answer arrives on
 /// the returned channel and wakes the UI.
-fn pick_folder(ctx: &egui::Context, start: &str) -> mpsc::Receiver<Option<PathBuf>> {
+pub(crate) fn pick_folder(ctx: &egui::Context, start: &str) -> mpsc::Receiver<Option<PathBuf>> {
     let (tx, rx) = mpsc::channel();
     let start = PathBuf::from(start);
     let ctx = ctx.clone();
@@ -1320,64 +1158,4 @@ fn pick_folder(ctx: &egui::Context, start: &str) -> mpsc::Receiver<Option<PathBu
         ctx.request_repaint();
     });
     rx
-}
-
-/// Per-connection table of the progress window.
-fn connection_table(ui: &mut Ui, detail: Option<&DetailView>) {
-    let pal = theme::palette(ui.ctx());
-    let w = ui.available_width();
-    let fixed = [36.0, 0.0, 116.0, 104.0];
-    let flex = w - fixed.iter().sum::<f32>();
-    let widths = fixed.map(|x| if x == 0.0 { flex } else { x });
-    let line = |ui: &mut Ui, cells: [String; 4], color: egui::Color32, font: egui::FontId| {
-        let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), egui::Sense::hover());
-        let mut x = r.left();
-        for (i, t) in cells.iter().enumerate() {
-            let g = galley(ui.painter(), t, font.clone(), color, widths[i] - theme::SP2);
-            let gx = if i >= 2 {
-                x + widths[i] - g.size().x
-            } else {
-                x
-            };
-            ui.painter()
-                .galley(egui::pos2(gx, r.center().y - g.size().y / 2.0), g, color);
-            x += widths[i];
-        }
-    };
-    line(
-        ui,
-        ["#", "Server", "Downloaded", "Speed"].map(str::to_string),
-        pal.text2,
-        theme::font(theme::SMALL),
-    );
-    let y = ui.cursor().top();
-    ui.painter().hline(
-        egui::Rangef::new(ui.cursor().left(), ui.cursor().left() + w),
-        y,
-        egui::Stroke::new(1.0, pal.hairline),
-    );
-    match detail {
-        Some(d) if !d.connections.is_empty() => {
-            egui::ScrollArea::vertical()
-                .max_height((ui.available_height() - theme::CONTROL_H - 2.0 * MARGIN).max(60.0))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    for c in &d.connections {
-                        line(
-                            ui,
-                            [
-                                c.id.to_string(),
-                                c.peer.clone(),
-                                fmt::size(c.bytes),
-                                fmt::speed(c.speed),
-                            ],
-                            pal.text,
-                            theme::font(theme::BODY),
-                        );
-                    }
-                });
-        }
-        Some(_) => muted(ui, "No open connections."),
-        None => muted(ui, "Connection details appear while the download runs."),
-    }
 }

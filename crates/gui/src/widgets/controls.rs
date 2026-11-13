@@ -309,6 +309,11 @@ pub const FACT_LABEL_W: f32 = 116.0;
 /// One "label: value" line of a details block (secondary label, primary value),
 /// 24 px tall; the value is elided with a tooltip when it doesn't fit.
 pub fn fact(ui: &mut Ui, label: &str, value: &str) {
+    fact_w(ui, label, value, FACT_LABEL_W);
+}
+
+/// [`fact`] with a custom label column width.
+pub fn fact_w(ui: &mut Ui, label: &str, value: &str, label_w: f32) {
     let pal = theme::palette(ui.ctx());
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
     let lg = galley(
@@ -316,14 +321,14 @@ pub fn fact(ui: &mut Ui, label: &str, value: &str) {
         label,
         theme::font(theme::BODY),
         pal.text2,
-        FACT_LABEL_W,
+        label_w,
     );
     ui.painter().galley(
         egui::pos2(r.left(), r.center().y - lg.size().y / 2.0),
         lg,
         pal.text2,
     );
-    let x = r.left() + FACT_LABEL_W + theme::SP2;
+    let x = r.left() + label_w + theme::SP2;
     let g = galley(
         ui.painter(),
         value,

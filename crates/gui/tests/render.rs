@@ -33,15 +33,38 @@ fn push(e: rdm_ipc::api::Event) {
     FAKE.with(|f| f.borrow().as_ref().unwrap().push_event(e));
 }
 
-/// Connection detail for the conference talk (item 4), as the host sends it.
+/// Connection detail for the conference talk (item 4), as the host sends it: 16
+/// connections that started at even splits and run at different speeds, with the
+/// newest bytes still in write buffers, plus a few finished stolen tails.
 fn push_detail(id: i64) {
-    let p = common::progress(id, 181_000_000, 0.37, 16, 1.75e6);
-    let connections = (0..12)
+    let mut p = common::progress(id, 181_000_000, 0.37, 16, 1.75e6);
+    let seg = 181_000_000u64 / 16;
+    p.spans = (0..16u64)
+        .map(|i| {
+            let start = i * seg;
+            let end = if i == 15 { 181_000_000 } else { start + seg };
+            let frac = [
+                0.62, 0.35, 0.48, 0.21, 0.55, 0.3, 0.41, 0.27, 0.5, 0.38, 0.24, 0.45, 0.33, 0.29,
+                0.52, 0.19,
+            ][i as usize];
+            let cursor = start + ((end - start) as f64 * frac) as u64;
+            rdm_ipc::api::Span {
+                start,
+                end,
+                cursor,
+                durable: cursor.saturating_sub(1_400_000).max(start),
+                live: 1,
+            }
+        })
+        .collect();
+    p.received = p.spans.iter().map(|s| s.cursor - s.start).sum();
+    p.durable = p.spans.iter().map(|s| s.durable - s.start).sum();
+    let connections = (0..16)
         .map(|i| rdm_ipc::api::ConnectionView {
             id: i + 1,
             peer: format!("203.0.113.{}:443", 10 + i % 3),
             bytes: 4_000_000 + u64::from(i) * 173_000,
-            speed: 140e3 + f64::from(i) * 3e3,
+            speed: 60e3 + f64::from((i * 7) % 11) * 15e3,
         })
         .collect();
     push(rdm_ipc::api::Event::Detail(rdm_ipc::api::DetailView {
@@ -49,6 +72,17 @@ fn push_detail(id: i64) {
         connections,
         avg_speed: 1.62e6,
     }));
+}
+
+fn open_details(h: &mut Harness<'_, RdmApp>) {
+    h.get_by_label("conference-talk-2026-keynote.mp4").click();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    h.get_by_label_contains("Show details").click();
+    h.run();
+    push_detail(4);
+    h.run();
 }
 
 fn harness(snap: Snapshot, theme: Theme, size: egui::Vec2, ppp: f32) -> Harness<'static, RdmApp> {
@@ -232,14 +266,86 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.key_press(Key::Enter);
             h.run();
         }),
-        ("dlg-progress-details", |h| {
+        ("dlg-progress-details", open_details),
+        ("dlg-progress-connections", |h| {
+            open_details(h);
+            h.get_by_label("Connections").click();
+            h.run();
+        }),
+        ("dlg-progress-speed", |h| {
+            open_details(h);
+            let samples: Vec<(f32, f64)> = (0..240)
+                .map(|i| {
+                    let t = i as f32 * 0.5;
+                    let v =
+                        1.6e6 + 0.35e6 * (t / 7.0).sin() as f64 + 0.12e6 * (t * 1.3).cos() as f64;
+                    (t, v)
+                })
+                .collect();
+            h.state_mut().inject_speed_history(4, &samples);
+            h.get_by_label("Speed").click();
+            h.run();
+        }),
+        ("dlg-progress-when-done", |h| {
             h.get_by_label("conference-talk-2026-keynote.mp4").click();
             h.run();
             h.key_press(Key::Enter);
             h.run();
-            h.get_by_label_contains("Show details").click();
+            h.get_by_label("When done").click();
             h.run();
-            push_detail(4);
+        }),
+        ("dlg-queues", |h| {
+            h.get_by_label("Scheduler").click();
+            h.run();
+            h.get_by_label("nightly").click();
+            h.run();
+        }),
+        ("dlg-queues-files", |h| {
+            h.get_by_label("Scheduler").click();
+            h.run();
+            h.get_by_label("Files").click();
+            h.run();
+            h.get_by_label("lecture-notes-week-9.pdf").click();
+            h.run();
+        }),
+        ("dlg-queues-settings", |h| {
+            h.get_by_label("Scheduler").click();
+            h.run();
+            h.get_by_label("nightly").click();
+            h.run();
+            h.get_by_label("Settings").click();
+            h.run();
+        }),
+        ("dlg-queues-sync", |h| {
+            h.get_by_label("Scheduler").click();
+            h.run();
+            h.get_by_label("Synchronization").click();
+            h.run();
+            h.get_by_label("Check for changes every").click();
+            h.run();
+        }),
+        ("dlg-options", |h| {
+            h.get_by_label("Options").click();
+            h.run();
+        }),
+        ("dlg-options-downloads", |h| {
+            h.get_by_label("Options").click();
+            h.run();
+            h.get_by_label("Downloads").click();
+            h.run();
+        }),
+        ("dlg-options-save-to", |h| {
+            h.get_by_label("Options").click();
+            h.run();
+            h.get_by_label("Save to").click();
+            h.run();
+        }),
+        ("dlg-options-limits", |h| {
+            h.get_by_label("Options").click();
+            h.run();
+            h.get_by_label("Limits").click();
+            h.run();
+            h.get_by_label("Limit how much queues download").click();
             h.run();
         }),
         ("dlg-complete", |h| {

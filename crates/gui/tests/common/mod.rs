@@ -312,8 +312,22 @@ pub fn demo() -> Snapshot {
     s.queues[0].running = true;
     s.queues.push(queue(2, "sync", QueueKind::Sync, true));
     let mut nightly = queue(3, "nightly", QueueKind::Download, false);
-    nightly.schedule = Some(serde_json::json!({"start": "23:30"}));
+    nightly.schedule = Some(serde_json::json!({
+        "start": ["23:30:00", {"weekdays": 0b001_1111}],
+        "stop": "07:00:00",
+        "sync_every": null
+    }));
+    nightly.max_parallel = 2;
+    nightly.retry_cap = Some(5);
+    nightly.items = vec![2];
+    nightly.next_start_unix = Some(now + 3 * 3600);
     s.queues.push(nightly);
+    s.queues[0].items = s
+        .items
+        .iter()
+        .filter(|i| i.queue == Some(1) && i.status != ItemStatus::Completed)
+        .map(|i| i.id)
+        .collect();
     s.categories = ["Compressed", "Documents", "Music", "Video", "Programs"]
         .into_iter()
         .map(|n| CategoryView {

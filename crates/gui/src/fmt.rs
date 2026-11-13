@@ -65,6 +65,23 @@ pub fn relative_date(unix: i64, now: &jiff::Zoned) -> String {
     }
 }
 
+/// A coming time: "today at 23:30", "tomorrow at 02:00", "on Sat at 09:00" (within a
+/// week), else "on 2026-12-24 at 09:00".
+pub fn future_date(unix: i64, now: &jiff::Zoned) -> String {
+    let Ok(ts) = jiff::Timestamp::from_second(unix) else {
+        return String::new();
+    };
+    let t = ts.to_zoned(now.time_zone().clone());
+    let days = (t.date() - now.date()).get_days();
+    let hm = t.strftime("%H:%M");
+    match days {
+        0 => format!("today at {hm}"),
+        1 => format!("tomorrow at {hm}"),
+        2..=6 => format!("on {} at {hm}", t.strftime("%a")),
+        _ => format!("on {} at {hm}", t.strftime("%Y-%m-%d")),
+    }
+}
+
 pub fn full_date(unix: i64, now: &jiff::Zoned) -> String {
     jiff::Timestamp::from_second(unix)
         .map(|ts| {
@@ -106,6 +123,8 @@ mod tests {
         assert!(relative_date(n - 60, &now).starts_with("Today "));
         assert!(relative_date(n - 86_400, &now).starts_with("Yesterday "));
         assert_eq!(relative_date(n - 40 * 86_400, &now).len(), 10);
+        assert!(future_date(n + 86_400, &now).starts_with("tomorrow at "));
+        assert!(future_date(n + 3 * 86_400, &now).starts_with("on "));
     }
 
     #[test]
