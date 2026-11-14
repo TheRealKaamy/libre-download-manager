@@ -22,8 +22,11 @@ pub mod io_gate {
     /// Process-wide memory for write buffers, in MiB. When it's exhausted, new
     /// connections get small buffers instead of more memory.
     pub const BUFFER_BUDGET_MIB: u32 = 256;
-    /// Buffer size used when the budget is exhausted.
+    /// Buffer size used when the budget is exhausted; also the unit the budget is
+    /// counted in, so any configured size from here up is honoured as asked.
     pub const MIN_BUFFER: usize = 64 << 10;
+    /// Budget units ([`MIN_BUFFER`] each).
+    const BUFFER_UNITS: u32 = BUFFER_BUDGET_MIB * ((1 << 20) / MIN_BUFFER as u32);
 
     fn writes() -> &'static Semaphore {
         static S: OnceLock<Semaphore> = OnceLock::new();
@@ -42,21 +45,23 @@ pub mod io_gate {
 
     fn buffers() -> &'static Semaphore {
         static S: OnceLock<Semaphore> = OnceLock::new();
-        S.get_or_init(|| Semaphore::new(BUFFER_BUDGET_MIB as usize))
+        S.get_or_init(|| Semaphore::new(BUFFER_UNITS as usize))
     }
 
-    /// Reserve buffer memory: up to `want` bytes (rounded to MiB), less if the budget
-    /// is tight, or [`MIN_BUFFER`] without a reservation when it's exhausted. Keep the
-    /// permit alive as long as the buffer.
+    /// Reserve buffer memory: `want` bytes (at least [`MIN_BUFFER`]); if the budget
+    /// is tight, the largest halving of that which still fits; or [`MIN_BUFFER`]
+    /// without a reservation when it's exhausted. Returns the buffer size to use;
+    /// keep the permit alive as long as the buffer.
     pub fn buffer(want: usize) -> (Option<SemaphorePermit<'static>>, usize) {
-        let mib = u32::try_from((want >> 20).max(1)).unwrap_or(1);
-        for m in [mib, mib / 2, 1] {
-            if m == 0 {
-                continue;
+        let mut size = want.max(MIN_BUFFER);
+        while size >= MIN_BUFFER {
+            // Reserve whole units (rounded up), hand out exactly `size`.
+            if let Ok(units) = u32::try_from(size.div_ceil(MIN_BUFFER))
+                && let Ok(p) = buffers().try_acquire_many(units)
+            {
+                return (Some(p), size);
             }
-            if let Ok(p) = buffers().try_acquire_many(m) {
-                return (Some(p), (m as usize) << 20);
-            }
+            size /= 2;
         }
         (None, MIN_BUFFER)
     }
@@ -463,6 +468,12 @@ mod tests {
 
     #[test]
     fn buffer_budget_degrades_gracefully() {
+        // A size below 1 MiB is honoured as asked (and reserves only what it needs).
+        let (small, got) = io_gate::buffer(256 << 10);
+        assert!(small.is_some());
+        assert_eq!(got, 256 << 10);
+        assert_eq!(io_gate::buffer(0).1, io_gate::MIN_BUFFER);
+        drop(small);
         // Grab most of the budget, then ask for more: we get less, never an error.
         let (held, got) = io_gate::buffer((io_gate::BUFFER_BUDGET_MIB as usize - 1) << 20);
         assert!(held.is_some() && got >= 1 << 20);
