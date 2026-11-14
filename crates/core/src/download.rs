@@ -337,12 +337,14 @@ async fn wait_for_space(
             ),
             None => (req.dest_dir.clone(), 0),
         };
-        if storage::check_space(&dir, need).is_ok() {
-            return Ok(true);
-        }
+        // Wait first: a write can fail with "no space" while statvfs still reports
+        // room (quotas, btrfs metadata), and an immediate retry would spin.
         tokio::select! {
             _ = sleep(Duration::from_secs(15)) => {}
             _ = until_stopped(&mut stop) => return Ok(false),
+        }
+        if storage::check_space(&dir, need).is_ok() {
+            return Ok(true);
         }
     }
 }
@@ -391,7 +393,11 @@ async fn attempt_once(
                 // The finished file was removed: start over.
                 journal_remove(journal, &req.key).await?;
             }
-            _ if rec.part_path.exists() && !rec.resumable && rec.durable_bytes() == 0 => {
+            _ if rec.part_path.exists()
+                && rec.state != RecordState::Finalizing
+                && !rec.resumable
+                && rec.durable_bytes() == 0 =>
+            {
                 // Nothing kept and nothing resumable (e.g. killed right after the
                 // file was created): start over instead of failing.
                 storage::remove_owned_file(&rec.part_path).map_err(DownloadError::Io)?;
@@ -1620,8 +1626,11 @@ async fn engine(
     let mut inflight: Option<tokio::task::JoinHandle<Result<Vec<SegSnap>, DownloadError>>> = None;
     let mut written_at_commit = sh.table().written_bytes();
     // Hash frontier: hash the contiguous prefix while downloading.
-    let mut frontier = (rec.expected_digest.is_some() || policy.compute_sha256)
-        .then(|| tokio::spawn(hash_frontier(sh.clone())));
+    // Aborted on every exit path (the task holds the part file open and polls).
+    let mut frontier = Frontier(
+        (rec.expected_digest.is_some() || policy.compute_sha256)
+            .then(|| tokio::spawn(hash_frontier(sh.clone()))),
+    );
 
     // Spawn the first worker from the probe/validation connection.
     let primary_ep = endpoints
@@ -1698,17 +1707,11 @@ async fn engine(
                 t.compact();
             }
             if let Some(e) = fatal.take() {
-                if let Some(f) = frontier.take() {
-                    f.abort();
-                }
                 commit(&sh, journal, rec, RecordState::Paused).await?;
                 remember_host(journal, &host, ramp.learned(false, learned)).await;
                 return Err(e);
             }
             if stopping {
-                if let Some(f) = frontier.take() {
-                    f.abort();
-                }
                 commit(&sh, journal, rec, RecordState::Paused).await?;
                 remember_host(journal, &host, ramp.learned(false, learned)).await;
                 return Ok(EngineEnd::Stopped {
@@ -1718,7 +1721,7 @@ async fn engine(
             if sh.table().fully_written() {
                 commit(&sh, journal, rec, RecordState::Downloading).await?;
                 remember_host(journal, &host, ramp.learned(true, learned)).await;
-                let hash = match frontier.take() {
+                let hash = match frontier.0.take() {
                     Some(h) => h.await.ok().flatten(),
                     None => None,
                 };
@@ -1935,6 +1938,18 @@ async fn engine(
                 stopping = true;
                 let _ = stop_tx.send(true);
             }
+        }
+    }
+}
+
+/// The hash-frontier task; aborted when dropped, so no engine exit (stall, commit
+/// error, pause) leaves it polling with the part file open.
+struct Frontier(Option<tokio::task::JoinHandle<Option<HashState>>>);
+
+impl Drop for Frontier {
+    fn drop(&mut self) {
+        if let Some(h) = &self.0 {
+            h.abort();
         }
     }
 }
