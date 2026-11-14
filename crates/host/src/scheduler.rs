@@ -108,6 +108,8 @@ pub fn check(
             && let Some(s) = t.sync.remove(id)
             && !*running
             && !fire.contains(&Fire::Start(*id))
+            // Missed while asleep: skip the pass if its window's stop time passed.
+            && !sch.stop_after(&s.window_start).is_some_and(|x| x <= *now)
         {
             fire.push(Fire::Sync(*id, s.window_start));
         }

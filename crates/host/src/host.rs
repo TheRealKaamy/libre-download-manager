@@ -899,7 +899,17 @@ impl Host {
         let stop_at = sch
             .as_ref()
             .and_then(|s| s.stop_after(&window_start))
-            .map(|t| std::time::Instant::now() + pass_start.duration_until(&t).unsigned_abs());
+            .map(|t| {
+                // A stop time already behind us (late sync pass) means "stop now",
+                // not "stop that long from now".
+                let left = pass_start.duration_until(&t);
+                let left = if left.is_negative() {
+                    Duration::ZERO
+                } else {
+                    left.unsigned_abs()
+                };
+                std::time::Instant::now() + left
+            });
         let opts = RunOptions {
             manager: Some(self.manager.clone()),
             stop_at,
@@ -1107,6 +1117,9 @@ async fn progress_fan_in(host: Arc<Host>) {
             continue;
         }
         tokio::time::sleep(PROGRESS_EVERY).await;
+        // Look again after the sleep: a download that ended meanwhile already got its
+        // `Idle`, and progress sent after that would leave it looking active.
+        let handles = host.manager.handles();
         let mut changed = Vec::new();
         let watched = host.detail.lock().ok().and_then(|d| *d);
         let mut live = Vec::with_capacity(handles.len());
