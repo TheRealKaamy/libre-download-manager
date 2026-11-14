@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use rdm_catalog::Catalog;
 use rdm_catalog::queues::{Item, ItemStatus};
 use rdm_core::download::Policy;
-use rdm_core::journal::JournalError;
+use rdm_core::journal::{Journal, JournalError, RecordState};
 use tokio::sync::{mpsc, watch};
 use tracing::info;
 
@@ -182,7 +182,14 @@ pub async fn run_queue_with(
                     };
                     // Runs through the manager: waits for a global slot, and joins
                     // the existing run if the item is already downloading.
+                    // Quota baseline: bytes this download already had (resumed, or
+                    // joined while running) were counted when they arrived.
+                    let on_disk = catalog
+                        .load(&it.key)?
+                        .filter(|r| r.state != RecordState::Completed)
+                        .map_or(0, |r| r.durable_bytes());
                     let handle = manager.start(it, kind, &opts.policy, Origin::Queue);
+                    let last_received = on_disk.max(handle.progress.borrow().received);
                     let (h, tx) = (handle.clone(), done_tx.clone());
                     tokio::spawn(async move {
                         let d = h.finished().await;
@@ -192,7 +199,7 @@ pub async fn run_queue_with(
                         id,
                         Active {
                             handle,
-                            last_received: 0,
+                            last_received,
                         },
                     );
                 }
@@ -269,13 +276,13 @@ pub async fn run_queue_with(
                                 summary.stopped = Some(format!("download limit reached until unix time {until}"));
                                 stopping = Some(StopReason::Condition);
                             }
-                            cmds = runner.stop(StopReason::Condition);
+                            cmds.extend(runner.stop(StopReason::Condition));
                             quota_until = Some(until);
                         }
                         (Some(_), None) if stopping.is_none() => {
                             info!("download limit window freed; resuming the queue");
                             quota_until = None;
-                            cmds = runner.start(Instant::now());
+                            cmds.extend(runner.start(Instant::now()));
                         }
                         _ => {}
                     }
@@ -290,13 +297,13 @@ pub async fn run_queue_with(
                 if stopping.is_none() && opts.stop_at.is_some_and(|t| Instant::now() >= t) {
                     summary.stopped = Some("scheduled stop time reached".into());
                     stopping = Some(StopReason::Scheduled);
-                    cmds = runner.stop(StopReason::Scheduled);
+                    cmds.extend(runner.stop(StopReason::Scheduled));
                     quota_until = None;
                 }
                 if stopping.is_none() && quota_until.is_none() {
                     // Retry delays expiring.
                     if runner.next_wakeup().is_some_and(|t| t <= Instant::now()) {
-                        cmds = runner.tick(Instant::now());
+                        cmds.extend(runner.tick(Instant::now()));
                     }
                 }
             }
