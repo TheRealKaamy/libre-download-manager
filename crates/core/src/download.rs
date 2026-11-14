@@ -305,6 +305,19 @@ pub async fn run(
                     });
                 }
             }
+            // The user asked to stop while the attempt was failing (a connect that
+            // timed out, a full disk): that's a pause, not a failed download.
+            Err(e)
+                if *stop.borrow()
+                    && (e.is_transient() || matches!(e, DownloadError::DiskFull(_))) =>
+            {
+                debug!(%e, "attempt failed while stopping; pausing");
+                let rec = journal_load(&journal, &req.key).await?;
+                return Ok(Outcome::Paused {
+                    durable: rec.as_ref().map_or(0, JournalRecord::durable_bytes),
+                    total: rec.and_then(|r| r.identity.total),
+                });
+            }
             Err(e) if e.is_transient() => {
                 return Err(DownloadError::RetriesExhausted {
                     attempts: attempt,
@@ -710,13 +723,19 @@ async fn fresh(
     journal: &Arc<dyn Journal>,
     transport: &HttpTransport,
     progress: &watch::Sender<DownloadView>,
-    stop: watch::Receiver<bool>,
+    mut stop: watch::Receiver<bool>,
 ) -> Result<Outcome, DownloadError> {
     progress.send_modify(|v| v.phase = Phase::Probing);
     let headers = base_headers(req, policy);
     let mut probe_headers = headers.clone();
     probe_headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-"));
-    let opened = open(transport, &req.url, &probe_headers, policy.max_redirects).await?;
+    // Nothing exists yet, so a stop while connecting simply ends the attempt.
+    let opened = tokio::select! {
+        r = open(transport, &req.url, &probe_headers, policy.max_redirects) => r?,
+        _ = until_stopped(&mut stop) => {
+            return Ok(Outcome::Paused { durable: 0, total: None });
+        }
+    };
     let head = &opened.head;
     let identity = Identity::from_response(head.status, &head.headers);
 
@@ -851,7 +870,7 @@ async fn resume(
     journal: &Arc<dyn Journal>,
     transport: &HttpTransport,
     progress: &watch::Sender<DownloadView>,
-    stop: watch::Receiver<bool>,
+    mut stop: watch::Receiver<bool>,
     mut rec: JournalRecord,
 ) -> Result<Outcome, DownloadError> {
     progress.send_modify(|v| {
@@ -916,7 +935,15 @@ async fn resume(
         .map(|s| s.original_url.clone())
         .unwrap_or_else(|| req.url.to_string());
     let original = Url::parse(&original).map_err(|e| DownloadError::Protocol(e.to_string()))?;
-    let mut opened = open(transport, &original, &ph, policy.max_redirects).await?;
+    // Validation only reads: a stop here leaves the record and part file as they are.
+    let paused = Outcome::Paused {
+        durable: rec.durable_bytes(),
+        total: rec.identity.total,
+    };
+    let mut opened = tokio::select! {
+        r = open(transport, &original, &ph, policy.max_redirects) => r?,
+        _ = until_stopped(&mut stop) => return Ok(paused),
+    };
     let head = opened.head.clone();
     match head.status {
         StatusCode::PARTIAL_CONTENT => {}
@@ -949,10 +976,15 @@ async fn resume(
     }
     // Read the sample (at most 64 KiB) and compare it with what we have on disk.
     let mut sample = Vec::new();
-    while let Some(c) = timeout(policy.stall_timeout, opened.conn.chunk())
-        .await
-        .map_err(|_| DownloadError::Stalled("sample read timed out".into()))??
-    {
+    loop {
+        let c = tokio::select! {
+            c = timeout(policy.stall_timeout, opened.conn.chunk()) => c,
+            _ = until_stopped(&mut stop) => return Ok(paused),
+        };
+        let Some(c) = c.map_err(|_| DownloadError::Stalled("sample read timed out".into()))??
+        else {
+            break;
+        };
         sample.extend_from_slice(&c);
         if sample.len() as u64 > k.max(1) {
             break;
@@ -2205,7 +2237,11 @@ async fn worker(
                         // A kept-alive connection may have been closed by the server: reconnect once.
                         Err(_) if !fresh && attempt == 0 => {
                             attempt += 1;
-                            let c = sh.transport.connect(&sh.url, addr).await.map_err(|e| {
+                            let c = tokio::select! {
+                                r = sh.transport.connect(&sh.url, addr) => r,
+                                _ = until_stopped(&mut stop) => { sh.table().release(w); return Ok(()) }
+                            };
+                            let c = c.map_err(|e| {
                                 sh.table().release(w);
                                 WorkerEnd::Fault(Fault::Connect(e))
                             })?;
