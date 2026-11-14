@@ -3296,7 +3296,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-catalog"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rdm-core",
  "rusqlite",
@@ -3307,7 +3307,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3326,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "fs4",
@@ -3349,7 +3349,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-gui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "egui",
@@ -3366,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "jiff",
@@ -3386,7 +3386,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-ipc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3395,7 +3395,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-nmh"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "rdm-ipc",
@@ -3403,11 +3403,11 @@ dependencies = [
 
 [[package]]
 name = "rdm-platform"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "rdm-sched"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "jiff",
  "rdm-catalog",
@@ -3423,7 +3423,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-testsrv"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -5356,7 +5356,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "rdm-core",
