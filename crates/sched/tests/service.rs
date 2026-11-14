@@ -259,3 +259,92 @@ async fn sync_queue_redownloads_only_changed_files() {
     );
     remove_tree_within(&dir, &std::env::temp_dir(), "rdm-sched-").unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_the_limit_off_releases_a_blocked_queue() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("quota-off");
+    let c = Arc::new(Catalog::open_in_memory().unwrap());
+    c.set_setting(
+        QUOTA_KEY,
+        &Quota {
+            limit_bytes: 1 << 20,
+            window_secs: 3600,
+        },
+    )
+    .unwrap();
+    let mut q = c.queue_by_name("main").unwrap().unwrap();
+    q.max_parallel = 1;
+    c.update_queue(&q).unwrap();
+    let ids: Vec<i64> = (0..3)
+        .map(|i| {
+            add(
+                &c,
+                "main",
+                srv.url(&format!("/file/qo{i}.bin?size=1MiB&rate=4MB")),
+                &dir,
+            )
+        })
+        .collect();
+    // With the limit left on, the queue would sit blocked for an hour.
+    let c2 = c.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        c2.set_setting(QUOTA_KEY, &Option::<Quota>::None).unwrap();
+    });
+    let s = run(&c, "main", RunOptions::default(), None).await;
+    assert!(s.finished_naturally, "{s:?}");
+    for id in ids {
+        assert_eq!(status(&c, id), ItemStatus::Completed);
+    }
+    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-sched-").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resumed_bytes_are_not_counted_against_the_limit_again() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("quota-resume");
+    let c = Arc::new(Catalog::open_in_memory().unwrap());
+    let id = add(
+        &c,
+        "main",
+        // Throttled across all connections: ~2 s in total.
+        srv.url("/file/qr.bin?size=3MiB&agg_rate=1500000&id=qresume"),
+        &dir,
+    );
+    // First run without a limit, stopped part-way.
+    let s = run(
+        &c,
+        "main",
+        RunOptions::default(),
+        Some(Duration::from_millis(1000)),
+    )
+    .await;
+    assert!(s.stopped.is_some(), "{s:?}");
+    assert_eq!(status(&c, id), ItemStatus::Paused);
+    // The first run's bytes sit in the window (kept in case a limit is turned on).
+    // Start clean, then resume under a limit the rest fits in but the file doesn't:
+    // counting the bytes already on disk again would block the queue.
+    c.set_setting(
+        rdm_sched::service::QUOTA_WINDOW_KEY,
+        &rdm_sched::quota::QuotaWindow::default(),
+    )
+    .unwrap();
+    c.set_setting(
+        QUOTA_KEY,
+        &Quota {
+            limit_bytes: 5 << 19, // 2.5 MiB
+            window_secs: 3600,
+        },
+    )
+    .unwrap();
+    c.set_item_status(id, ItemStatus::Queued, None).unwrap();
+    let opts = RunOptions {
+        max_quota_wait: Some(Duration::from_secs(5)),
+        ..RunOptions::default()
+    };
+    let s = run(&c, "main", opts, None).await;
+    assert!(s.finished_naturally, "{s:?}");
+    assert_eq!(status(&c, id), ItemStatus::Completed);
+    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-sched-").unwrap();
+}

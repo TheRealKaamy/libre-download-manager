@@ -61,6 +61,10 @@ pub struct Host {
     events: broadcast::Sender<EventMsg>,
     sessions: Mutex<HashMap<QueueId, Session>>,
     detail: Mutex<Option<ItemId>>,
+    /// Live progress as last published, per item. `Progress`, `Detail` and `Idle`
+    /// are all sent while holding this lock, which is what keeps them in order: no
+    /// progress for an item can follow its `Idle`.
+    live: Mutex<HashMap<ItemId, ProgressView>>,
     wake_progress: Notify,
     quit: Notify,
     pub(crate) timers: Mutex<Timers>,
@@ -116,10 +120,28 @@ impl Host {
             .flatten()
             .unwrap_or(DEFAULT_MAX_TOTAL);
         let manager = Manager::new(catalog.clone(), max_total);
-        // Items left "downloading" by a crash or kill are paused now.
         if let Ok(items) = catalog.items() {
+            // Items left "downloading" by a crash or kill are paused now.
             for it in items.iter().filter(|i| i.status == CatStatus::Downloading) {
                 let _ = catalog.set_item_status(it.id, CatStatus::Paused, None);
+            }
+            // Addresses are stored in one normal form (duplicate detection compares
+            // them as text); bring along any that were saved before that held.
+            for it in &items {
+                if let Ok(u) = Url::parse(it.url.trim())
+                    && u.as_str() != it.url
+                {
+                    let edit = ItemEdit {
+                        url: Some(u.to_string()),
+                        description: None,
+                        category: None,
+                        headers: None,
+                        file_name: None,
+                    };
+                    if let Err(e) = catalog.edit_item(it.id, &edit) {
+                        warn!(item = it.id, %e, "could not normalize the stored address");
+                    }
+                }
             }
         }
         let host = Arc::new(Self {
@@ -131,6 +153,7 @@ impl Host {
             events: broadcast::channel(1024).0,
             sessions: Mutex::new(HashMap::new()),
             detail: Mutex::new(None),
+            live: Mutex::new(HashMap::new()),
             wake_progress: Notify::new(),
             quit: Notify::new(),
             timers: Mutex::new(Timers::default()),
@@ -237,6 +260,47 @@ impl Host {
             Ok(None) => {}
             Err(e) => warn!(item = id, %e, "item view"),
         }
+    }
+
+    /// Publish what changed in the live views. A run that ended while they were
+    /// being gathered is skipped: its `Idle` is out (or about to be), and progress
+    /// after that would leave the item looking active for good.
+    fn publish_progress(&self, views: Vec<(ItemId, u64, ProgressView, Option<DetailView>)>) {
+        let Ok(mut live) = self.live.lock() else {
+            return;
+        };
+        let mut changed = Vec::new();
+        for (id, run, pv, detail) in views {
+            // Checked under the lock: the run is removed before its end is announced,
+            // and `emit_idle` needs this lock, so "current" here means no `Idle` yet.
+            if !self.manager.is_current(id, run) {
+                continue;
+            }
+            if let Some(d) = detail {
+                self.emit(Event::Detail(d));
+            }
+            if live.get(&id) != Some(&pv) {
+                live.insert(id, pv.clone());
+                changed.push(pv);
+            }
+        }
+        if !changed.is_empty() {
+            self.emit(Event::Progress(changed));
+        }
+    }
+
+    /// The item stopped being live (see [`Host::publish_progress`] for the ordering).
+    fn emit_idle(&self, id: ItemId) {
+        let Ok(mut live) = self.live.lock() else {
+            self.emit(Event::Idle(id));
+            return;
+        };
+        // Started again already (an event arriving late): still live, no `Idle`.
+        if self.manager.is_running(id) {
+            return;
+        }
+        live.remove(&id);
+        self.emit(Event::Idle(id));
     }
 
     fn session_running(&self, q: QueueId) -> bool {
@@ -785,25 +849,17 @@ impl Host {
 
     fn update_item(&self, id: ItemId, p: ItemPatch) -> ApiResult<()> {
         let it = self.item(id)?;
-        if p.url.is_some() && self.manager.is_running(id) {
+        // Same checks and the same stored form as a newly added address; one that
+        // only differs in spelling from the current one is no change at all.
+        let url = match &p.url {
+            Some(u) => Some(parse_url(u)?.to_string()).filter(|u| *u != it.url),
+            None => None,
+        };
+        if url.is_some() && self.manager.is_running(id) {
             return Err(err(
                 ErrorCode::Conflict,
                 "pause the download before changing its address",
             ));
-        }
-        if let Some(u) = &p.url {
-            let url = Url::parse(u.trim()).map_err(|e| {
-                err(
-                    ErrorCode::InvalidRequest,
-                    format!("not a valid address: {e}"),
-                )
-            })?;
-            if !matches!(url.scheme(), "http" | "https") {
-                return Err(err(
-                    ErrorCode::InvalidRequest,
-                    "only http and https addresses",
-                ));
-            }
         }
         let headers = p.referer.as_ref().map(|r| {
             let mut h: Vec<(String, String)> = it
@@ -821,7 +877,7 @@ impl Host {
             .edit_item(
                 id,
                 &ItemEdit {
-                    url: p.url.map(|u| u.trim().to_string()),
+                    url,
                     description: p.description,
                     category: p.category,
                     headers,
@@ -1080,8 +1136,17 @@ async fn manager_events(host: Arc<Host>) {
                 host.emit_item(id);
             }
             Ok(ManagerEvent::Active { id }) => host.emit_item(id),
-            Ok(ManagerEvent::Finished { id, done, origin }) => {
-                host.emit(Event::Idle(id));
+            Ok(ManagerEvent::Finished {
+                id,
+                done,
+                origin,
+                replaced,
+            }) => {
+                // A run replaced by a new one (resumed while it was still pausing)
+                // leaves the item live: its progress simply carries on.
+                if !replaced {
+                    host.emit_idle(id);
+                }
                 host.emit_item(id);
                 match done {
                     Done::Finished(ItemOutcome::Completed, _) => host.emit(Event::Finished {
@@ -1098,61 +1163,66 @@ async fn manager_events(host: Arc<Host>) {
                     _ => {}
                 }
             }
-            Err(broadcast::error::RecvError::Lagged(_)) => host.emit(Event::Resync),
+            Ok(ManagerEvent::Changed { id, queue }) => {
+                host.emit_item(id);
+                if let Some(q) = queue {
+                    host.emit_queue(q);
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                // Ends may have been missed: forget what was published for items
+                // that no longer run; clients reload everything.
+                if let Ok(mut live) = host.live.lock() {
+                    live.retain(|id, _| host.manager.is_running(*id));
+                }
+                host.emit(Event::Resync);
+            }
             Err(broadcast::error::RecvError::Closed) => return,
         }
     }
 }
 
-/// Publish live progress at ≤ 4 Hz while anything runs; park otherwise.
+/// Publish live progress at most 5 times a second while anything runs; rest
+/// otherwise.
 async fn progress_fan_in(host: Arc<Host>) {
-    let mut last: HashMap<ItemId, ProgressView> = HashMap::new();
-    let mut avg: HashMap<ItemId, (std::time::Instant, u64)> = HashMap::new();
+    // Per item: the run being averaged, when it was first seen, bytes it had then.
+    let mut avg: HashMap<ItemId, (u64, std::time::Instant, u64)> = HashMap::new();
     loop {
-        let handles = host.manager.handles();
-        if handles.is_empty() {
-            last.clear();
+        if host.manager.handles().is_empty() {
             avg.clear();
             host.wake_progress.notified().await;
             continue;
         }
         tokio::time::sleep(PROGRESS_EVERY).await;
-        // Look again after the sleep: a download that ended meanwhile already got its
-        // `Idle`, and progress sent after that would leave it looking active.
         let handles = host.manager.handles();
-        let mut changed = Vec::new();
         let watched = host.detail.lock().ok().and_then(|d| *d);
-        let mut live = Vec::with_capacity(handles.len());
+        avg.retain(|id, _| handles.iter().any(|(h, _)| h == id));
+        let mut views = Vec::with_capacity(handles.len());
         for (id, h) in &handles {
-            live.push(*id);
             let v = h.progress.borrow().clone();
             let slot = *h.has_slot.borrow();
             let pv = views::progress_view(*id, &v, slot, LIST_SPANS);
-            let start = avg
-                .entry(*id)
-                .or_insert((std::time::Instant::now(), v.received));
-            if watched == Some(*id) {
-                let secs = start.0.elapsed().as_secs_f64();
+            let detail = (watched == Some(*id)).then(|| {
+                let start =
+                    avg.entry(*id)
+                        .or_insert((h.run, std::time::Instant::now(), v.received));
+                if start.0 != h.run {
+                    *start = (h.run, std::time::Instant::now(), v.received);
+                }
+                let secs = start.1.elapsed().as_secs_f64();
                 let avg_speed = if secs > 0.5 {
-                    v.received.saturating_sub(start.1) as f64 / secs
+                    v.received.saturating_sub(start.2) as f64 / secs
                 } else {
                     pv.speed
                 };
-                host.emit(Event::Detail(DetailView {
+                DetailView {
                     progress: views::progress_view(*id, &v, slot, views::DETAIL_SPANS),
                     connections: views::connections(&v),
                     avg_speed,
-                }));
-            }
-            if last.get(id) != Some(&pv) {
-                last.insert(*id, pv.clone());
-                changed.push(pv);
-            }
+                }
+            });
+            views.push((*id, h.run, pv, detail));
         }
-        last.retain(|id, _| live.contains(id));
-        avg.retain(|id, _| live.contains(id));
-        if !changed.is_empty() {
-            host.emit(Event::Progress(changed));
-        }
+        host.publish_progress(views);
     }
 }

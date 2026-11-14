@@ -2,12 +2,17 @@
 //!
 //! Every start goes through [`Manager::start`]: manual starts from the host and items
 //! started by queue sessions alike. That gives three guarantees:
-//! - an item never runs twice (a second start returns the running handle), and
+//! - an item never runs twice (a second start returns the running handle; a start
+//!   that arrives while the run is being paused queues a new run behind it),
 //! - at most `max_total` downloads transfer at once (a global slot pool; a started
-//!   download waits for a slot and can be stopped while waiting).
+//!   download waits for a slot and can be stopped while waiting), and
+//! - the item's final status is in the catalog before anyone is told the run ended.
+//!
+//! It also keeps the one download-limit window all queue sessions count into.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rdm_catalog::Catalog;
@@ -16,13 +21,14 @@ use rdm_catalog::rules::Context;
 use rdm_core::download::{
     self, DownloadError, DownloadRequest, DownloadView, Outcome, Policy, RemoteState, check_remote,
 };
-use rdm_core::journal::{Journal, RecordState};
+use rdm_core::journal::{Journal, JournalError, RecordState};
 use rdm_core::limit::Limiter;
 use tokio::sync::{Semaphore, broadcast, watch};
 use tracing::{debug, info, warn};
 use url::Url;
 
 use crate::queue::{ItemOutcome, QueueKind};
+use crate::quota::{QUOTA_WINDOW_KEY, Quota, QuotaWindow};
 
 /// How one run of an item ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +48,10 @@ pub enum Origin {
 /// A running (or slot-waiting) download.
 #[derive(Debug, Clone)]
 pub struct Handle {
+    /// Identifies this run: an item's later runs get new numbers.
+    pub run: u64,
     stop: Arc<watch::Sender<bool>>,
+    limiter: Limiter,
     pub progress: watch::Receiver<DownloadView>,
     /// `true` once the download holds a slot and is transferring.
     pub has_slot: watch::Receiver<bool>,
@@ -54,6 +63,11 @@ pub struct Handle {
 impl Handle {
     pub fn stop(&self) {
         let _ = self.stop.send(true);
+    }
+
+    /// A stop was requested, or the run has ended: it won't transfer any more.
+    pub fn stopping(&self) -> bool {
+        *self.stop.borrow()
     }
 
     /// Wait until the run ends.
@@ -73,19 +87,27 @@ impl Handle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManagerEvent {
     /// A run was created (it may still wait for a slot).
-    Started {
-        id: i64,
-        origin: Origin,
-    },
+    Started { id: i64, origin: Origin },
     /// It got a slot and is transferring.
-    Active {
-        id: i64,
-    },
+    Active { id: i64 },
+    /// The run ended; the item's status is already recorded. `replaced`: a new run
+    /// of the same item is already waiting behind it.
     Finished {
         id: i64,
         done: Done,
         origin: Origin,
+        replaced: bool,
     },
+    /// A queue session changed the item or its queue in the catalog (dequeued a
+    /// finished item, reordered, marked it failed).
+    Changed { id: i64, queue: Option<i64> },
+}
+
+/// The shared download-limit window and whether it has unsaved changes.
+#[derive(Debug, Default)]
+struct Ledger {
+    window: QuotaWindow,
+    dirty: bool,
 }
 
 pub struct Manager {
@@ -94,8 +116,8 @@ pub struct Manager {
     slots: Arc<Semaphore>,
     max_total: Mutex<u32>,
     running: Mutex<HashMap<i64, Handle>>,
-    /// Speed limiters of running downloads (changed live by [`Manager::set_speed_limit`]).
-    limiters: Mutex<HashMap<i64, Limiter>>,
+    runs: AtomicU64,
+    quota: Mutex<Ledger>,
     events: broadcast::Sender<ManagerEvent>,
 }
 
@@ -115,13 +137,25 @@ impl Manager {
     pub fn new(catalog: Arc<Catalog>, max_total: u32) -> Arc<Self> {
         let max_total = max_total.clamp(1, UNLIMITED);
         let journal: Arc<dyn Journal> = catalog.clone();
+        // An unreadable window starts empty rather than blocking every queue run.
+        let window = match catalog.setting::<QuotaWindow>(QUOTA_WINDOW_KEY) {
+            Ok(w) => w.unwrap_or_default(),
+            Err(e) => {
+                warn!(%e, "stored download-limit window is unreadable; starting empty");
+                QuotaWindow::default()
+            }
+        };
         Arc::new(Self {
             catalog,
             journal,
             slots: Arc::new(Semaphore::new(max_total as usize)),
             max_total: Mutex::new(max_total),
             running: Mutex::new(HashMap::new()),
-            limiters: Mutex::new(HashMap::new()),
+            runs: AtomicU64::new(0),
+            quota: Mutex::new(Ledger {
+                window,
+                dirty: false,
+            }),
             events: broadcast::channel(256).0,
         })
     }
@@ -180,6 +214,50 @@ impl Manager {
         self.handle(id).is_some()
     }
 
+    /// Whether `run` is the item's current run (not ended, not replaced).
+    pub fn is_current(&self, id: i64, run: u64) -> bool {
+        self.running
+            .lock()
+            .is_ok_and(|m| m.get(&id).is_some_and(|h| h.run == run))
+    }
+
+    /// Tell listeners that a queue session changed `id` (or its queue) in the catalog.
+    pub fn touch(&self, id: i64, queue: Option<i64>) {
+        let _ = self.events.send(ManagerEvent::Changed { id, queue });
+    }
+
+    // -- download limit ------------------------------------------------------------
+
+    /// Count `bytes` downloaded at unix time `now` and drop usage that left the
+    /// window. One window serves every queue session, so parallel queues add up.
+    pub fn quota_record(&self, now: i64, bytes: u64, quota: Option<&Quota>) {
+        if let Ok(mut l) = self.quota.lock() {
+            let a = l.window.record(now, bytes, quota);
+            let b = l.window.prune(quota, now);
+            l.dirty |= a || b;
+        }
+    }
+
+    /// See [`QuotaWindow::blocked_until`].
+    pub fn quota_blocked_until(&self, quota: &Quota, now: i64) -> Option<i64> {
+        self.quota
+            .lock()
+            .ok()
+            .and_then(|mut l| l.window.blocked_until(quota, now))
+    }
+
+    /// Save the window if it changed since the last save.
+    pub fn quota_persist(&self) -> Result<(), JournalError> {
+        let Ok(mut l) = self.quota.lock() else {
+            return Ok(());
+        };
+        if l.dirty {
+            self.catalog.set_setting(QUOTA_WINDOW_KEY, &l.window)?;
+            l.dirty = false;
+        }
+        Ok(())
+    }
+
     /// Pause one download (no-op if it isn't running).
     pub fn stop(&self, id: i64) -> bool {
         match self.handle(id) {
@@ -198,6 +276,10 @@ impl Manager {
     }
 
     /// Start `it`, or return its handle if it's already running.
+    ///
+    /// If its run is being paused (or is just ending), a new run is queued behind
+    /// it and returned: it starts as soon as the old one has stopped, so a resume
+    /// right after a pause is never lost.
     pub fn start(
         self: &Arc<Self>,
         it: Item,
@@ -212,22 +294,30 @@ impl Manager {
                 Some("internal error: download table unavailable".into()),
             )));
             return Handle {
-                stop: Arc::new(watch::channel(false).0),
+                run: 0,
+                stop: Arc::new(watch::channel(true).0),
+                limiter: Limiter::default(),
                 progress: watch::channel(DownloadView::default()).1,
                 has_slot: watch::channel(false).1,
                 done,
                 origin,
             };
         };
-        if let Some(h) = running.get(&it.id) {
-            return h.clone();
-        }
+        let prev = match running.get(&it.id) {
+            Some(h) if !h.stopping() => return h.clone(),
+            other => other.cloned(),
+        };
         let (stop_tx, stop_rx) = watch::channel(false);
         let (ptx, prx) = watch::channel(DownloadView::default());
         let (slot_tx, slot_rx) = watch::channel(false);
         let (done_tx, done_rx) = watch::channel(None);
+        let policy = self.policy_for(&it, base);
+        let run = self.runs.fetch_add(1, Ordering::Relaxed) + 1;
+        let stop_tx = Arc::new(stop_tx);
         let handle = Handle {
-            stop: Arc::new(stop_tx),
+            run,
+            stop: stop_tx.clone(),
+            limiter: policy.limiter.clone(),
             progress: prx,
             has_slot: slot_rx,
             done: done_rx,
@@ -236,25 +326,39 @@ impl Manager {
         running.insert(it.id, handle.clone());
         drop(running);
 
-        let policy = self.policy_for(&it, base);
         let me = self.clone();
         let id = it.id;
         let _ = self.events.send(ManagerEvent::Started { id, origin });
         tokio::spawn(async move {
-            let done = me
-                .run(it, kind, policy, ptx, stop_rx, slot_tx, origin)
-                .await;
-            if origin == Origin::Manual {
-                me.record_manual(id, &done);
+            // One run per item at a time: wait until the run we replace has ended
+            // (it was already told to stop).
+            if let Some(prev) = prev {
+                prev.finished().await;
             }
-            if let Ok(mut m) = me.running.lock() {
-                m.remove(&id);
-            }
-            if let Ok(mut m) = me.limiters.lock() {
-                m.remove(&id);
-            }
+            let done = me.run(it, kind, policy, ptx, stop_rx, slot_tx).await;
+            // From here on this run counts as over: a start that arrives now gets a
+            // new run instead of this one.
+            let _ = stop_tx.send(true);
+            // Status first, so everyone who hears about the end reads the result.
+            me.record(id, origin, &done);
+            let replaced = match me.running.lock() {
+                Ok(mut m) => {
+                    if m.get(&id).is_some_and(|h| h.run == run) {
+                        m.remove(&id);
+                        false
+                    } else {
+                        true
+                    }
+                }
+                Err(_) => false,
+            };
             let _ = done_tx.send(Some(done.clone()));
-            let _ = me.events.send(ManagerEvent::Finished { id, done, origin });
+            let _ = me.events.send(ManagerEvent::Finished {
+                id,
+                done,
+                origin,
+                replaced,
+            });
         });
         handle
     }
@@ -268,8 +372,10 @@ impl Manager {
         progress: watch::Sender<DownloadView>,
         mut stop: watch::Receiver<bool>,
         has_slot: watch::Sender<bool>,
-        _origin: Origin,
     ) -> Done {
+        if *stop.borrow() {
+            return Done::Finished(ItemOutcome::Paused, None);
+        }
         let permit = tokio::select! {
             p = self.slots.clone().acquire_owned() => match p {
                 Ok(p) => p,
@@ -290,13 +396,18 @@ impl Manager {
         done
     }
 
-    /// Final status for a manual run (queue sessions record their own).
-    fn record_manual(&self, id: i64, done: &Done) {
+    /// The item's status after a run. A queue's item that failed in a way worth
+    /// retrying goes back to "queued" (its session decides about retries); the same
+    /// failure of a download the user started is shown as failed.
+    fn record(&self, id: i64, origin: Origin, done: &Done) {
         let (status, err) = match done {
             Done::Unchanged | Done::Finished(ItemOutcome::Completed, _) => {
                 (ItemStatus::Completed, None)
             }
             Done::Finished(ItemOutcome::Paused, _) => (ItemStatus::Paused, None),
+            Done::Finished(ItemOutcome::Transient, e) if origin == Origin::Queue => {
+                (ItemStatus::Queued, e.clone())
+            }
             Done::Finished(_, e) => (ItemStatus::Failed, e.clone()),
         };
         if let Err(e) = self.catalog.set_item_status(id, status, err.as_deref()) {
@@ -307,10 +418,8 @@ impl Manager {
     /// Change a running download's speed limit (`None` = unlimited). The caller
     /// stores it too; downloads that aren't running pick it up when they start.
     pub fn set_speed_limit(&self, id: i64, limit: Option<u64>) {
-        if let Ok(m) = self.limiters.lock()
-            && let Some(l) = m.get(&id)
-        {
-            l.set_rate(limit);
+        if let Some(h) = self.handle(id) {
+            h.limiter.set_rate(limit);
         }
     }
 
@@ -318,11 +427,7 @@ impl Manager {
     fn policy_for(&self, it: &Item, base: &Policy) -> Policy {
         let mut policy = base.clone();
         policy.overwrite |= it.overwrite;
-        let limiter = Limiter::new(it.speed_limit);
-        if let Ok(mut m) = self.limiters.lock() {
-            m.insert(it.id, limiter.clone());
-        }
-        policy.limiter = limiter;
+        policy.limiter = Limiter::new(it.speed_limit);
         if let Ok(url) = Url::parse(&it.url) {
             let name = it
                 .file_name

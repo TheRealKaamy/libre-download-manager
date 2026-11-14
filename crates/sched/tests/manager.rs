@@ -190,3 +190,103 @@ async fn queue_respects_shared_cap() {
     }
     remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn start_while_pausing_runs_again_afterwards() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("again");
+    let c = Arc::new(Catalog::open_in_memory().unwrap());
+    let m = Manager::new(c.clone(), 4);
+    let a = item(&c, srv.url("/file/r.bin?size=1MiB&rate=1MB"), &dir);
+    let h1 = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
+    within(h1.progress.clone().wait_for(|v| v.received > 0))
+        .await
+        .unwrap();
+    // Pause and resume back to back: the resume must not be swallowed by the run
+    // that is still stopping.
+    assert!(m.stop(a.id));
+    let h2 = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
+    assert_ne!(h1.run, h2.run, "a new run, not the stopping one");
+    assert!(!h2.stopping());
+    // A third start joins the waiting run.
+    let h3 = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
+    assert_eq!(h2.run, h3.run);
+    assert_eq!(
+        within(h1.finished()).await,
+        Done::Finished(ItemOutcome::Paused, None)
+    );
+    assert_eq!(
+        within(h2.finished()).await,
+        Done::Finished(ItemOutcome::Completed, None)
+    );
+    assert_eq!(c.item(a.id).unwrap().unwrap().status, ItemStatus::Completed);
+    assert!(m.running_ids().is_empty());
+    let files: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+    assert_eq!(files.len(), 1, "one file, no numbered copy");
+    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pausing_a_waiting_rerun_never_runs_twice() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("twice");
+    let c = Arc::new(Catalog::open_in_memory().unwrap());
+    let m = Manager::new(c.clone(), 4);
+    let a = item(&c, srv.url("/file/t.bin?size=1MiB&rate=1MB"), &dir);
+    let h1 = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
+    within(h1.progress.clone().wait_for(|v| v.received > 0))
+        .await
+        .unwrap();
+    // pause, resume, pause, resume
+    m.stop(a.id);
+    let h2 = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
+    m.stop(a.id);
+    let h3 = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
+    assert!(h2.stopping() && !h3.stopping());
+    assert_eq!(
+        within(h2.finished()).await,
+        Done::Finished(ItemOutcome::Paused, None)
+    );
+    assert_eq!(
+        within(h3.finished()).await,
+        Done::Finished(ItemOutcome::Completed, None)
+    );
+    assert_eq!(c.item(a.id).unwrap().unwrap().status, ItemStatus::Completed);
+    let files: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+    assert_eq!(files.len(), 1);
+    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_is_recorded_before_the_end_is_announced() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("order");
+    let c = Arc::new(Catalog::open_in_memory().unwrap());
+    let m = Manager::new(c.clone(), 4);
+    // A queue's run too: listeners read the catalog as soon as they hear of the end.
+    let a = item(&c, srv.url("/file/o.bin?size=1MiB&rate=1MB"), &dir);
+    let mut events = m.subscribe();
+    let h = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Queue);
+    within(h.progress.clone().wait_for(|v| v.received > 0))
+        .await
+        .unwrap();
+    assert_eq!(
+        c.item(a.id).unwrap().unwrap().status,
+        ItemStatus::Downloading
+    );
+    m.stop(a.id);
+    within(async {
+        loop {
+            if let rdm_sched::manager::ManagerEvent::Finished { replaced, .. } =
+                events.recv().await.unwrap()
+            {
+                assert!(!replaced);
+                break;
+            }
+        }
+    })
+    .await;
+    assert_eq!(c.item(a.id).unwrap().unwrap().status, ItemStatus::Paused);
+    assert!(!m.is_running(a.id));
+    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();
+}

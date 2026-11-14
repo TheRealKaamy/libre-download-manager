@@ -748,7 +748,8 @@ fn quota_cmd(q: QuotaCmd) -> anyhow::Result<ExitCode> {
             let c = open_catalog(&state)?;
             let quota = rdm_sched::quota::Quota {
                 limit_bytes: mb.saturating_mul(1_000_000),
-                window_secs: i64::from(hours.max(1)) * 3600,
+                window_secs: (i64::from(hours.max(1)) * 3600)
+                    .min(rdm_sched::quota::MAX_WINDOW_SECS),
             };
             c.set_setting(rdm_sched::service::QUOTA_KEY, &quota)?;
         }

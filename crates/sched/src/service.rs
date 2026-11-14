@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use rdm_catalog::Catalog;
 use rdm_catalog::queues::{Item, ItemStatus};
-use rdm_core::download::Policy;
+use rdm_core::download::{Phase, Policy};
 use rdm_core::journal::{Journal, JournalError, RecordState};
 use tokio::sync::{mpsc, watch};
 use tracing::info;
@@ -23,11 +23,8 @@ use tracing::info;
 use crate::actions::{ActionPlan, CompletionAction, plan};
 use crate::manager::{Done, Handle, Manager, Origin, UNLIMITED};
 use crate::queue::{Command, ItemId, ItemOutcome, QueueConfig, QueueKind, QueueRunner, StopReason};
-use crate::quota::{Quota, QuotaWindow};
-
-/// Settings keys.
-pub const QUOTA_KEY: &str = "quota";
-pub const QUOTA_WINDOW_KEY: &str = "quota_window";
+use crate::quota::Quota;
+pub use crate::quota::{QUOTA_KEY, QUOTA_WINDOW_KEY};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
@@ -150,15 +147,17 @@ pub async fn run_queue_with(
         runner.push(id as ItemId);
         items.insert(id as ItemId, it);
     }
-    // `quota off` stores null.
-    let quota: Option<Quota> = catalog.setting::<Option<Quota>>(QUOTA_KEY)?.flatten();
-    let mut window: QuotaWindow = catalog.setting(QUOTA_WINDOW_KEY)?.unwrap_or_default();
+    // `quota off` stores null. Re-read while running: the limit can be changed or
+    // turned off at any time, also while it holds this queue back.
+    let mut quota: Option<Quota> = catalog.setting::<Option<Quota>>(QUOTA_KEY)?.flatten();
+    let mut quota_read = Instant::now();
+    // The usage window is the manager's: every session counts into the same one.
     let manager = opts
         .manager
         .clone()
         .unwrap_or_else(|| Manager::new(catalog.clone(), UNLIMITED));
 
-    let (done_tx, mut done_rx) = mpsc::channel::<(ItemId, Done)>(64);
+    let (done_tx, mut done_rx) = mpsc::channel::<(ItemId, u64, Done)>(64);
     let mut active: HashMap<ItemId, Active> = HashMap::new();
     let mut summary = RunSummary::default();
     let mut quota_until: Option<i64> = None;
@@ -189,11 +188,14 @@ pub async fn run_queue_with(
                         .filter(|r| r.state != RecordState::Completed)
                         .map_or(0, |r| r.durable_bytes());
                     let handle = manager.start(it, kind, &opts.policy, Origin::Queue);
-                    let last_received = on_disk.max(handle.progress.borrow().received);
+                    // A run this session just paused may still be writing out its
+                    // last bytes: what was counted for it stays counted.
+                    let counted = active.get(&id).map_or(0, |a| a.last_received);
+                    let last_received = on_disk.max(counted).max(handle.progress.borrow().received);
                     let (h, tx) = (handle.clone(), done_tx.clone());
                     tokio::spawn(async move {
                         let d = h.finished().await;
-                        let _ = tx.send((id, d)).await;
+                        let _ = tx.send((id, h.run, d)).await;
                     });
                     active.insert(
                         id,
@@ -221,33 +223,32 @@ pub async fn run_queue_with(
         }
 
         tokio::select! {
-            Some((id, done)) = done_rx.recv() => {
+            Some((id, run, done)) = done_rx.recv() => {
+                // Only the run this session is waiting on counts: an earlier run of
+                // the item (paused, then started again) reports its end here too.
+                if active.get(&id).is_none_or(|a| a.handle.run != run) {
+                    continue;
+                }
                 active.remove(&id);
                 let item_id = id as i64;
+                // The manager has already recorded the item's status.
                 let outcome = match done {
                     Done::Unchanged => {
                         summary.unchanged.push(item_id);
-                        catalog.set_item_status(item_id, ItemStatus::Completed, None)?;
                         ItemOutcome::Completed
                     }
                     Done::Finished(o, err) => {
-                        let status = match o {
-                            ItemOutcome::Completed => {
-                                summary.completed.push(item_id);
-                                ItemStatus::Completed
-                            }
-                            ItemOutcome::Paused => ItemStatus::Paused,
-                            ItemOutcome::Transient => ItemStatus::Queued,
+                        match o {
+                            ItemOutcome::Completed => summary.completed.push(item_id),
                             ItemOutcome::Permanent => {
-                                summary.failed.push((item_id, err.clone().unwrap_or_default()));
-                                ItemStatus::Failed
+                                summary.failed.push((item_id, err.unwrap_or_default()));
                             }
-                        };
-                        catalog.set_item_status(item_id, status, err.as_deref())?;
+                            ItemOutcome::Paused | ItemOutcome::Transient => {}
+                        }
                         o
                     }
                 };
-                cmds = runner.on_finished(id, outcome, Instant::now());
+                cmds.extend(runner.on_finished(id, outcome, Instant::now()));
                 // Mirror the runner into the catalog: completed items leave a download
                 // queue; a failed item's move to the end of the queue is persisted.
                 if kind == QueueKind::Download && outcome == ItemOutcome::Completed {
@@ -259,39 +260,55 @@ pub async fn run_queue_with(
                     catalog.set_item_status(item_id, ItemStatus::Failed, Some("retry limit reached"))?;
                     summary.failed.push((item_id, "retry limit reached".into()));
                 }
+                manager.touch(item_id, Some(row.id));
             }
             _ = tick.tick() => {
                 let now = unix_now();
-                // Quota accounting from progress.
-                for a in active.values_mut() {
-                    let r = a.handle.progress.borrow().received;
-                    window.record(now, r.saturating_sub(a.last_received));
-                    a.last_received = r;
+                if quota_read.elapsed() >= Duration::from_secs(1) {
+                    quota = catalog.setting::<Option<Quota>>(QUOTA_KEY)?.flatten();
+                    quota_read = Instant::now();
                 }
-                if let Some(q) = &quota {
-                    match (quota_until, window.blocked_until(q, now)) {
-                        (None, Some(until)) => {
-                            info!(until, "download limit reached; pausing the queue");
-                            if opts.max_quota_wait.is_some_and(|w| until - now > w.as_secs() as i64) {
-                                summary.stopped = Some(format!("download limit reached until unix time {until}"));
-                                stopping = Some(StopReason::Condition);
-                            }
-                            cmds.extend(runner.stop(StopReason::Condition));
-                            quota_until = Some(until);
-                        }
-                        (Some(_), None) if stopping.is_none() => {
-                            info!("download limit window freed; resuming the queue");
-                            quota_until = None;
-                            cmds.extend(runner.start(Instant::now()));
-                        }
-                        _ => {}
+                // Quota accounting from progress.
+                let mut got = 0u64;
+                for a in active.values_mut() {
+                    let v = a.handle.progress.borrow();
+                    if v.received >= a.last_received {
+                        got = got.saturating_add(v.received - a.last_received);
+                        a.last_received = v.received;
+                    } else if v.phase == Phase::Downloading {
+                        // Restarted from an earlier point (the file changed, or more
+                        // was kept than could be resumed): count on from there.
+                        a.last_received = v.received;
                     }
-                    if stopping.is_some() {
+                }
+                manager.quota_record(now, got, quota.as_ref());
+                let blocked = quota
+                    .as_ref()
+                    .and_then(|q| manager.quota_blocked_until(q, now));
+                match (quota_until, blocked) {
+                    (None, Some(until)) => {
+                        info!(until, "download limit reached; pausing the queue");
+                        if opts.max_quota_wait.is_some_and(|w| until - now > w.as_secs() as i64) {
+                            summary.stopped = Some(format!("download limit reached until unix time {until}"));
+                            stopping = Some(StopReason::Condition);
+                        }
+                        cmds.extend(runner.stop(StopReason::Condition));
+                        quota_until = Some(until);
+                    }
+                    // Also when the limit was raised or turned off meanwhile.
+                    (Some(_), None) if stopping.is_none() => {
+                        info!("download limit no longer reached; resuming the queue");
                         quota_until = None;
+                        cmds.extend(runner.start(Instant::now()));
                     }
+                    (Some(_), Some(until)) => quota_until = Some(until),
+                    _ => {}
+                }
+                if stopping.is_some() {
+                    quota_until = None;
                 }
                 if last_persist.elapsed() >= Duration::from_secs(10) {
-                    catalog.set_setting(QUOTA_WINDOW_KEY, &window)?;
+                    manager.quota_persist()?;
                     last_persist = Instant::now();
                 }
                 if stopping.is_none() && opts.stop_at.is_some_and(|t| Instant::now() >= t) {
@@ -314,7 +331,7 @@ pub async fn run_queue_with(
                         // run can end. Such an end isn't a natural drain (the item is
                         // still in the queue), so completion actions don't run.
                         held = true;
-                        cmds = runner.remove(id as ItemId);
+                        cmds.extend(runner.remove(id as ItemId));
                         cmds.extend(runner.tick(Instant::now()));
                     }
                     SessionCmd::Add(id) => {
@@ -324,7 +341,7 @@ pub async fn run_queue_with(
                                 runner.reset(id as ItemId);
                                 items.insert(id as ItemId, it);
                                 if stopping.is_none() && quota_until.is_none() {
-                                    cmds = runner.tick(Instant::now());
+                                    cmds.extend(runner.tick(Instant::now()));
                                 }
                             }
                         }
@@ -340,12 +357,12 @@ pub async fn run_queue_with(
                 if r.is_err() || *stop.borrow() {
                     summary.stopped = Some("stopped by the user".into());
                     stopping = Some(StopReason::Manual);
-                    cmds = runner.stop(StopReason::Manual);
+                    cmds.extend(runner.stop(StopReason::Manual));
                     quota_until = None;
                 }
             }
         }
     }
-    catalog.set_setting(QUOTA_WINDOW_KEY, &window)?;
+    manager.quota_persist()?;
     Ok(summary)
 }

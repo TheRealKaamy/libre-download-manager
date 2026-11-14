@@ -651,3 +651,210 @@ async fn speed_limit_is_kept_and_changes_a_running_download() {
     assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
     cleanup(&dir);
 }
+
+/// Collect events until one matches `f` (30 s cap); the match is included.
+async fn collect_until(
+    rx: &mut broadcast::Receiver<EventMsg>,
+    mut f: impl FnMut(&Event) -> bool,
+) -> Vec<Event> {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut all = Vec::new();
+        loop {
+            let m = rx.recv().await.unwrap();
+            let hit = f(&m.event);
+            all.push(m.event);
+            if hit {
+                return all;
+            }
+        }
+    })
+    .await
+    .expect("event never came")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_right_after_pause_is_not_lost() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("quick");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    let id = add(&h, srv.url("/file/k.bin?size=1MiB&rate=1MB"), true, None).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.received > 64 << 10)),
+    )
+    .await;
+    // No waiting in between: the download is still pausing when the resume arrives.
+    call(&h, Request::Pause { ids: vec![id] }).await;
+    call(&h, Request::Start { ids: vec![id] }).await;
+    let seen = collect_until(
+        &mut rx,
+        |e| matches!(e, Event::Finished { id: x, .. } if *x == id),
+    )
+    .await;
+    assert_eq!(status(&h, id).await, ItemStatus::Completed);
+    // The item never dropped out of the live list in between: the only `Idle` is
+    // the one that goes with the finish.
+    let idles = seen
+        .iter()
+        .filter(|e| matches!(e, Event::Idle(x) if *x == id))
+        .count();
+    assert_eq!(idles, 1, "{seen:?}");
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_while_connecting_pauses_at_once() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("probe");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    // The server takes 20 s to answer; the pause must not wait for that, and the
+    // download must end up paused, not failed.
+    let id = add(
+        &h,
+        srv.url("/file/c.bin?size=256KiB&latency_ms=20000"),
+        true,
+        None,
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    call(&h, Request::Pause { ids: vec![id] }).await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        wait_for(&mut rx, |e| matches!(e, Event::Idle(x) if *x == id)),
+    )
+    .await
+    .expect("pause took as long as the connect");
+    assert_eq!(status(&h, id).await, ItemStatus::Paused);
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paused_queue_item_reads_paused_and_resumes() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("qpause");
+    let h = host(&dir);
+    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+        panic!()
+    };
+    let main = s.queues.iter().find(|q| q.name == "main").unwrap().id;
+    let mut rx = h.subscribe();
+    let slow = add(
+        &h,
+        srv.url("/file/qp.bin?size=1MiB&agg_rate=400000&id=qpause"),
+        false,
+        Some(main),
+    )
+    .await;
+    call(&h, Request::StartQueue { id: main }).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.id == slow && p.received > 0)),
+    )
+    .await;
+    call(&h, Request::Pause { ids: vec![slow] }).await;
+    let seen = collect_until(
+        &mut rx,
+        |e| matches!(e, Event::QueueChanged(q) if q.id == main && !q.running),
+    )
+    .await;
+    // What clients were told, in order: the last word on the item is "paused", and
+    // nothing live follows its `Idle`. (A client left with "downloading" and no
+    // progress has dead Stop and Resume buttons.)
+    let idle = seen
+        .iter()
+        .position(|e| matches!(e, Event::Idle(x) if *x == slow))
+        .expect("idle");
+    assert!(
+        !seen[idle..].iter().any(
+            |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.id == slow))
+                || matches!(e, Event::Detail(d) if d.progress.id == slow)
+        ),
+        "progress after idle"
+    );
+    let last = seen
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::ItemChanged(v) if v.id == slow => Some(v.status),
+            _ => None,
+        })
+        .expect("item change");
+    assert_eq!(last, ItemStatus::Paused);
+    let after_idle = seen[idle..].iter().find_map(|e| match e {
+        Event::ItemChanged(v) if v.id == slow => Some(v.status),
+        _ => None,
+    });
+    assert_eq!(
+        after_idle,
+        Some(ItemStatus::Paused),
+        "first word after idle"
+    );
+    // And it resumes by hand.
+    call(&h, Request::Start { ids: vec![slow] }).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Finished { id: x, .. } if *x == slow),
+    )
+    .await;
+    assert_eq!(status(&h, slow).await, ItemStatus::Completed);
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edited_address_is_checked_and_stored_like_a_new_one() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("edit");
+    let h = host(&dir);
+    let id = add(&h, srv.url("/file/e1.bin?size=1KiB"), false, None).await;
+    let target = srv.url("/file/e2.bin?size=1KiB");
+    // Same address, spelled differently (scheme case, surrounding space).
+    let typed = format!("  {}  ", target.replacen("http://", "HTTP://", 1));
+    let patch = |url: &str| rdm_ipc::api::ItemPatch {
+        url: Some(url.to_string()),
+        ..Default::default()
+    };
+    call(
+        &h,
+        Request::Update {
+            id,
+            patch: patch(&typed),
+        },
+    )
+    .await;
+    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+        panic!()
+    };
+    assert_eq!(s.items.iter().find(|i| i.id == id).unwrap().url, target);
+    // So adding that address again is recognized as a duplicate.
+    let r = call(
+        &h,
+        Request::Add(AddRequest {
+            url: target.clone(),
+            ..AddRequest::default()
+        }),
+    )
+    .await;
+    assert!(
+        matches!(r, Reply::Added(AddOutcome::Duplicate { existing: Some(x), .. }) if x == id),
+        "{r:?}"
+    );
+    // Unsupported schemes are refused with the same message as when adding.
+    let edit = h
+        .handle(Request::Update {
+            id,
+            patch: patch("ftp://example.invalid/x"),
+        })
+        .await
+        .unwrap_err();
+    let add = h
+        .handle(Request::Add(AddRequest {
+            url: "ftp://example.invalid/x".into(),
+            ..AddRequest::default()
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(edit.message, add.message);
+    cleanup(&dir);
+}
