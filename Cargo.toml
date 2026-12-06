@@ -12,6 +12,9 @@ publish = false
 repository = "https://github.com/TheRealKaamy/rdm"
 
 [workspace.dependencies]
+# Clipboard watching: already in the tree through egui-winit; the
+# wayland-data-control feature reads the clipboard without window focus on Wayland.
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 # xtask icons only: PNG writer (already in the tree via image/arboard).
 png = "0.18"
 windows-sys = "0.61"

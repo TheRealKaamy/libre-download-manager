@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod api;
+pub mod text;
 
 /// Bumped on any incompatible change to method names, params, or results.
 pub const PROTOCOL_VERSION: u32 = 1;

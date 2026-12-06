@@ -116,21 +116,7 @@ pub fn expand(template: &str, from: &str, to: &str, step: u32) -> Result<Vec<Str
         .collect())
 }
 
-/// Web addresses in pasted text (one per line, or separated by spaces), in order,
-/// without repeats. Quotes and angle brackets around them are dropped.
-pub fn links_in(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for w in text.split(|c: char| c.is_whitespace() || c == '"' || c == '<' || c == '>') {
-        let w = w.trim_matches(|c: char| matches!(c, '\'' | ',' | ';' | '(' | ')'));
-        if (w.starts_with("http://") || w.starts_with("https://"))
-            && w.len() > 8
-            && !out.iter().any(|x| x == w)
-        {
-            out.push(w.to_string());
-        }
-    }
-    out
-}
+pub use rdm_ipc::text::links_in;
 
 /// Where the addresses come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

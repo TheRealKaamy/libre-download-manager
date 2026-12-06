@@ -15,10 +15,14 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
+[dependencies.arboard]
+workspace = true
+optional = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { workspace = true, optional = true }
 zbus = { workspace = true, optional = true }
 
 [features]
 # Tray and notifications (the host); rdm-cli and the Android core don't need them.
-desktop = ["dep:ksni", "dep:zbus"]
+desktop = ["dep:ksni", "dep:zbus", "dep:arboard"]

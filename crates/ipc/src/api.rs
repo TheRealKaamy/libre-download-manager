@@ -574,6 +574,9 @@ pub trait Client: Send + Sync {
     fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>);
 }
 
+/// Settings key: watch the clipboard for download links (bool, default on).
+pub const CLIPBOARD_WATCH_KEY: &str = "clipboard.watch";
+
 /// Settings key of the global speed limit; the value is a [`GlobalLimit`].
 pub const GLOBAL_LIMIT_KEY: &str = "speed.global";
 

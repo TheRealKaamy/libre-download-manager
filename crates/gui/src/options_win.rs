@@ -27,7 +27,8 @@ pub const QUOTA_KEY: &str = "quota";
 pub const KEEP_AWAKE_KEY: &str = "downloads.keep_awake";
 
 /// Keys the window reads when it opens.
-pub const LOADED_KEYS: [&str; 5] = [
+pub const LOADED_KEYS: [&str; 6] = [
+    rdm_ipc::api::CLIPBOARD_WATCH_KEY,
     rdm_ipc::api::GLOBAL_LIMIT_KEY,
     MAX_TOTAL_KEY,
     MAX_CONNECTIONS_KEY,
@@ -65,6 +66,7 @@ pub struct OptionsWin {
     pub quota_unit: usize,
     pub quota_hours: u32,
     pub keep_awake: bool,
+    pub clipboard: bool,
     /// The global speed limit: amount in `speed_unit`s (0 is KB/s, 1 is MB/s).
     pub speed_on: bool,
     pub speed_amount: u32,
@@ -89,6 +91,7 @@ impl OptionsWin {
             quota_unit: 1,
             quota_hours: 24,
             keep_awake: true,
+            clipboard: true,
             speed_on: false,
             speed_amount: 1,
             speed_unit: 1,
@@ -111,6 +114,11 @@ impl OptionsWin {
             MAX_CONNECTIONS_KEY => {
                 if let Some(n) = v.as_u64() {
                     self.max_conns = n.clamp(1, 32) as u32;
+                }
+            }
+            rdm_ipc::api::CLIPBOARD_WATCH_KEY => {
+                if let Some(b) = v.as_bool() {
+                    self.clipboard = b;
                 }
             }
             KEEP_AWAKE_KEY => {
@@ -442,6 +450,19 @@ impl RdmApp {
             })
             .inner;
         let keep_awake = o.keep_awake;
+        let clip_changed = ui
+            .horizontal(|ui| {
+                let c = controls::checkbox(ui, &mut o.clipboard, "Offer to download links I copy")
+                    .changed();
+                form::info(
+                    ui,
+                    "When you copy a link to a file (like .zip or .mp4), rdm opens \
+                     Add URL with it. Copying several links opens the list of downloads.",
+                );
+                c
+            })
+            .inner;
+        let clipboard = o.clipboard;
         let dir = o.default_dir.trim().to_string();
         ui.add_space(theme::SP3);
         form::group(ui, "Windows");
@@ -498,6 +519,12 @@ impl RdmApp {
         }
         if awake_changed {
             self.set(KEEP_AWAKE_KEY, serde_json::json!(keep_awake));
+        }
+        if clip_changed {
+            self.set(
+                rdm_ipc::api::CLIPBOARD_WATCH_KEY,
+                serde_json::json!(clipboard),
+            );
         }
         if apply_dir {
             let cur = self.store.info.as_ref().map(|i| i.default_dir.clone());

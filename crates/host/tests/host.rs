@@ -1293,3 +1293,49 @@ async fn the_global_speed_limit_holds_for_all_downloads_together() {
     assert_eq!(snapshot(&h).await.global_limit, None);
     cleanup(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn copied_download_links_are_offered_and_others_are_not() {
+    let dir = tmpdir("clip");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    // A web page address: nothing.
+    assert!(
+        h.clipboard_offer("https://www.example.org/news/today")
+            .is_empty()
+    );
+    // Links already in the list (e.g. rdm's own "Copy address"): nothing.
+    add(&h, "http://127.0.0.1:9/have.zip".into(), false, None).await;
+    assert!(h.clipboard_offer("http://127.0.0.1:9/have.zip").is_empty());
+    // Two parts of an archive among other text: both, web pages dropped.
+    let text = "parts:\nhttps://files.example.org/a.part1.rar\n\
+                https://files.example.org/a.part2.rar\nhttps://example.org/about";
+    assert_eq!(
+        h.clipboard_offer(text),
+        vec![
+            "https://files.example.org/a.part1.rar",
+            "https://files.example.org/a.part2.rar"
+        ]
+    );
+    h.clipboard_changed("get https://files.example.org/movie.MP4 now");
+    let Event::ShowUi { add_url, .. } =
+        wait_for(&mut rx, |e| matches!(e, Event::ShowUi { .. })).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        add_url.as_deref(),
+        Some("https://files.example.org/movie.MP4")
+    );
+    // Turned off: nothing.
+    call(
+        &h,
+        Request::SetSetting {
+            key: rdm_ipc::api::CLIPBOARD_WATCH_KEY.into(),
+            value: serde_json::json!(false),
+        },
+    )
+    .await;
+    assert!(h.clipboard_offer(text).is_empty());
+    cleanup(&dir);
+}

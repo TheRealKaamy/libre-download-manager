@@ -195,6 +195,8 @@ fn main() -> anyhow::Result<()> {
     let gui_open = Arc::new(AtomicBool::new(false));
     let (ui_tx, ui_rx) = std::sync::mpsc::channel();
     rt.spawn(desktop::relay(host.clone(), gui_open.clone(), ui_tx));
+    // Copying a link to a file offers to download it.
+    rdm_host::clip::watch(host.clone());
     let tray = rt.block_on(desktop::start_tray(host.clone()));
 
     // GUI sessions: closing the main window ends one; with a tray the host keeps
