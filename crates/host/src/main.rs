@@ -98,13 +98,20 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .thread_name("rdm-host")
         .build()?;
+    let awake = Arc::new(Awake::default());
     let host = {
         let _g = rt.enter();
+        let aw = awake.clone();
         Host::start(
             catalog,
             HostConfig {
-                default_dir: rdm_platform::paths::download_dir(),
-                policy: rdm_core::download::Policy::default(),
+                // A headless host has nobody to cancel a countdown: no power actions.
+                power: (!a.headless)
+                    .then(|| -> rdm_host::PowerFn { Arc::new(move |w| aw.around(|| power(w))) }),
+                ..HostConfig::new(
+                    rdm_platform::paths::download_dir(),
+                    rdm_core::download::Policy::default(),
+                )
             },
         )
     };
@@ -117,6 +124,8 @@ fn main() -> anyhow::Result<()> {
         rt.block_on(host.handle(rdm_ipc::api::Request::StartQueue { id: q.id }))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
     }
+
+    rt.spawn(keep_awake(host.clone(), awake));
 
     if a.headless {
         rt.block_on(async {
@@ -142,6 +151,71 @@ fn main() -> anyhow::Result<()> {
     );
     rt.block_on(host.shutdown());
     r.map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Settings key: hold off automatic sleep while downloading (on by default).
+const KEEP_AWAKE_KEY: &str = "downloads.keep_awake";
+
+/// The sleep hold, taken while downloads run.
+#[derive(Default)]
+struct Awake {
+    hold: std::sync::Mutex<Option<rdm_platform::power::AwakeHold>>,
+    want: std::sync::atomic::AtomicBool,
+}
+
+impl Awake {
+    fn set(&self, want: bool) {
+        self.want.store(want, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut h) = self.hold.lock() {
+            match (want, h.is_some()) {
+                (true, false) => *h = Some(rdm_platform::power::AwakeHold::acquire("Downloading")),
+                (false, true) => *h = None,
+                _ => {}
+            }
+        }
+    }
+
+    /// Run a power action without our own hold in the way, then restore it.
+    fn around<R>(&self, f: impl FnOnce() -> R) -> R {
+        if let Ok(mut h) = self.hold.lock() {
+            *h = None;
+        }
+        let r = f();
+        self.set(self.want.load(std::sync::atomic::Ordering::SeqCst));
+        r
+    }
+}
+
+/// Hold the sleep inhibitor while anything downloads.
+async fn keep_awake(host: Arc<Host>, awake: Arc<Awake>) {
+    let mut act = host.activity();
+    loop {
+        let busy = *act.borrow_and_update();
+        let on = host
+            .catalog()
+            .setting::<bool>(KEEP_AWAKE_KEY)
+            .ok()
+            .flatten()
+            .unwrap_or(true);
+        let aw = awake.clone();
+        let _ = tokio::task::spawn_blocking(move || aw.set(busy && on)).await;
+        if act.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Carry out a power action with the OS tools.
+fn power(a: rdm_ipc::api::WhenDone) -> std::io::Result<()> {
+    use rdm_ipc::api::WhenDone;
+    use rdm_platform::power::{PowerAction, run};
+    match a {
+        WhenDone::Exit => Ok(()),
+        WhenDone::Sleep => run(PowerAction::Sleep),
+        WhenDone::Hibernate => run(PowerAction::Hibernate),
+        WhenDone::Shutdown => run(PowerAction::Shutdown { force: false }),
+        WhenDone::ForceShutdown => run(PowerAction::Shutdown { force: true }),
+    }
 }
 
 /// Ctrl-C, SIGTERM (logout, `kill`), or a client's `host.quit`.

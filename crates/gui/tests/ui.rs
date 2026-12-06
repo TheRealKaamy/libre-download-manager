@@ -545,6 +545,50 @@ fn when_done_choice_opens_the_folder_instead_of_the_complete_window() {
 }
 
 #[test]
+fn shutdown_after_this_download_is_sent_to_the_host() {
+    use rdm_ipc::api::WhenDone;
+    let (mut h, f) = harness(three());
+    h.key_press(Key::ArrowDown);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    h.get_by_label("When done").click();
+    h.run();
+    h.get_by_label("Shut down").click();
+    h.run();
+    assert!(f.sent().contains(&Request::SetWhenDone {
+        id: Some(3),
+        action: Some(WhenDone::Shutdown),
+    }));
+}
+
+#[test]
+fn countdown_window_cancels_on_escape_and_runs_on_request() {
+    use rdm_ipc::api::{CountdownView, Event, WhenDone};
+    let (mut h, f) = harness(three());
+    let cd = CountdownView {
+        action: WhenDone::Sleep,
+        reason: "Main queue finished".into(),
+        deadline_unix: jiff::Timestamp::now().as_second() + 60,
+    };
+    f.push_event(Event::Countdown(cd.clone()));
+    h.run();
+    h.get_by_label_contains("goes to sleep in");
+    h.get_by_label("Sleep now").click();
+    h.run();
+    assert!(f.sent().contains(&Request::RunCountdownNow));
+    assert!(h.query_by_label("Sleep now").is_none(), "closes at once");
+    f.push_event(Event::Countdown(CountdownView {
+        deadline_unix: cd.deadline_unix + 1,
+        ..cd
+    }));
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(f.sent().contains(&Request::CancelCountdown));
+}
+
+#[test]
 fn detail_tabs_switch_and_show_the_disk_map_legend() {
     let (mut h, _f) = harness(three());
     h.key_press(Key::ArrowDown);

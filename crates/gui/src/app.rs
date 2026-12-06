@@ -49,6 +49,8 @@ pub enum Action {
     FocusFilter {
         all: bool,
     },
+    /// Arm (or clear) the "when all downloads finish" action.
+    WhenAllDone(Option<rdm_ipc::api::WhenDone>),
     Quit,
 }
 
@@ -133,6 +135,8 @@ pub struct RdmApp {
     /// server-side decorations, e.g. Hyprland): `RDM_TITLEBAR` / `--titlebar`.
     pub(crate) fake_titlebar: Option<crate::chrome::TitleStyle>,
     pub(crate) actions: Vec<Action>,
+    /// Deadline of the countdown whose window was last brought forward.
+    pub(crate) countdown_seen: Option<i64>,
     pub(crate) now: jiff::Zoned,
     pub(crate) pending_theme: Option<egui::ThemePreference>,
     pending_zoom: Option<f32>,
@@ -259,6 +263,7 @@ impl RdmApp {
                 .as_deref()
                 .and_then(crate::chrome::TitleStyle::from_key),
             actions: Vec::new(),
+            countdown_seen: None,
             now: jiff::Zoned::now(),
             pending_theme: None,
             pending_zoom: None,
@@ -919,6 +924,10 @@ impl RdmApp {
                     self.store.set_filter(&f, true);
                 }
             }
+            Action::WhenAllDone(action) => self.request(
+                Request::SetWhenDone { id: None, action },
+                Pending::Other("Couldn't set that"),
+            ),
             Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }

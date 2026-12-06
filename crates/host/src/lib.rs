@@ -5,10 +5,12 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+pub mod after;
 pub mod host;
 pub mod local;
 pub mod scheduler;
 pub mod views;
 
+pub use after::PowerFn;
 pub use host::{Host, HostConfig};
 pub use local::LocalClient;

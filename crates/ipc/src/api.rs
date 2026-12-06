@@ -80,6 +80,47 @@ pub struct ItemView {
     /// Speed limit in bytes/s.
     #[serde(default)]
     pub speed_limit: Option<u64>,
+    /// What the computer does after this download completes.
+    #[serde(default)]
+    pub when_done: Option<WhenDone>,
+}
+
+/// What to do after a download, a queue or all downloads finish.
+/// Power actions run after a cancelable countdown ([`Event::Countdown`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhenDone {
+    /// Quit rdm (downloads are paused first).
+    Exit,
+    Sleep,
+    Hibernate,
+    Shutdown,
+    /// Shut down even if programs try to delay it.
+    ForceShutdown,
+}
+
+impl WhenDone {
+    pub const ALL: [Self; 5] = [
+        Self::Exit,
+        Self::Sleep,
+        Self::Hibernate,
+        Self::Shutdown,
+        Self::ForceShutdown,
+    ];
+
+    /// Shut down, sleep or hibernate (not Exit).
+    pub fn is_power(self) -> bool {
+        self != Self::Exit
+    }
+}
+
+/// A pending "when done" action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CountdownView {
+    pub action: WhenDone,
+    /// Why, for the user ("Queue Main finished").
+    pub reason: String,
+    pub deadline_unix: i64,
 }
 
 /// A segment of the progress map: `[start, end)`, received up to `cursor`, durable
@@ -178,6 +219,12 @@ pub struct Snapshot {
     pub queues: Vec<QueueView>,
     pub categories: Vec<CategoryView>,
     pub progress: Vec<ProgressView>,
+    /// Armed action for when everything has finished.
+    #[serde(default)]
+    pub when_all_done: Option<WhenDone>,
+    /// A countdown in progress.
+    #[serde(default)]
+    pub countdown: Option<CountdownView>,
 }
 
 /// What the server says about a URL, plus where rdm would save it.
@@ -348,8 +395,25 @@ pub enum Request {
         key: String,
         value: serde_json::Value,
     },
+    /// After download `id` completes (`None`: after all downloads finish), do
+    /// `action` (`None` clears it). One-shot: it is cleared when it runs.
+    #[serde(rename = "actions.set_when_done")]
+    SetWhenDone {
+        #[serde(default)]
+        id: Option<ItemId>,
+        action: Option<WhenDone>,
+    },
     #[serde(rename = "actions.cancel_countdown")]
     CancelCountdown,
+    /// Run the counting-down action now.
+    #[serde(rename = "actions.run_countdown_now")]
+    RunCountdownNow,
+    /// Show the main window (tray, a second launch), optionally with Add URL open.
+    #[serde(rename = "ui.show")]
+    ShowUi {
+        #[serde(default)]
+        add_url: Option<String>,
+    },
     #[serde(rename = "host.quit")]
     Quit,
 }
@@ -423,13 +487,17 @@ pub enum Event {
         key: String,
         value: serde_json::Value,
     },
-    /// A completion action will run at `deadline_unix` unless cancelled.
-    Countdown {
-        action: String,
-        reason: String,
-        deadline_unix: i64,
-    },
+    /// A "when done" action will run at its deadline unless cancelled.
+    Countdown(CountdownView),
+    /// The countdown ended without running (cancelled) or its action has started.
     CountdownCancelled,
+    /// The "when all downloads finish" action changed.
+    WhenAllDone(Option<WhenDone>),
+    /// A client asked for the main window.
+    ShowUi {
+        #[serde(default)]
+        add_url: Option<String>,
+    },
     /// A download finished; the GUI decides whether to show the completion dialog.
     Finished {
         id: ItemId,

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use rdm_ipc::api::{
-    CategoryView, DetailView, Event, EventMsg, HostInfo, ItemId, ItemStatus, ItemView, Phase,
-    ProgressView, QueueId, QueueView, Snapshot,
+    CategoryView, CountdownView, DetailView, Event, EventMsg, HostInfo, ItemId, ItemStatus,
+    ItemView, Phase, ProgressView, QueueId, QueueView, Snapshot, WhenDone,
 };
 
 /// What the list shows (sidebar selection).
@@ -158,6 +158,10 @@ pub struct Store {
     pub detail: Option<DetailView>,
     pub queues: Vec<QueueView>,
     pub categories: Vec<CategoryView>,
+    /// Armed "when all downloads finish" action.
+    pub when_all_done: Option<WhenDone>,
+    /// A "when done" countdown in progress.
+    pub countdown: Option<CountdownView>,
     snapshot_seq: u64,
     view: Option<View>,
     sort: Option<Sort>,
@@ -191,6 +195,8 @@ impl Store {
         self.progress = s.progress.into_iter().map(|p| (p.id, p)).collect();
         self.queues = s.queues;
         self.categories = s.categories;
+        self.when_all_done = s.when_all_done;
+        self.countdown = s.countdown;
         self.ready = true;
         if let Some(View::Queue(q)) = &self.view
             && !self.queues.iter().any(|x| x.id == *q)
@@ -248,9 +254,11 @@ impl Store {
                 self.dirty = true;
             }
             Event::Resync => return true,
+            Event::Countdown(c) => self.countdown = Some(c.clone()),
+            Event::CountdownCancelled => self.countdown = None,
+            Event::WhenAllDone(a) => self.when_all_done = *a,
             Event::SettingChanged { .. }
-            | Event::Countdown { .. }
-            | Event::CountdownCancelled
+            | Event::ShowUi { .. }
             | Event::Finished { .. }
             | Event::Notice { .. }
             | Event::Quitting => {}
@@ -510,6 +518,7 @@ pub(crate) mod tests {
             queue: None,
             referer: None,
             speed_limit: None,
+            when_done: None,
         }
     }
 
@@ -537,6 +546,8 @@ pub(crate) mod tests {
             }],
             categories: vec![],
             progress: vec![],
+            when_all_done: None,
+            countdown: None,
         }
     }
 

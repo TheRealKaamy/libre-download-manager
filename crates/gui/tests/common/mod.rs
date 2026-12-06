@@ -119,6 +119,7 @@ pub fn item(id: i64, name: &str, status: ItemStatus, added: i64) -> ItemView {
         queue: Some(1),
         referer: None,
         speed_limit: None,
+        when_done: None,
     }
 }
 
@@ -150,6 +151,8 @@ pub fn snapshot(items: Vec<ItemView>, progress: Vec<ProgressView>) -> Snapshot {
         queues: vec![queue(1, "main", QueueKind::Download, true)],
         categories: vec![],
         progress,
+        when_all_done: None,
+        countdown: None,
     }
 }
 

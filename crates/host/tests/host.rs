@@ -31,13 +31,13 @@ fn host(dir: &std::path::Path) -> Arc<Host> {
     let c = Arc::new(Catalog::open_in_memory().unwrap());
     Host::start(
         c,
-        HostConfig {
-            default_dir: dir.to_path_buf(),
-            policy: Policy {
+        HostConfig::new(
+            dir.to_path_buf(),
+            Policy {
                 max_attempts: 1,
                 ..Policy::default()
             },
-        },
+        ),
     )
 }
 
@@ -856,5 +856,249 @@ async fn edited_address_is_checked_and_stored_like_a_new_one() {
         .await
         .unwrap_err();
     assert_eq!(edit.message, add.message);
+    cleanup(&dir);
+}
+
+// -- "when done" actions ----------------------------------------------------------
+
+type Ran = Arc<std::sync::Mutex<Vec<rdm_ipc::api::WhenDone>>>;
+
+/// A host whose power actions are recorded instead of run, with a short countdown.
+fn power_host(dir: &std::path::Path, countdown: Duration) -> (Arc<Host>, Ran) {
+    let ran: Ran = Arc::default();
+    let r2 = ran.clone();
+    let c = Arc::new(Catalog::open_in_memory().unwrap());
+    let h = Host::start(
+        c,
+        HostConfig {
+            power: Some(Arc::new(move |a| {
+                r2.lock().unwrap().push(a);
+                Ok(())
+            })),
+            countdown,
+            ..HostConfig::new(
+                dir.to_path_buf(),
+                Policy {
+                    max_attempts: 1,
+                    ..Policy::default()
+                },
+            )
+        },
+    );
+    (h, ran)
+}
+
+async fn snapshot(h: &Arc<Host>) -> rdm_ipc::api::Snapshot {
+    let Reply::Snapshot(s) = call(h, Request::List).await else {
+        panic!()
+    };
+    *s
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_after_a_download_counts_down_then_runs_once() {
+    use rdm_ipc::api::WhenDone;
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("after-item");
+    let (h, ran) = power_host(&dir, Duration::from_millis(300));
+    let mut rx = h.subscribe();
+    let id = add(&h, srv.url("/file/w.bin?size=512KiB&rate=1MB"), false, None).await;
+    call(
+        &h,
+        Request::SetWhenDone {
+            id: Some(id),
+            action: Some(WhenDone::Shutdown),
+        },
+    )
+    .await;
+    let s = snapshot(&h).await;
+    let it = s.items.iter().find(|i| i.id == id).unwrap();
+    assert_eq!(it.when_done, Some(WhenDone::Shutdown));
+    call(&h, Request::Start { ids: vec![id] }).await;
+    let Event::Countdown(c) = wait_for(&mut rx, |e| matches!(e, Event::Countdown(_))).await else {
+        unreachable!()
+    };
+    assert_eq!(c.action, WhenDone::Shutdown);
+    assert!(c.reason.contains("w.bin"), "{}", c.reason);
+    assert!(
+        ran.lock().unwrap().is_empty(),
+        "nothing runs before the countdown ends"
+    );
+    assert!(snapshot(&h).await.countdown.is_some());
+    wait_for(&mut rx, |e| matches!(e, Event::CountdownCancelled)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(*ran.lock().unwrap(), vec![WhenDone::Shutdown]);
+    // One-shot: cleared from the item, and nothing counts down any more.
+    let s = snapshot(&h).await;
+    assert_eq!(s.items.iter().find(|i| i.id == id).unwrap().when_done, None);
+    assert!(s.countdown.is_none());
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_countdown_does_nothing() {
+    use rdm_ipc::api::WhenDone;
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("after-cancel");
+    let (h, ran) = power_host(&dir, Duration::from_secs(30));
+    let mut rx = h.subscribe();
+    let id = add(&h, srv.url("/file/c.bin?size=64KiB"), false, None).await;
+    call(
+        &h,
+        Request::SetWhenDone {
+            id: None,
+            action: Some(WhenDone::Sleep),
+        },
+    )
+    .await;
+    assert_eq!(snapshot(&h).await.when_all_done, Some(WhenDone::Sleep));
+    call(&h, Request::Start { ids: vec![id] }).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Countdown(c) if c.action == WhenDone::Sleep),
+    )
+    .await;
+    assert_eq!(snapshot(&h).await.when_all_done, None, "armed once");
+    call(&h, Request::CancelCountdown).await;
+    wait_for(&mut rx, |e| matches!(e, Event::CountdownCancelled)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(ran.lock().unwrap().is_empty());
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn all_done_waits_for_every_download_and_the_queue() {
+    use rdm_ipc::api::{QueuePatch, WhenDone};
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("after-all");
+    let (h, ran) = power_host(&dir, Duration::from_secs(30));
+    let main = snapshot(&h)
+        .await
+        .queues
+        .iter()
+        .find(|q| q.name == "main")
+        .unwrap()
+        .id;
+    let mut rx = h.subscribe();
+    // A quick manual download and a queue of two slower ones.
+    let quick = add(&h, srv.url("/file/q.bin?size=64KiB"), false, None).await;
+    let a = add(
+        &h,
+        srv.url("/file/qa.bin?size=512KiB&rate=1MB"),
+        false,
+        Some(main),
+    )
+    .await;
+    let b = add(
+        &h,
+        srv.url("/file/qb.bin?size=512KiB&rate=1MB"),
+        false,
+        Some(main),
+    )
+    .await;
+    call(
+        &h,
+        Request::UpdateQueue {
+            id: main,
+            patch: QueuePatch {
+                max_parallel: Some(1),
+                ..QueuePatch::default()
+            },
+        },
+    )
+    .await;
+    call(
+        &h,
+        Request::SetWhenDone {
+            id: None,
+            action: Some(WhenDone::Hibernate),
+        },
+    )
+    .await;
+    call(&h, Request::StartQueue { id: main }).await;
+    call(&h, Request::Start { ids: vec![quick] }).await;
+    let ev = wait_for(&mut rx, |e| {
+        matches!(e, Event::Countdown(_) | Event::QueueChanged(_))
+            && !matches!(e, Event::QueueChanged(q) if q.running || q.id != main)
+    })
+    .await;
+    assert!(
+        matches!(ev, Event::QueueChanged(_)),
+        "the countdown must not start before the queue has finished: {ev:?}"
+    );
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Countdown(c) if c.action == WhenDone::Hibernate),
+    )
+    .await;
+    for id in [quick, a, b] {
+        assert_eq!(status(&h, id).await, ItemStatus::Completed);
+    }
+    call(&h, Request::RunCountdownNow).await;
+    wait_for(&mut rx, |e| matches!(e, Event::CountdownCancelled)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(*ran.lock().unwrap(), vec![WhenDone::Hibernate]);
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queue_runs_its_own_action_when_it_drains() {
+    use rdm_ipc::api::{QueuePatch, WhenDone};
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("after-queue");
+    let (h, ran) = power_host(&dir, Duration::from_millis(200));
+    let main = snapshot(&h)
+        .await
+        .queues
+        .iter()
+        .find(|q| q.name == "main")
+        .unwrap()
+        .id;
+    let mut rx = h.subscribe();
+    add(&h, srv.url("/file/qq.bin?size=64KiB"), false, Some(main)).await;
+    call(
+        &h,
+        Request::UpdateQueue {
+            id: main,
+            patch: QueuePatch {
+                actions: Some(serde_json::json!([{"kind": "shutdown", "force": true}])),
+                ..QueuePatch::default()
+            },
+        },
+    )
+    .await;
+    call(&h, Request::StartQueue { id: main }).await;
+    let Event::Countdown(c) = wait_for(&mut rx, |e| matches!(e, Event::Countdown(_))).await else {
+        unreachable!()
+    };
+    assert_eq!(c.action, WhenDone::ForceShutdown);
+    assert!(c.reason.contains("Main queue"), "{}", c.reason);
+    wait_for(&mut rx, |e| matches!(e, Event::CountdownCancelled)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(*ran.lock().unwrap(), vec![WhenDone::ForceShutdown]);
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_headless_host_refuses_power_actions() {
+    use rdm_ipc::api::WhenDone;
+    let dir = tmpdir("after-headless");
+    let h = host(&dir);
+    let r = h
+        .handle(Request::SetWhenDone {
+            id: None,
+            action: Some(WhenDone::Shutdown),
+        })
+        .await;
+    assert!(r.is_err());
+    // Quitting rdm needs no power backend.
+    call(
+        &h,
+        Request::SetWhenDone {
+            id: None,
+            action: Some(WhenDone::Exit),
+        },
+    )
+    .await;
     cleanup(&dir);
 }

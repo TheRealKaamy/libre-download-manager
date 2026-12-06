@@ -256,6 +256,24 @@ impl RdmApp {
                 self.act(Action::DeleteCompleted);
             }
             menu::separator(ui);
+            let armed = self.store.when_all_done;
+            menu::submenu(
+                ui,
+                Lead::Icon(icon::POWER),
+                "When all downloads finish",
+                |ui| {
+                    for (a, label) in fmt::WHEN_DONE_CHOICES {
+                        if item(ui, Lead::Radio(armed == a), label, None, true).clicked()
+                            && armed != a
+                        {
+                            self.act(Action::WhenAllDone(a));
+                        }
+                    }
+                    menu::separator(ui);
+                    menu::note(ui, "Runs once, after a 60-second countdown.");
+                },
+            );
+            menu::separator(ui);
             if item(
                 ui,
                 Lead::Icon(icon::SELECTION_ALL),
@@ -755,6 +773,38 @@ impl RdmApp {
                     parts.push(format!("{queued} queued"));
                     ui.add_space(theme::SP2);
                     ui.label(small(parts.join(", "), pal.text2));
+                    if let Some(a) = self.store.when_all_done {
+                        ui.add_space(theme::SP2);
+                        let r = ui
+                            .add(
+                                egui::Label::new(small(
+                                    format!(
+                                        "{}  Then: {}",
+                                        icon::POWER,
+                                        fmt::when_done(a).to_lowercase()
+                                    ),
+                                    pal.accent_a,
+                                ))
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_text("After all downloads finish (click to change)");
+                        egui::Popup::menu(&r).style(menu::style()).show(|ui| {
+                            for (c, label) in fmt::WHEN_DONE_CHOICES {
+                                if menu::item(
+                                    ui,
+                                    menu::Lead::Radio(Some(a) == c),
+                                    label,
+                                    None,
+                                    true,
+                                )
+                                .clicked()
+                                    && Some(a) != c
+                                {
+                                    self.act(Action::WhenAllDone(c));
+                                }
+                            }
+                        });
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(n) = self.notices.back() {
                             let c = match n.level {

@@ -152,6 +152,17 @@ fn scenes() -> Vec<(&'static str, Scene)> {
             h.get_by_label("Downloads").click();
             h.run();
         }),
+        ("menu-downloads-when-all", |h| {
+            push(rdm_ipc::api::Event::WhenAllDone(Some(
+                rdm_ipc::api::WhenDone::Shutdown,
+            )));
+            h.run();
+            h.get_by_label("Downloads").click();
+            h.run();
+            h.get_by_label("When all downloads finish").hover();
+            h.run();
+            h.run();
+        }),
         ("menu-view", |h| {
             h.get_by_label("View").click();
             h.run();
@@ -358,6 +369,16 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.get_by_label("Limits").click();
             h.run();
             h.get_by_label("Limit how much queues download").click();
+            h.run();
+        }),
+        ("dlg-countdown", |h| {
+            push(rdm_ipc::api::Event::Countdown(
+                rdm_ipc::api::CountdownView {
+                    action: rdm_ipc::api::WhenDone::Shutdown,
+                    reason: "All downloads finished".into(),
+                    deadline_unix: jiff::Timestamp::now().as_second() + 47,
+                },
+            ));
             h.run();
         }),
         ("dlg-complete", |h| {

@@ -331,7 +331,19 @@ impl RdmApp {
                     set_limit =
                         speed_limit_page(&mut page, &mut next, it.speed_limit, live_speed, active)
                 }
-                _ => when_done(&mut page, &mut next.on_done),
+                _ => {
+                    let finished = it.status == rdm_ipc::api::ItemStatus::Completed;
+                    if let Some(a) = when_done(&mut page, &mut next.on_done, it.when_done, finished)
+                    {
+                        app.request(
+                            Request::SetWhenDone {
+                                id: Some(it.id),
+                                action: a,
+                            },
+                            Pending::Other("Couldn't set that"),
+                        );
+                    }
+                }
             }
 
             // -- progress ---------------------------------------------------------
@@ -717,20 +729,42 @@ fn speed_limit_page(
     changed.then(|| on.then(|| u64::from(w.limit_amount) * UNITS[w.limit_unit.min(1)].1))
 }
 
-fn when_done(ui: &mut Ui, on_done: &mut OnDone) {
-    form::group(ui, "When this download finishes");
-    for (v, label) in [
-        (OnDone::ShowWindow, "Show the Download complete window"),
-        (OnDone::OpenFile, "Open the file"),
-        (OnDone::OpenFolder, "Open its folder"),
-        (OnDone::Nothing, "Do nothing"),
-    ] {
-        if form::radio(ui, *on_done == v, label).clicked() {
-            *on_done = v;
+/// The *When done* page: what this window does with the file, and what the
+/// computer does (kept by the host, so it applies with the window closed too).
+/// Returns a new computer action when the user picked one.
+fn when_done(
+    ui: &mut Ui,
+    on_done: &mut OnDone,
+    power: Option<rdm_ipc::api::WhenDone>,
+    finished: bool,
+) -> Option<Option<rdm_ipc::api::WhenDone>> {
+    let mut picked = None;
+    ui.columns(2, |cols| {
+        let ui = &mut cols[0];
+        form::group(ui, "When this download finishes");
+        for (v, label) in [
+            (OnDone::ShowWindow, "Show the Download complete window"),
+            (OnDone::OpenFile, "Open the file"),
+            (OnDone::OpenFolder, "Open its folder"),
+            (OnDone::Nothing, "Do nothing"),
+        ] {
+            if form::radio(ui, *on_done == v, label).clicked() {
+                *on_done = v;
+            }
         }
-    }
-    ui.add_space(theme::SP1);
-    form::hint(ui, 0.0, "Only for this download.");
+        let ui = &mut cols[1];
+        form::group(ui, "Then the computer");
+        ui.add_enabled_ui(!finished, |ui| {
+            for (a, label) in fmt::WHEN_DONE_CHOICES {
+                // "Do nothing" is taken by the left column.
+                let label = if a.is_none() { "Nothing else" } else { label };
+                if form::radio(ui, power == a, label).clicked() && power != a {
+                    picked = Some(a);
+                }
+            }
+        });
+    });
+    picked
 }
 
 /// Disk map tab: the grid plus a legend with byte counts.

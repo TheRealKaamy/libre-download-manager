@@ -23,9 +23,16 @@ pub const MAX_TOTAL_KEY: &str = "downloads.max_total";
 pub const MAX_CONNECTIONS_KEY: &str = "downloads.max_connections";
 pub const DEFAULT_DIR_KEY: &str = "downloads.default_dir";
 pub const QUOTA_KEY: &str = "quota";
+/// Hold off automatic sleep while downloading (host `main.rs`; default on).
+pub const KEEP_AWAKE_KEY: &str = "downloads.keep_awake";
 
 /// Keys the window reads when it opens.
-pub const LOADED_KEYS: [&str; 3] = [MAX_TOTAL_KEY, MAX_CONNECTIONS_KEY, QUOTA_KEY];
+pub const LOADED_KEYS: [&str; 4] = [
+    MAX_TOTAL_KEY,
+    MAX_CONNECTIONS_KEY,
+    QUOTA_KEY,
+    KEEP_AWAKE_KEY,
+];
 
 const PAGES: [(&str, &str); 4] = [
     (icon::SLIDERS_HORIZONTAL, "Interface"),
@@ -53,6 +60,7 @@ pub struct OptionsWin {
     /// 0 = MB, 1 = GB.
     pub quota_unit: usize,
     pub quota_hours: u32,
+    pub keep_awake: bool,
     /// Category edits not applied yet: (extensions, folder) per name.
     cats: Vec<(String, String, String)>,
     picking: Option<(PickFor, mpsc::Receiver<Option<PathBuf>>)>,
@@ -69,6 +77,7 @@ impl OptionsWin {
             quota_amount: 1,
             quota_unit: 1,
             quota_hours: 24,
+            keep_awake: true,
             cats: cat_rows(cats),
             picking: None,
         }
@@ -85,6 +94,11 @@ impl OptionsWin {
             MAX_CONNECTIONS_KEY => {
                 if let Some(n) = v.as_u64() {
                     self.max_conns = n.clamp(1, 32) as u32;
+                }
+            }
+            KEEP_AWAKE_KEY => {
+                if let Some(b) = v.as_bool() {
+                    self.keep_awake = b;
                 }
             }
             QUOTA_KEY => {
@@ -364,6 +378,19 @@ impl RdmApp {
         if total_changed {
             o.max_total = total;
         }
+        ui.add_space(theme::SP2);
+        let awake_changed = controls::checkbox(
+            ui,
+            &mut o.keep_awake,
+            "Keep the computer from sleeping while downloading",
+        )
+        .changed();
+        let keep_awake = o.keep_awake;
+        form::hint(
+            ui,
+            26.0,
+            "The screen can still turn off. Takes effect when a download starts or stops.",
+        );
         let dir = o.default_dir.trim().to_string();
         ui.add_space(theme::SP3);
         form::group(ui, "Windows");
@@ -407,6 +434,9 @@ impl RdmApp {
         }
         if total_changed {
             self.set(MAX_TOTAL_KEY, serde_json::json!(total));
+        }
+        if awake_changed {
+            self.set(KEEP_AWAKE_KEY, serde_json::json!(keep_awake));
         }
         if apply_dir {
             let cur = self.store.info.as_ref().map(|i| i.default_dir.clone());

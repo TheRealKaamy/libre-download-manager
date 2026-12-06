@@ -6,7 +6,7 @@
 use egui::{Align, Key, Layout, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use jiff::civil::{Date, Time};
-use rdm_ipc::api::{ItemId, QueueId, QueueKind, QueuePatch, QueueView, Request};
+use rdm_ipc::api::{ItemId, QueueId, QueueKind, QueuePatch, QueueView, Request, WhenDone};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{Pending, RdmApp};
@@ -34,6 +34,55 @@ pub enum Days {
     Daily,
     /// Monday is bit 0, Sunday is bit 6.
     Weekdays(u8),
+}
+
+/// The "when the queue finishes" choice in the queue's completion actions
+/// (`Vec<rdm_sched::actions::CompletionAction>` in its serde form).
+pub fn finish_action_of(actions: &serde_json::Value) -> Option<WhenDone> {
+    actions
+        .as_array()?
+        .iter()
+        .find_map(|a| match a.get("kind")?.as_str()? {
+            "shutdown" if a.get("force").and_then(|f| f.as_bool()) == Some(true) => {
+                Some(WhenDone::ForceShutdown)
+            }
+            "shutdown" => Some(WhenDone::Shutdown),
+            "sleep" => Some(WhenDone::Sleep),
+            "hibernate" => Some(WhenDone::Hibernate),
+            "exit_app" => Some(WhenDone::Exit),
+            _ => None,
+        })
+}
+
+/// `actions` with its "when the queue finishes" choice replaced by `a`; other
+/// actions (programs to run) are kept.
+pub fn with_finish_action(actions: &serde_json::Value, a: Option<WhenDone>) -> serde_json::Value {
+    let mut out: Vec<serde_json::Value> = actions
+        .as_array()
+        .map(|v| {
+            v.iter()
+                .filter(|x| {
+                    !matches!(
+                        x.get("kind").and_then(|k| k.as_str()),
+                        Some("shutdown" | "sleep" | "hibernate" | "exit_app")
+                    )
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let v = match a {
+        None => None,
+        Some(WhenDone::Exit) => Some(serde_json::json!({"kind": "exit_app"})),
+        Some(WhenDone::Sleep) => Some(serde_json::json!({"kind": "sleep"})),
+        Some(WhenDone::Hibernate) => Some(serde_json::json!({"kind": "hibernate"})),
+        Some(WhenDone::Shutdown) => Some(serde_json::json!({"kind": "shutdown", "force": false})),
+        Some(WhenDone::ForceShutdown) => {
+            Some(serde_json::json!({"kind": "shutdown", "force": true}))
+        }
+    };
+    out.extend(v);
+    serde_json::Value::Array(out)
 }
 
 pub fn schedule_of(q: &QueueView) -> Schedule {
@@ -116,6 +165,9 @@ impl RdmApp {
             }
             if let Some(s) = &patch.schedule {
                 q.schedule = s.clone();
+            }
+            if let Some(a) = &patch.actions {
+                q.actions = a.clone();
             }
         }
         self.request(
@@ -748,6 +800,37 @@ impl RdmApp {
             26.0,
             "Otherwise failed files go to the back of the queue.",
         );
+        ui.add_space(theme::SP2);
+        let finish = finish_action_of(&q.actions);
+        let mut new_finish: Option<Option<WhenDone>> = None;
+        let shown = fmt::WHEN_DONE_CHOICES
+            .iter()
+            .find(|(a, _)| *a == finish)
+            .map_or("Do nothing", |(_, l)| *l);
+        controls::row(ui, "When done", |ui| {
+            controls::dropdown(ui, "When the queue finishes", shown, 280.0, |ui| {
+                for (a, label) in fmt::WHEN_DONE_CHOICES {
+                    if crate::widgets::menu::item(
+                        ui,
+                        crate::widgets::menu::Lead::Radio(finish == a),
+                        label,
+                        None,
+                        true,
+                    )
+                    .clicked()
+                        && finish != a
+                    {
+                        new_finish = Some(a);
+                    }
+                }
+            });
+        });
+        form::hint(
+            ui,
+            controls::FACT_LABEL_W + theme::SP2,
+            "Only when the queue finishes by itself, not when it is stopped. Shutting \
+             down or sleeping waits 60 seconds so you can cancel.",
+        );
         let mut delete = false;
         if !q.builtin {
             ui.add_space(theme::SP4);
@@ -801,6 +884,15 @@ impl RdmApp {
                 },
             );
         }
+        if let Some(a) = new_finish {
+            self.patch_queue(
+                q.id,
+                QueuePatch {
+                    actions: Some(with_finish_action(&q.actions, a)),
+                    ..QueuePatch::default()
+                },
+            );
+        }
         if delete {
             if let Some(w) = self.queues_win.as_mut() {
                 w.confirm_delete = false;
@@ -819,6 +911,22 @@ const MARGIN_GAP: f32 = theme::SP5;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finish_action_round_trips_and_keeps_programs() {
+        let prog = serde_json::json!({"kind": "run_program", "program": "av", "args": []});
+        let base = serde_json::json!([prog.clone(), {"kind": "sleep"}]);
+        assert_eq!(finish_action_of(&base), Some(WhenDone::Sleep));
+        for a in WhenDone::ALL {
+            let v = with_finish_action(&base, Some(a));
+            assert_eq!(finish_action_of(&v), Some(a));
+            assert_eq!(v.as_array().unwrap()[0], prog);
+            assert_eq!(v.as_array().unwrap().len(), 2);
+        }
+        let none = with_finish_action(&base, None);
+        assert_eq!(none, serde_json::json!([prog]));
+        assert_eq!(finish_action_of(&serde_json::json!([])), None);
+    }
 
     #[test]
     fn schedule_json_shape() {

@@ -4,3 +4,4 @@
 //! one module.
 
 pub mod paths;
+pub mod power;

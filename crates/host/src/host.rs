@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tracing::{info, warn};
 use url::Url;
 
+use crate::after::{After, PowerFn};
 use crate::scheduler::{self, SyncNext, Timers};
 use crate::views::{self, LIST_SPANS};
 
@@ -39,12 +40,39 @@ pub const MAX_CONNECTIONS_KEY: &str = "downloads.max_connections";
 /// numbers smoothly in between).
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HostConfig {
     /// Fallback download folder.
     pub default_dir: PathBuf,
     /// Base policy for every download (site rules refine it).
     pub policy: Policy,
+    /// Shuts down / suspends the computer; `None` (headless, tests) refuses power
+    /// actions.
+    pub power: Option<PowerFn>,
+    /// Countdown before a "when done" action runs.
+    pub countdown: Duration,
+}
+
+impl HostConfig {
+    /// No power actions, the default countdown.
+    pub fn new(default_dir: PathBuf, policy: Policy) -> Self {
+        Self {
+            default_dir,
+            policy,
+            power: None,
+            countdown: crate::after::COUNTDOWN,
+        }
+    }
+}
+
+impl std::fmt::Debug for HostConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostConfig")
+            .field("default_dir", &self.default_dir)
+            .field("power", &self.power.is_some())
+            .field("countdown", &self.countdown)
+            .finish_non_exhaustive()
+    }
 }
 
 struct Session {
@@ -54,8 +82,8 @@ struct Session {
 
 pub struct Host {
     catalog: Arc<Catalog>,
-    manager: Arc<Manager>,
-    cfg: HostConfig,
+    pub(crate) manager: Arc<Manager>,
+    pub(crate) cfg: HostConfig,
     seq: AtomicU64,
     keys: AtomicU64,
     events: broadcast::Sender<EventMsg>,
@@ -71,6 +99,10 @@ pub struct Host {
     pub(crate) sched_wake: Notify,
     /// Next start time last published per queue (unix seconds).
     published_next: Mutex<HashMap<QueueId, Option<i64>>>,
+    pub(crate) after: Mutex<After>,
+    /// True while any download runs (sleep inhibitor, tray icon).
+    activity: watch::Sender<bool>,
+    quitting: AtomicBool,
 }
 
 impl std::fmt::Debug for Host {
@@ -81,7 +113,7 @@ impl std::fmt::Debug for Host {
     }
 }
 
-fn err(code: ErrorCode, m: impl Into<String>) -> ApiError {
+pub(crate) fn err(code: ErrorCode, m: impl Into<String>) -> ApiError {
     ApiError::new(code, m)
 }
 
@@ -109,7 +141,7 @@ fn not_found(what: &str, id: i64) -> ApiError {
     err(ErrorCode::NotFound, format!("no {what} with id {id}"))
 }
 
-type ApiResult<T> = Result<T, ApiError>;
+pub(crate) type ApiResult<T> = Result<T, ApiError>;
 
 impl Host {
     /// Create the host and start its background tasks (needs a tokio runtime).
@@ -159,6 +191,9 @@ impl Host {
             timers: Mutex::new(Timers::default()),
             sched_wake: Notify::new(),
             published_next: Mutex::new(HashMap::new()),
+            after: Mutex::new(After::default()),
+            activity: watch::channel(false).0,
+            quitting: AtomicBool::new(false),
         });
         tokio::spawn(manager_events(host.clone()));
         tokio::spawn(progress_fan_in(host.clone()));
@@ -183,7 +218,35 @@ impl Host {
         self.quit.notified().await;
     }
 
-    fn emit(&self, event: Event) {
+    /// Ask whoever runs the host to quit (resolves [`Host::quit_requested`]).
+    pub(crate) fn request_quit(&self) {
+        self.quit.notify_waiters();
+    }
+
+    /// True once [`Host::shutdown`] has begun.
+    pub fn is_quitting(&self) -> bool {
+        self.quitting.load(Ordering::SeqCst)
+    }
+
+    /// True while any download runs (for the sleep inhibitor and the tray icon).
+    pub fn activity(&self) -> watch::Receiver<bool> {
+        self.activity.subscribe()
+    }
+
+    fn update_activity(&self) {
+        let busy = !self.manager.handles().is_empty();
+        self.activity.send_if_modified(|v| {
+            let changed = *v != busy;
+            *v = busy;
+            changed
+        });
+    }
+
+    pub(crate) fn any_session(&self) -> bool {
+        self.sessions.lock().is_ok_and(|s| !s.is_empty())
+    }
+
+    pub(crate) fn emit(&self, event: Event) {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.events.send(EventMsg { seq, event });
     }
@@ -218,7 +281,13 @@ impl Host {
 
     /// Pause everything and wait (bounded) until downloads have committed.
     pub async fn shutdown(&self) {
+        self.quitting.store(true, Ordering::SeqCst);
         self.emit(Event::Quitting);
+        self.pause_everything().await;
+    }
+
+    /// Stop every queue and download and wait (bounded) for their commits.
+    pub(crate) async fn pause_everything(&self) {
         if let Ok(s) = self.sessions.lock() {
             for sess in s.values() {
                 let _ = sess.stop.send(true);
@@ -241,20 +310,18 @@ impl Host {
 
     // -- views ---------------------------------------------------------------------
 
-    fn item_view(&self, id: ItemId) -> ApiResult<Option<ItemView>> {
+    pub(crate) fn item_view(&self, id: ItemId) -> ApiResult<Option<ItemView>> {
         let Some(it) = self.catalog.item(id).map_err(internal)? else {
             return Ok(None);
         };
         let facts = self.catalog.item_facts().map_err(internal)?;
         let queues = self.catalog.item_queues().map_err(internal)?;
-        Ok(Some(views::item_view(
-            &it,
-            facts.get(&id),
-            queues.get(&id).copied(),
-        )))
+        let mut v = views::item_view(&it, facts.get(&id), queues.get(&id).copied());
+        v.when_done = self.when_done_of(id);
+        Ok(Some(v))
     }
 
-    fn emit_item(&self, id: ItemId) {
+    pub(crate) fn emit_item(&self, id: ItemId) {
         match self.item_view(id) {
             Ok(Some(v)) => self.emit(Event::ItemChanged(v)),
             Ok(None) => {}
@@ -388,7 +455,11 @@ impl Host {
             .items()
             .map_err(internal)?
             .iter()
-            .map(|it| views::item_view(it, facts.get(&it.id), queues_of.get(&it.id).copied()))
+            .map(|it| {
+                let mut v = views::item_view(it, facts.get(&it.id), queues_of.get(&it.id).copied());
+                v.when_done = self.when_done_of(it.id);
+                v
+            })
             .collect();
         let mut queues = Vec::new();
         for q in self.catalog.queues().map_err(internal)? {
@@ -414,6 +485,8 @@ impl Host {
             queues,
             categories,
             progress: self.live_progress(),
+            when_all_done: self.when_all_done(),
+            countdown: self.countdown(),
         })
     }
 
@@ -601,9 +674,23 @@ impl Host {
                 self.emit(Event::SettingChanged { key, value });
                 Ok(Reply::Ok)
             }
-            Request::CancelCountdown => Ok(Reply::Ok),
+            Request::SetWhenDone { id, action } => {
+                self.set_when_done(id, action).map(|_| Reply::Ok)
+            }
+            Request::CancelCountdown => {
+                self.end_countdown(false);
+                Ok(Reply::Ok)
+            }
+            Request::RunCountdownNow => {
+                self.end_countdown(true);
+                Ok(Reply::Ok)
+            }
+            Request::ShowUi { add_url } => {
+                self.emit(Event::ShowUi { add_url });
+                Ok(Reply::Ok)
+            }
             Request::Quit => {
-                self.quit.notify_waiters();
+                self.request_quit();
                 Ok(Reply::Ok)
             }
         }
@@ -775,7 +862,7 @@ impl Host {
         Ok(AddOutcome::Added(id))
     }
 
-    fn item(&self, id: ItemId) -> ApiResult<Item> {
+    pub(crate) fn item(&self, id: ItemId) -> ApiResult<Item> {
         self.catalog
             .item(id)
             .map_err(internal)?
@@ -840,6 +927,7 @@ impl Host {
             .ok()
             .and_then(|m| m.get(&id).copied());
         self.catalog.remove_item(id).map_err(internal)?;
+        self.forget_when_done(id);
         self.emit(Event::ItemRemoved(id));
         if let Some(q) = queue {
             self.emit_queue(q);
@@ -1002,11 +1090,15 @@ impl Host {
                             }
                             me.sched_wake.notify_one();
                         }
-                        None => me.emit(Event::Notice {
-                            level: NoticeLevel::Info,
-                            text: format!("Queue {} is done", views::queue_display_name(&name)),
-                            item: None,
-                        }),
+                        None => {
+                            let shown = views::queue_display_name(&name);
+                            me.emit(Event::Notice {
+                                level: NoticeLevel::Info,
+                                text: format!("Queue {shown} is done"),
+                                item: None,
+                            });
+                            me.queue_finished(shown, &sum.actions);
+                        }
                     }
                 }
                 Ok(_) => {}
@@ -1018,6 +1110,7 @@ impl Host {
             }
             me.emit_queue(id);
             me.sched_wake.notify_one();
+            me.check_all_done();
         });
         self.emit_queue(id);
         self.wake_progress.notify_one();
@@ -1133,6 +1226,7 @@ async fn manager_events(host: Arc<Host>) {
         match rx.recv().await {
             Ok(ManagerEvent::Started { id, .. }) => {
                 host.wake_progress.notify_one();
+                host.update_activity();
                 host.emit_item(id);
             }
             Ok(ManagerEvent::Active { id }) => host.emit_item(id),
@@ -1146,6 +1240,13 @@ async fn manager_events(host: Arc<Host>) {
                 // leaves the item live: its progress simply carries on.
                 if !replaced {
                     host.emit_idle(id);
+                }
+                host.update_activity();
+                let completed = matches!(done, Done::Finished(ItemOutcome::Completed, _));
+                if completed {
+                    // Cleared before the item is published, so no client sees an
+                    // action that is about to run.
+                    host.item_completed(id);
                 }
                 host.emit_item(id);
                 match done {
@@ -1161,6 +1262,9 @@ async fn manager_events(host: Arc<Host>) {
                         })
                     }
                     _ => {}
+                }
+                if !replaced {
+                    host.check_all_done();
                 }
             }
             Ok(ManagerEvent::Changed { id, queue }) => {

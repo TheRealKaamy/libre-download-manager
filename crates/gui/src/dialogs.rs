@@ -225,6 +225,7 @@ pub mod size {
     pub const DELETE: (f32, f32) = (480.0, 190.0);
     pub const COMPLETE: (f32, f32) = (540.0, 300.0);
     pub const PROPERTIES: (f32, f32) = (600.0, 540.0);
+    pub const COUNTDOWN: (f32, f32) = (460.0, 170.0);
 }
 
 /// Draw a dialog body; returns the window height it needs (content, gap, button
@@ -384,6 +385,7 @@ impl RdmApp {
             || !self.complete_wins.is_empty()
             || self.queues_win.is_some()
             || self.options_win.is_some()
+            || self.store.countdown.is_some()
     }
 
     /// Draw every open dialog. In [`WindowMode::Inline`] only the topmost one is
@@ -416,6 +418,10 @@ impl RdmApp {
         }
         for w in self.progress_wins.clone().into_iter().rev() {
             self.progress_dialog(ctx, &mut inline, w);
+        }
+        // Last, so it is drawn on top (inline) and rises above the others.
+        if self.store.countdown.is_some() {
+            self.countdown_dialog(ctx, &mut inline);
         }
         self.update_watch();
     }
@@ -906,6 +912,71 @@ impl RdmApp {
                 );
             }
         });
+    }
+
+    // -- Countdown -----------------------------------------------------------------
+
+    /// "The computer shuts down in 42 s" with Cancel (the default) and "now".
+    /// Closing the window cancels too: the safe answer when in doubt.
+    fn countdown_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
+        let Some(c) = self.store.countdown.clone() else {
+            return;
+        };
+        let title = fmt::when_done(c.action);
+        let spec = Spec::new("countdown", title, size::COUNTDOWN);
+        if self.countdown_seen != Some(c.deadline_unix) {
+            self.countdown_seen = Some(c.deadline_unix);
+            ctx.send_viewport_cmd_to(spec.id, ViewportCommand::Focus);
+            ctx.send_viewport_cmd_to(
+                spec.id,
+                ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical),
+            );
+        }
+        let left = (c.deadline_unix - jiff::Timestamp::now().as_second()).max(0);
+        self.window(ctx, inline, spec, |app, ui| {
+            let pal = theme::palette(ui.ctx());
+            let mut verdict: Option<bool> = None;
+            if close_requested(ui) || pressed(ui, Key::Enter) {
+                verdict = Some(false);
+            }
+            ui.spacing_mut().item_spacing.y = theme::SP1 + 2.0;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(icon::POWER)
+                        .size(theme::ICON_TOOL + 2.0)
+                        .color(pal.paused),
+                );
+                heading(ui, &format!("{} {left} s", fmt::countdown_lead(c.action)));
+            });
+            muted(ui, &format!("{}.", c.reason));
+            footer(ui, |ui| {
+                if controls::button(ui, "Cancel", Kind::Primary, true).clicked() {
+                    verdict = Some(false);
+                }
+                if controls::button(
+                    ui,
+                    &format!("{} now", fmt::when_done(c.action)),
+                    Kind::Secondary,
+                    true,
+                )
+                .clicked()
+                {
+                    verdict = Some(true);
+                }
+            });
+            match verdict {
+                Some(true) => {
+                    app.store.countdown = None;
+                    app.request(Request::RunCountdownNow, Pending::Other("Couldn't do that"));
+                }
+                Some(false) => {
+                    app.store.countdown = None;
+                    app.request(Request::CancelCountdown, Pending::Other("Couldn't cancel"));
+                }
+                None => {}
+            }
+        });
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
 
     // -- Download complete ---------------------------------------------------------
