@@ -411,20 +411,39 @@ pub fn group(ui: &mut Ui, text: &str) {
     ui.add_space(theme::SP1);
 }
 
-/// Secondary explanatory text under a control, indented by `indent`.
-pub fn hint(ui: &mut Ui, indent: f32, text: &str) {
+/// A short problem with what was typed (e.g. a bad date), under the control.
+pub fn problem(ui: &mut Ui, indent: f32, text: &str) {
     let pal = theme::palette(ui.ctx());
     ui.horizontal(|ui| {
         ui.add_space(indent);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(text)
-                    .size(theme::SMALL)
-                    .color(pal.text2),
-            )
-            .wrap(),
+        ui.label(
+            egui::RichText::new(text)
+                .size(theme::SMALL)
+                .color(pal.error),
         );
     });
+}
+
+/// A small "i" icon that explains the control next to it in a tooltip (the one
+/// way to explain things in the UI: no loose hint text). Keep `text` short and
+/// plain.
+pub fn info(ui: &mut Ui, text: &str) -> Response {
+    let pal = theme::palette(ui.ctx());
+    let r = ui.add(
+        egui::Label::new(
+            egui::RichText::new(egui_phosphor::regular::INFO)
+                .size(theme::ICON_SM)
+                .color(pal.text2),
+        )
+        .selectable(false)
+        .sense(Sense::hover()),
+    );
+    let t = text.to_string();
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("Info: {t}")));
+    r.on_hover_ui(|ui| {
+        ui.set_max_width(320.0);
+        ui.label(text);
+    })
 }
 
 /// A horizontal row as tall as a text field from the start, so short items
@@ -449,9 +468,13 @@ pub fn folder_row(
     text: &mut String,
     hint: &str,
     can_browse: bool,
+    info_text: Option<&str>,
 ) -> (Response, bool) {
     super::controls::row_with_id(ui, label, |ui, lid| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(t) = info_text {
+                info(ui, t);
+            }
             let browse = super::controls::button(
                 ui,
                 "Browse…",

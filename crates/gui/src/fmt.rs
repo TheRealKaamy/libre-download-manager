@@ -134,6 +134,20 @@ pub const WHEN_DONE_CHOICES: [(Option<rdm_ipc::api::WhenDone>, &str); 6] = {
     ]
 };
 
+/// `s` cut to at most `max` characters, with "…" in the middle (keeps the
+/// extension of a file name visible).
+pub fn middle_ellipsis(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max || max < 5 {
+        return s.to_string();
+    }
+    let tail = (max - 1) / 2;
+    let head = max - 1 - tail;
+    let start: String = s.chars().take(head).collect();
+    let end: String = s.chars().skip(n - tail).collect();
+    format!("{start}…{end}")
+}
+
 /// "Shut down", "Sleep", … (title case, for buttons and labels).
 pub fn when_done(a: rdm_ipc::api::WhenDone) -> &'static str {
     use rdm_ipc::api::WhenDone as W;
@@ -159,6 +173,14 @@ pub fn countdown_lead(a: rdm_ipc::api::WhenDone) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn middle_ellipsis_keeps_both_ends() {
+        assert_eq!(middle_ellipsis("short.zip", 32), "short.zip");
+        let m = middle_ellipsis("dataset-weather-2025.parquet.zip", 16);
+        assert_eq!(m.chars().count(), 16);
+        assert!(m.starts_with("dataset") && m.ends_with("t.zip") && m.contains('…'));
+    }
 
     #[test]
     fn sizes() {

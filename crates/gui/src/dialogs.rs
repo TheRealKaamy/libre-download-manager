@@ -723,6 +723,7 @@ impl RdmApp {
                 &mut f.dest_dir,
                 "folder",
                 can_browse,
+                None,
             );
             if browse {
                 f.picking = Some(pick_folder(&repaint, f.dest_dir.trim()));

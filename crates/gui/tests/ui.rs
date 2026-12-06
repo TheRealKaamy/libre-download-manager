@@ -628,9 +628,49 @@ fn shutdown_after_this_download_is_sent_to_the_host() {
     h.get_by_label("Shut down").click();
     h.run();
     assert!(f.sent().contains(&Request::SetWhenDone {
-        id: Some(3),
+        id: 3,
         action: Some(WhenDone::Shutdown),
     }));
+}
+
+#[test]
+fn setting_when_done_on_a_queue_moves_it_off_the_download() {
+    use rdm_gui::store::Holder;
+    use rdm_ipc::api::WhenDone;
+    let (mut h, f) = harness(three());
+    h.state_mut().act(rdm_gui::Action::SetWhenDone(
+        Holder::Item(3),
+        Some(WhenDone::Sleep),
+    ));
+    h.run();
+    h.step(); // actions run at the end of a frame; draw once more
+    let armed = h.state().store().armed().unwrap();
+    assert_eq!(
+        (armed.holder, armed.action),
+        (Holder::Item(3), WhenDone::Sleep)
+    );
+    // The chip in the status strip names where it is set.
+    h.get(egui_kittest::kittest::by().predicate(|n| {
+        let has = |t: Option<String>| t.is_some_and(|v| v.contains("Sleep after"));
+        has(n.value()) || has(n.label())
+    }));
+    h.state_mut().act(rdm_gui::Action::SetWhenDone(
+        Holder::Queue(1),
+        Some(WhenDone::Shutdown),
+    ));
+    h.run();
+    let armed = h.state().store().armed().unwrap();
+    assert_eq!(armed.holder, Holder::Queue(1));
+    assert_eq!(
+        h.state().store().items[&3].when_done,
+        None,
+        "moved, not doubled"
+    );
+    assert!(
+        f.sent()
+            .iter()
+            .any(|r| matches!(r, Request::UpdateQueue { id: 1, .. }))
+    );
 }
 
 #[test]

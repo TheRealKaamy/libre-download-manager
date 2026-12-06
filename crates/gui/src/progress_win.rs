@@ -333,15 +333,12 @@ impl RdmApp {
                 }
                 _ => {
                     let finished = it.status == rdm_ipc::api::ItemStatus::Completed;
-                    if let Some(a) = when_done(&mut page, &mut next.on_done, it.when_done, finished)
+                    let holder = crate::store::Holder::Item(it.id);
+                    let tip = crate::queues_win::when_done_tip(app.store.armed(), holder);
+                    if let Some(a) =
+                        when_done(&mut page, &mut next.on_done, it.when_done, finished, &tip)
                     {
-                        app.request(
-                            Request::SetWhenDone {
-                                id: Some(it.id),
-                                action: a,
-                            },
-                            Pending::Other("Couldn't set that"),
-                        );
+                        app.set_when_done(holder, a);
                     }
                 }
             }
@@ -686,7 +683,6 @@ fn speed_limit_page(
             changed = true;
         }
     });
-    form::hint(ui, 26.0, "Only this download is affected.");
     ui.add_space(theme::SP2);
     let mut pick: Option<(u32, usize)> = None;
     form::line(ui, |ui| {
@@ -737,6 +733,7 @@ fn when_done(
     on_done: &mut OnDone,
     power: Option<rdm_ipc::api::WhenDone>,
     finished: bool,
+    tip: &str,
 ) -> Option<Option<rdm_ipc::api::WhenDone>> {
     let mut picked = None;
     ui.columns(2, |cols| {
@@ -753,7 +750,10 @@ fn when_done(
             }
         }
         let ui = &mut cols[1];
-        form::group(ui, "Then the computer");
+        ui.horizontal(|ui| {
+            form::group(ui, "Then the computer");
+            form::info(ui, tip);
+        });
         ui.add_enabled_ui(!finished, |ui| {
             for (a, label) in fmt::WHEN_DONE_CHOICES {
                 // "Do nothing" is taken by the left column.

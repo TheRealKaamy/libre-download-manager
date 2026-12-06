@@ -1,8 +1,12 @@
-//! "When done" actions: after one
-//! download completes, after a queue drains, or after everything has finished,
-//! exit rdm or shut down / sleep / hibernate the computer. Every action runs after a
-//! cancelable countdown ([`Event::Countdown`]); a host without a power backend
-//! (headless) refuses power actions.
+//! "When done" actions: after a queue finishes (a queue setting, kept for every
+//! run) or after one download completes (one time), quit rdm, or shut down, sleep
+//! or hibernate the computer.
+//!
+//! **One at a time**: at most one queue or download holds such
+//! an action; setting one clears the others, so two of them can never contradict
+//! each other (the GUI asks before moving it). Every action runs after a cancelable
+//! countdown ([`Event::Countdown`]); a host without a power backend (headless)
+//! refuses power actions.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,11 +34,40 @@ enum Verdict {
 
 #[derive(Default)]
 pub(crate) struct After {
-    /// One-shot actions after a download completes.
+    /// One-shot actions after a download completes (at most one entry).
     items: HashMap<ItemId, WhenDone>,
-    /// One-shot action after nothing runs any more.
-    all: Option<WhenDone>,
     countdown: Option<(CountdownView, watch::Sender<Option<Verdict>>)>,
+}
+
+/// Queue completion kinds that are "when done" actions (the one-at-a-time ones).
+const EXCLUSIVE_KINDS: [&str; 4] = ["shutdown", "sleep", "hibernate", "exit_app"];
+
+/// True when a queue's actions JSON holds a power or exit action.
+pub(crate) fn has_exclusive(actions_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(actions_json)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .is_some_and(|a| {
+            a.iter().any(|x| {
+                x.get("kind")
+                    .and_then(|k| k.as_str())
+                    .is_some_and(|k| EXCLUSIVE_KINDS.contains(&k))
+            })
+        })
+}
+
+/// The actions JSON without power/exit actions (programs to run stay).
+fn without_exclusive(actions_json: &str) -> String {
+    let v: Vec<serde_json::Value> = serde_json::from_str(actions_json).unwrap_or_default();
+    let kept: Vec<serde_json::Value> = v
+        .into_iter()
+        .filter(|x| {
+            !x.get("kind")
+                .and_then(|k| k.as_str())
+                .is_some_and(|k| EXCLUSIVE_KINDS.contains(&k))
+        })
+        .collect();
+    serde_json::Value::Array(kept).to_string()
 }
 
 /// User-facing words for an action ("shut down the computer").
@@ -75,10 +108,6 @@ impl Host {
         self.after.lock().ok()?.items.get(&id).copied()
     }
 
-    pub(crate) fn when_all_done(&self) -> Option<WhenDone> {
-        self.after.lock().ok()?.all
-    }
-
     pub(crate) fn countdown(&self) -> Option<CountdownView> {
         self.after
             .lock()
@@ -99,34 +128,72 @@ impl Host {
         Ok(())
     }
 
-    /// `actions.set_when_done`.
-    pub(crate) fn set_when_done(&self, id: Option<ItemId>, a: Option<WhenDone>) -> ApiResult<()> {
+    pub(crate) fn check_supported_pub(&self, a: Option<WhenDone>) -> ApiResult<()> {
+        self.check_supported(a)
+    }
+
+    /// `actions.set_when_done`: the download's one-shot action. Setting one takes it
+    /// away from any other download or queue.
+    pub(crate) fn set_when_done(&self, id: ItemId, a: Option<WhenDone>) -> ApiResult<()> {
         self.check_supported(a)?;
-        match id {
-            Some(id) => {
-                let it = self.item(id)?;
-                if a.is_some() && it.status == rdm_catalog::queues::ItemStatus::Completed {
-                    return Err(err(
-                        ErrorCode::InvalidRequest,
-                        "this download has already finished",
-                    ));
+        let it = self.item(id)?;
+        if a.is_some() && it.status == rdm_catalog::queues::ItemStatus::Completed {
+            return Err(err(
+                ErrorCode::InvalidRequest,
+                "this download has already finished",
+            ));
+        }
+        if a.is_some() {
+            self.clear_when_done_except(Some(id), None);
+        }
+        if let Ok(mut s) = self.after.lock() {
+            match a {
+                Some(a) => s.items.insert(id, a),
+                None => s.items.remove(&id),
+            };
+        }
+        self.emit_item(id);
+        Ok(())
+    }
+
+    /// Take the "when done" action away from every download except `keep_item` and
+    /// every queue except `keep_queue` (the one-at-a-time rule).
+    pub(crate) fn clear_when_done_except(
+        &self,
+        keep_item: Option<ItemId>,
+        keep_queue: Option<rdm_ipc::api::QueueId>,
+    ) {
+        let cleared: Vec<ItemId> = match self.after.lock() {
+            Ok(mut s) => {
+                let ids: Vec<ItemId> = s
+                    .items
+                    .keys()
+                    .copied()
+                    .filter(|i| Some(*i) != keep_item)
+                    .collect();
+                for i in &ids {
+                    s.items.remove(i);
                 }
-                if let Ok(mut s) = self.after.lock() {
-                    match a {
-                        Some(a) => s.items.insert(id, a),
-                        None => s.items.remove(&id),
-                    };
-                }
-                self.emit_item(id);
+                ids
             }
-            None => {
-                if let Ok(mut s) = self.after.lock() {
-                    s.all = a;
-                }
-                self.emit(Event::WhenAllDone(a));
+            Err(_) => Vec::new(),
+        };
+        for i in cleared {
+            self.emit_item(i);
+        }
+        let Ok(rows) = self.catalog().queues() else {
+            return;
+        };
+        for mut q in rows {
+            if Some(q.id) == keep_queue || !has_exclusive(&q.actions_json) {
+                continue;
+            }
+            q.actions_json = without_exclusive(&q.actions_json);
+            match self.catalog().update_queue(&q) {
+                Ok(()) => self.emit_queue(q.id),
+                Err(e) => warn!(queue = q.id, %e, "could not clear the queue's action"),
             }
         }
-        Ok(())
     }
 
     /// The download was removed from the list: forget its action.
@@ -147,19 +214,6 @@ impl Host {
                 .map(|v| v.name)
                 .unwrap_or_else(|| "The download".into());
             self.begin_countdown(a, format!("{name} finished"));
-        }
-    }
-
-    /// Something stopped running: if nothing runs any more, the "when all
-    /// downloads finish" action starts.
-    pub(crate) fn check_all_done(self: &Arc<Self>) {
-        if !self.manager.handles().is_empty() || self.any_session() {
-            return;
-        }
-        let a = self.after.lock().ok().and_then(|mut s| s.all.take());
-        if let Some(a) = a {
-            self.emit(Event::WhenAllDone(None));
-            self.begin_countdown(a, "All downloads finished".into());
         }
     }
 
@@ -303,6 +357,16 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(v[4], CompletionAction::Shutdown { force: true });
+    }
+
+    #[test]
+    fn exclusive_kinds_are_found_and_stripped() {
+        let j = r#"[{"kind":"run_program","program":"x","args":[]},{"kind":"sleep"}]"#;
+        assert!(has_exclusive(j));
+        let s = without_exclusive(j);
+        assert!(!has_exclusive(&s));
+        assert!(s.contains("run_program"));
+        assert!(!has_exclusive("[]"));
     }
 
     #[test]

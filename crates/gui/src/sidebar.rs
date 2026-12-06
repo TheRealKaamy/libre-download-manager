@@ -130,6 +130,12 @@ impl RdmApp {
                     {
                         self.act(Action::StartQueue(id));
                     }
+                    menu::submenu(
+                        ui,
+                        Lead::Icon(icon::POWER),
+                        "When the queue finishes",
+                        |ui| self.when_done_items(ui, crate::store::Holder::Queue(id)),
+                    );
                     menu::separator(ui);
                     if menu::item(
                         ui,

@@ -876,6 +876,14 @@ impl RdmApp {
         {
             self.act(Action::ShowProgress(id));
         }
+        if !finished {
+            menu::submenu(
+                ui,
+                Lead::Icon(icon::POWER),
+                "When this download finishes",
+                |ui| self.when_done_items(ui, crate::store::Holder::Item(id)),
+            );
+        }
         if menu::item(ui, Lead::Icon(icon::COPY), "Copy address", None, true).clicked() {
             self.act(Action::CopyUrl(id));
         }

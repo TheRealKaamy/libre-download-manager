@@ -16,8 +16,6 @@ pub enum TrayCmd {
     AddUrl,
     AddMany,
     PauseAll,
-    /// Index into [`TrayState::choices`].
-    WhenAllDone(usize),
     Quit,
 }
 
@@ -26,9 +24,6 @@ pub enum TrayCmd {
 pub struct TrayState {
     /// Downloads transferring now (icon and tooltip).
     pub downloading: usize,
-    /// Labels of the "when all downloads finish" choices; index 0 = do nothing.
-    pub choices: Vec<String>,
-    pub when_all_done: usize,
 }
 
 pub type OnCmd = Arc<dyn Fn(TrayCmd) + Send + Sync>;
@@ -148,7 +143,7 @@ fn in_arrow(x: f32, y: f32) -> bool {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use ksni::menu::{RadioGroup, RadioItem, StandardItem, SubMenu};
+    use ksni::menu::StandardItem;
     use ksni::{Icon, MenuItem, ToolTip};
 
     use super::{OnCmd, TrayCmd, TrayState, icon_argb};
@@ -206,34 +201,12 @@ mod linux {
         }
 
         fn menu(&self) -> Vec<MenuItem<Self>> {
-            let choices = self
-                .state
-                .choices
-                .iter()
-                .map(|c| RadioItem {
-                    label: c.clone(),
-                    ..Default::default()
-                })
-                .collect();
             vec![
                 item("Open rdm", TrayCmd::Open),
                 item("Add URL…", TrayCmd::AddUrl),
                 item("Add many downloads…", TrayCmd::AddMany),
                 MenuItem::Separator,
                 item("Stop all downloads", TrayCmd::PauseAll),
-                SubMenu {
-                    label: "When all downloads finish".into(),
-                    submenu: vec![
-                        RadioGroup {
-                            selected: self.state.when_all_done,
-                            select: Box::new(|t: &mut Sni, i| (t.on)(TrayCmd::WhenAllDone(i))),
-                            options: choices,
-                        }
-                        .into(),
-                    ],
-                    ..Default::default()
-                }
-                .into(),
                 MenuItem::Separator,
                 item("Quit", TrayCmd::Quit),
             ]

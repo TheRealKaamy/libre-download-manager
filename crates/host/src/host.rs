@@ -242,10 +242,6 @@ impl Host {
         });
     }
 
-    pub(crate) fn any_session(&self) -> bool {
-        self.sessions.lock().is_ok_and(|s| !s.is_empty())
-    }
-
     pub(crate) fn emit(&self, event: Event) {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.events.send(EventMsg { seq, event });
@@ -430,7 +426,7 @@ impl Host {
         )))
     }
 
-    fn emit_queue(&self, id: QueueId) {
+    pub(crate) fn emit_queue(&self, id: QueueId) {
         match self.queue_view(id) {
             Ok(Some(v)) => self.emit(Event::QueueChanged(v)),
             Ok(None) => self.emit(Event::QueueRemoved(id)),
@@ -490,7 +486,6 @@ impl Host {
             queues,
             categories,
             progress: self.live_progress(),
-            when_all_done: self.when_all_done(),
             countdown: self.countdown(),
         })
     }
@@ -1115,7 +1110,6 @@ impl Host {
             }
             me.emit_queue(id);
             me.sched_wake.notify_one();
-            me.check_all_done();
         });
         self.emit_queue(id);
         self.wake_progress.notify_one();
@@ -1175,8 +1169,18 @@ impl Host {
         if let Some(s) = p.schedule {
             row.schedule_json = s.map(|v| v.to_string());
         }
+        let mut takes_when_done = false;
         if let Some(a) = p.actions {
             row.actions_json = a.to_string();
+            takes_when_done = crate::after::has_exclusive(&row.actions_json);
+            if takes_when_done {
+                let a: Option<rdm_ipc::api::WhenDone> = serde_json::from_str::<
+                    Vec<rdm_sched::actions::CompletionAction>,
+                >(&row.actions_json)
+                .ok()
+                .and_then(|v| crate::after::from_plan(&rdm_sched::actions::plan(&v)).0);
+                self.check_supported_pub(a)?;
+            }
         }
         if let Some(s) = &row.schedule_json
             && serde_json::from_str::<rdm_sched::schedule::Schedule>(s).is_err()
@@ -1184,6 +1188,10 @@ impl Host {
             return Err(err(ErrorCode::InvalidRequest, "not a valid schedule"));
         }
         self.catalog.update_queue(&row).map_err(internal)?;
+        if takes_when_done {
+            // One "when done" action at a time: this queue now holds it.
+            self.clear_when_done_except(None, Some(id));
+        }
         self.emit_queue(id);
         self.sched_wake.notify_one();
         Ok(())
@@ -1267,9 +1275,6 @@ async fn manager_events(host: Arc<Host>) {
                         })
                     }
                     _ => {}
-                }
-                if !replaced {
-                    host.check_all_done();
                 }
             }
             Ok(ManagerEvent::Changed { id, queue }) => {

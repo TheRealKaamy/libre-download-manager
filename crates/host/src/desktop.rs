@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
-use rdm_ipc::api::{Event, NoticeLevel, Request, WhenDone};
+use rdm_ipc::api::{Event, NoticeLevel, Request};
 use rdm_platform::tray::{Tray, TrayCmd, TrayState};
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
@@ -25,23 +25,6 @@ pub enum UiMsg {
     },
     /// The host is quitting.
     Quit,
-}
-
-/// "When all downloads finish" choices in tray order (index 0: nothing).
-pub const CHOICES: [(Option<WhenDone>, &str); 6] = [
-    (None, "Do nothing"),
-    (Some(WhenDone::Exit), "Quit rdm"),
-    (Some(WhenDone::Sleep), "Sleep"),
-    (Some(WhenDone::Hibernate), "Hibernate"),
-    (Some(WhenDone::Shutdown), "Shut down"),
-    (
-        Some(WhenDone::ForceShutdown),
-        "Shut down, even if programs object",
-    ),
-];
-
-fn choice_index(a: Option<WhenDone>) -> usize {
-    CHOICES.iter().position(|(c, _)| *c == a).unwrap_or(0)
 }
 
 async fn notify(summary: &str, body: &str) {
@@ -111,10 +94,6 @@ fn on_tray(host: &Arc<Host>, cmd: TrayCmd) {
             batch: true,
         },
         TrayCmd::PauseAll => Request::PauseAll,
-        TrayCmd::WhenAllDone(i) => Request::SetWhenDone {
-            id: None,
-            action: CHOICES.get(i).and_then(|(a, _)| *a),
-        },
         TrayCmd::Quit => Request::Quit,
     };
     let h = host.clone();
@@ -130,8 +109,6 @@ fn on_tray(host: &Arc<Host>, cmd: TrayCmd) {
 pub async fn start_tray(host: Arc<Host>) -> Option<Arc<Tray>> {
     let state = TrayState {
         downloading: host.manager().handles().len(),
-        choices: CHOICES.iter().map(|(_, l)| (*l).to_string()).collect(),
-        when_all_done: choice_index(host.snapshot().ok().and_then(|s| s.when_all_done)),
     };
     let h = host.clone();
     let tray = match rdm_platform::tray::spawn(state, Arc::new(move |c| on_tray(&h, c))).await {
@@ -152,9 +129,6 @@ pub async fn start_tray(host: Arc<Host>) -> Option<Arc<Tray>> {
                 Err(broadcast::error::RecvError::Closed) => return,
             };
             match ev {
-                Event::WhenAllDone(a) => {
-                    t2.update(move |s| s.when_all_done = choice_index(a)).await;
-                }
                 Event::Progress(_) | Event::Idle(_) | Event::ItemChanged(_) => {
                     let n = host.manager().handles().len();
                     if n != shown {

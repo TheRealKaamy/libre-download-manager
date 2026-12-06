@@ -906,7 +906,7 @@ async fn shutdown_after_a_download_counts_down_then_runs_once() {
     call(
         &h,
         Request::SetWhenDone {
-            id: Some(id),
+            id,
             action: Some(WhenDone::Shutdown),
         },
     )
@@ -946,19 +946,17 @@ async fn a_cancelled_countdown_does_nothing() {
     call(
         &h,
         Request::SetWhenDone {
-            id: None,
+            id,
             action: Some(WhenDone::Sleep),
         },
     )
     .await;
-    assert_eq!(snapshot(&h).await.when_all_done, Some(WhenDone::Sleep));
     call(&h, Request::Start { ids: vec![id] }).await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::Countdown(c) if c.action == WhenDone::Sleep),
     )
     .await;
-    assert_eq!(snapshot(&h).await.when_all_done, None, "armed once");
     call(&h, Request::CancelCountdown).await;
     wait_for(&mut rx, |e| matches!(e, Event::CountdownCancelled)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -967,11 +965,10 @@ async fn a_cancelled_countdown_does_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn all_done_waits_for_every_download_and_the_queue() {
+async fn only_one_download_or_queue_holds_the_action() {
     use rdm_ipc::api::{QueuePatch, WhenDone};
-    let srv = TestServer::start().await.unwrap();
-    let dir = tmpdir("after-all");
-    let (h, ran) = power_host(&dir, Duration::from_secs(30));
+    let dir = tmpdir("after-one");
+    let (h, _ran) = power_host(&dir, Duration::from_secs(30));
     let main = snapshot(&h)
         .await
         .queues
@@ -979,65 +976,42 @@ async fn all_done_waits_for_every_download_and_the_queue() {
         .find(|q| q.name == "main")
         .unwrap()
         .id;
-    let mut rx = h.subscribe();
-    // A quick manual download and a queue of two slower ones.
-    let quick = add(&h, srv.url("/file/q.bin?size=64KiB"), false, None).await;
-    let a = add(
-        &h,
-        srv.url("/file/qa.bin?size=512KiB&rate=1MB"),
-        false,
-        Some(main),
-    )
-    .await;
-    let b = add(
-        &h,
-        srv.url("/file/qb.bin?size=512KiB&rate=1MB"),
-        false,
-        Some(main),
-    )
-    .await;
+    let a = add(&h, "http://127.0.0.1:9/a.bin".into(), false, None).await;
+    let b = add(&h, "http://127.0.0.1:9/b.bin".into(), false, None).await;
+    let set = |id, action| Request::SetWhenDone { id, action };
+    call(&h, set(a, Some(WhenDone::Sleep))).await;
+    call(&h, set(b, Some(WhenDone::Shutdown))).await;
+    let s = snapshot(&h).await;
+    let wd = |id: i64| s.items.iter().find(|i| i.id == id).unwrap().when_done;
+    assert_eq!(
+        (wd(a), wd(b)),
+        (None, Some(WhenDone::Shutdown)),
+        "moved to b"
+    );
+    // A queue taking it clears the download's; programs in the queue stay.
+    let prog = serde_json::json!({"kind": "run_program", "program": "true", "args": []});
     call(
         &h,
         Request::UpdateQueue {
             id: main,
             patch: QueuePatch {
-                max_parallel: Some(1),
+                actions: Some(serde_json::json!([prog.clone(), {"kind": "hibernate"}])),
                 ..QueuePatch::default()
             },
         },
     )
     .await;
-    call(
-        &h,
-        Request::SetWhenDone {
-            id: None,
-            action: Some(WhenDone::Hibernate),
-        },
-    )
-    .await;
-    call(&h, Request::StartQueue { id: main }).await;
-    call(&h, Request::Start { ids: vec![quick] }).await;
-    let ev = wait_for(&mut rx, |e| {
-        matches!(e, Event::Countdown(_) | Event::QueueChanged(_))
-            && !matches!(e, Event::QueueChanged(q) if q.running || q.id != main)
-    })
-    .await;
-    assert!(
-        matches!(ev, Event::QueueChanged(_)),
-        "the countdown must not start before the queue has finished: {ev:?}"
+    let s = snapshot(&h).await;
+    assert_eq!(s.items.iter().find(|i| i.id == b).unwrap().when_done, None);
+    // And a download taking it back clears the queue's.
+    call(&h, set(a, Some(WhenDone::Exit))).await;
+    let s = snapshot(&h).await;
+    let q = s.queues.iter().find(|q| q.id == main).unwrap();
+    assert_eq!(q.actions, serde_json::json!([prog]));
+    assert_eq!(
+        s.items.iter().find(|i| i.id == a).unwrap().when_done,
+        Some(WhenDone::Exit)
     );
-    wait_for(
-        &mut rx,
-        |e| matches!(e, Event::Countdown(c) if c.action == WhenDone::Hibernate),
-    )
-    .await;
-    for id in [quick, a, b] {
-        assert_eq!(status(&h, id).await, ItemStatus::Completed);
-    }
-    call(&h, Request::RunCountdownNow).await;
-    wait_for(&mut rx, |e| matches!(e, Event::CountdownCancelled)).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(*ran.lock().unwrap(), vec![WhenDone::Hibernate]);
     cleanup(&dir);
 }
 
@@ -1084,9 +1058,10 @@ async fn a_headless_host_refuses_power_actions() {
     use rdm_ipc::api::WhenDone;
     let dir = tmpdir("after-headless");
     let h = host(&dir);
+    let id = add(&h, "http://127.0.0.1:9/h.bin".into(), false, None).await;
     let r = h
         .handle(Request::SetWhenDone {
-            id: None,
+            id,
             action: Some(WhenDone::Shutdown),
         })
         .await;
@@ -1095,7 +1070,7 @@ async fn a_headless_host_refuses_power_actions() {
     call(
         &h,
         Request::SetWhenDone {
-            id: None,
+            id,
             action: Some(WhenDone::Exit),
         },
     )
@@ -1157,14 +1132,4 @@ async fn one_host_per_state_folder_and_requests_over_the_socket() {
     drop(lock);
     assert!(matches!(instance::claim(&dir).unwrap(), Claim::Host(_)));
     cleanup(&dir);
-}
-
-#[test]
-fn tray_choices_match_the_window_menus() {
-    let tray: Vec<_> = rdm_host::desktop::CHOICES.iter().map(|(a, _)| *a).collect();
-    let gui: Vec<_> = rdm_gui::fmt::WHEN_DONE_CHOICES
-        .iter()
-        .map(|(a, _)| *a)
-        .collect();
-    assert_eq!(tray, gui);
 }

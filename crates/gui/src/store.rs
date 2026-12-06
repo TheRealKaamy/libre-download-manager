@@ -158,8 +158,6 @@ pub struct Store {
     pub detail: Option<DetailView>,
     pub queues: Vec<QueueView>,
     pub categories: Vec<CategoryView>,
-    /// Armed "when all downloads finish" action.
-    pub when_all_done: Option<WhenDone>,
     /// A "when done" countdown in progress.
     pub countdown: Option<CountdownView>,
     snapshot_seq: u64,
@@ -175,7 +173,48 @@ pub struct Store {
     pub generation: u64,
 }
 
+/// Who holds the one "when done" action (a download or a queue).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder {
+    Item(ItemId),
+    Queue(rdm_ipc::api::QueueId),
+}
+
+/// The armed "when done" action and where it is set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Armed {
+    pub action: WhenDone,
+    pub holder: Holder,
+    /// `the queue "main"` or `"file.zip"`, for sentences (long names shortened).
+    pub what: String,
+}
+
 impl Store {
+    /// The "when done" action, if one is set (the host keeps at most one).
+    pub fn armed(&self) -> Option<Armed> {
+        if let Some(q) = self
+            .queues
+            .iter()
+            .find_map(|q| crate::queues_win::finish_action_of(&q.actions).map(|a| (q, a)))
+        {
+            return Some(Armed {
+                action: q.1,
+                holder: Holder::Queue(q.0.id),
+                what: format!(
+                    "the queue “{}”",
+                    crate::sidebar::display_queue_name(&q.0.name)
+                ),
+            });
+        }
+        self.items.values().find_map(|i| {
+            i.when_done.map(|a| Armed {
+                action: a,
+                holder: Holder::Item(i.id),
+                what: format!("“{}”", crate::fmt::middle_ellipsis(&i.name, 32)),
+            })
+        })
+    }
+
     pub fn new() -> Self {
         Self {
             view: Some(View::All),
@@ -195,7 +234,6 @@ impl Store {
         self.progress = s.progress.into_iter().map(|p| (p.id, p)).collect();
         self.queues = s.queues;
         self.categories = s.categories;
-        self.when_all_done = s.when_all_done;
         self.countdown = s.countdown;
         self.ready = true;
         if let Some(View::Queue(q)) = &self.view
@@ -256,7 +294,6 @@ impl Store {
             Event::Resync => return true,
             Event::Countdown(c) => self.countdown = Some(c.clone()),
             Event::CountdownCancelled => self.countdown = None,
-            Event::WhenAllDone(a) => self.when_all_done = *a,
             Event::SettingChanged { .. }
             | Event::ShowUi { .. }
             | Event::Finished { .. }
@@ -546,7 +583,6 @@ pub(crate) mod tests {
             }],
             categories: vec![],
             progress: vec![],
-            when_all_done: None,
             countdown: None,
         }
     }

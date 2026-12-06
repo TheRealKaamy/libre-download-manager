@@ -384,11 +384,6 @@ impl RdmApp {
                         b.focused = true;
                         r.request_focus();
                     }
-                    form::hint(
-                        ui,
-                        controls::FACT_LABEL_W + theme::SP2,
-                        "Put a * where the number or letter goes.",
-                    );
                     controls::row(ui, "From", |ui| {
                         ui.spacing_mut().item_spacing.x = theme::SP2;
                         ui.allocate_ui(vec2(90.0, theme::CONTROL_H + 4.0), |ui| {
@@ -408,12 +403,13 @@ impl RdmApp {
                             false,
                             true,
                         );
+                        form::info(
+                            ui,
+                            "Put a * in the address. It is replaced by each number or letter.\n\
+                             Use numbers (1 to 16) or letters (a to z).\n\
+                             Write 01 to 16 to get two digits: 01, 02, … 16.",
+                        );
                     });
-                    form::hint(
-                        ui,
-                        controls::FACT_LABEL_W + theme::SP2,
-                        "Numbers or letters. Write 01 to 16 for two digits (01, 02, …).",
-                    );
                 }
                 Source::Pasted => {
                     controls::row(ui, "Links", |ui| {
@@ -499,6 +495,7 @@ impl RdmApp {
                 &mut b.dest_dir,
                 "Category folder, else the default folder",
                 !picking,
+                None,
             );
             if browse {
                 b.picking = Some(pick_folder(&repaint, b.dest_dir.trim()));

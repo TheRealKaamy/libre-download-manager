@@ -151,7 +151,6 @@ pub fn snapshot(items: Vec<ItemView>, progress: Vec<ProgressView>) -> Snapshot {
         queues: vec![queue(1, "main", QueueKind::Download, true)],
         categories: vec![],
         progress,
-        when_all_done: None,
         countdown: None,
     }
 }

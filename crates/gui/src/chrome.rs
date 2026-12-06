@@ -29,15 +29,46 @@ fn gradient_rect(painter: &Painter, r: egui::Rect, radius: f32, p: &Palette) {
         uv: WHITE_UV,
         color: color(r.center().x),
     });
-    let n = path.len() as u32;
+    // A raw mesh gets no anti-aliasing, so the edge is feathered by hand like
+    // egui's own shapes: the fill stops half a pixel inside the outline and fades
+    // out over one pixel (an outer ring with transparent vertices).
+    let feather = 1.0 / painter.pixels_per_point();
+    let n = path.len();
+    let normal = |i: usize| {
+        let prev = path[(i + n - 1) % n];
+        let next = path[(i + 1) % n];
+        let d = (next - prev).normalized();
+        egui::vec2(d.y, -d.x)
+    };
+    // Outward = away from the centre (the path's winding is not assumed).
+    let outward = |i: usize| {
+        let nv = normal(i);
+        if (path[i] - r.center()).dot(nv) < 0.0 {
+            -nv
+        } else {
+            nv
+        }
+    };
     for (i, pos) in path.iter().enumerate() {
+        let o = outward(i) * (feather * 0.5);
+        let c = color(pos.x);
         mesh.vertices.push(Vertex {
-            pos: *pos,
+            pos: *pos - o,
             uv: WHITE_UV,
-            color: color(pos.x),
+            color: c,
         });
-        let i = i as u32;
-        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
+        mesh.vertices.push(Vertex {
+            pos: *pos + o,
+            uv: WHITE_UV,
+            color: egui::Color32::TRANSPARENT,
+        });
+    }
+    let n = n as u32;
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (ii, io, ji, jo) = (1 + 2 * i, 2 + 2 * i, 1 + 2 * j, 2 + 2 * j);
+        mesh.indices.extend_from_slice(&[0, ii, ji]);
+        mesh.indices.extend_from_slice(&[ii, io, jo, ii, jo, ji]);
     }
     painter.add(mesh);
 }
@@ -145,6 +176,28 @@ fn shortcut_sym(ctx: &egui::Context, sym: &str) -> String {
 }
 
 impl RdmApp {
+    /// The "when done" choices for one download or queue (radio items), plus a
+    /// note when another holder has it now (choosing moves it).
+    pub(crate) fn when_done_items(&mut self, ui: &mut Ui, holder: crate::store::Holder) {
+        let armed = self.store.armed();
+        let current = armed
+            .as_ref()
+            .filter(|a| a.holder == holder)
+            .map(|a| a.action);
+        let tip = crate::queues_win::when_done_tip(armed, holder);
+        for (c, label) in fmt::WHEN_DONE_CHOICES {
+            let r = menu::item(ui, menu::Lead::Radio(current == c), label, None, true);
+            let r = if c.is_some() {
+                r.on_hover_text(&tip)
+            } else {
+                r
+            };
+            if r.clicked() && current != c {
+                self.act(Action::SetWhenDone(holder, c));
+            }
+        }
+    }
+
     pub(crate) fn menu_bar(&mut self, ui: &mut Ui) {
         let pal = theme::palette(ui.ctx());
         egui::Panel::top("menubar")
@@ -269,24 +322,6 @@ impl RdmApp {
             {
                 self.act(Action::DeleteCompleted);
             }
-            menu::separator(ui);
-            let armed = self.store.when_all_done;
-            menu::submenu(
-                ui,
-                Lead::Icon(icon::POWER),
-                "When all downloads finish",
-                |ui| {
-                    for (a, label) in fmt::WHEN_DONE_CHOICES {
-                        if item(ui, Lead::Radio(armed == a), label, None, true).clicked()
-                            && armed != a
-                        {
-                            self.act(Action::WhenAllDone(a));
-                        }
-                    }
-                    menu::separator(ui);
-                    menu::note(ui, "Runs once, after a 60-second countdown.");
-                },
-            );
             menu::separator(ui);
             if item(
                 ui,
@@ -787,36 +822,25 @@ impl RdmApp {
                     parts.push(format!("{queued} queued"));
                     ui.add_space(theme::SP2);
                     ui.label(small(parts.join(", "), pal.text2));
-                    if let Some(a) = self.store.when_all_done {
+                    if let Some(armed) = self.store.armed() {
                         ui.add_space(theme::SP2);
                         let r = ui
                             .add(
                                 egui::Label::new(small(
                                     format!(
-                                        "{}  Then: {}",
+                                        "{}  {} after {}",
                                         icon::POWER,
-                                        fmt::when_done(a).to_lowercase()
+                                        fmt::when_done(armed.action),
+                                        armed.what
                                     ),
                                     pal.accent_a,
                                 ))
+                                .truncate()
                                 .sense(Sense::click()),
                             )
-                            .on_hover_text("After all downloads finish (click to change)");
+                            .on_hover_text("Click to change or turn off");
                         egui::Popup::menu(&r).style(menu::style()).show(|ui| {
-                            for (c, label) in fmt::WHEN_DONE_CHOICES {
-                                if menu::item(
-                                    ui,
-                                    menu::Lead::Radio(Some(a) == c),
-                                    label,
-                                    None,
-                                    true,
-                                )
-                                .clicked()
-                                    && Some(a) != c
-                                {
-                                    self.act(Action::WhenAllDone(c));
-                                }
-                            }
+                            self.when_done_items(ui, armed.holder);
                         });
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

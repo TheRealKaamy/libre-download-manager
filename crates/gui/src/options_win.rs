@@ -324,7 +324,6 @@ impl RdmApp {
         picked: &mut Option<(PickFor, String)>,
     ) {
         let pal = theme::palette(ui.ctx());
-        let indent = controls::FACT_LABEL_W + theme::SP2;
         let Some(o) = self.options_win.as_mut() else {
             return;
         };
@@ -341,6 +340,7 @@ impl RdmApp {
             &mut o.default_dir,
             "folder",
             !picking,
+            Some("Files are saved here, unless their category has its own folder."),
         );
         if r.lost_focus() || (r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
             apply_dir = true;
@@ -348,15 +348,14 @@ impl RdmApp {
         if browse {
             o.picking = Some((PickFor::Default, pick_folder(repaint, o.default_dir.trim())));
         }
-        form::hint(ui, indent, "Unless the file's category has its own folder.");
         ui.add_space(theme::SP2);
         let mut n = o.max_conns;
         let conns = controls::row(ui, "Connections", |ui| {
             let c = form::spin(ui, egui::Id::new("opt-conns"), &mut n, 1..=32, false, true);
             ui.label(RichText::new("per download, at most").color(pal.text2));
+            form::info(ui, "rdm uses fewer if a server does not allow this many.");
             c
         });
-        form::hint(ui, indent, "rdm uses fewer if a server doesn't like it.");
         if conns {
             o.max_conns = n;
         }
@@ -371,7 +370,7 @@ impl RdmApp {
                 false,
                 true,
             );
-            ui.label(RichText::new("downloads at once, all queues included").color(pal.text2));
+            ui.label(RichText::new("downloads in total, all queues together").color(pal.text2));
             c
         });
 
@@ -379,33 +378,39 @@ impl RdmApp {
             o.max_total = total;
         }
         ui.add_space(theme::SP2);
-        let awake_changed = controls::checkbox(
-            ui,
-            &mut o.keep_awake,
-            "Keep the computer from sleeping while downloading",
-        )
-        .changed();
+        let awake_changed = ui
+            .horizontal(|ui| {
+                let c = controls::checkbox(
+                    ui,
+                    &mut o.keep_awake,
+                    "Keep the computer from sleeping while downloading",
+                )
+                .changed();
+                form::info(ui, "The screen can still turn off.");
+                c
+            })
+            .inner;
         let keep_awake = o.keep_awake;
-        form::hint(
-            ui,
-            26.0,
-            "The screen can still turn off. Takes effect when a download starts or stops.",
-        );
         let dir = o.default_dir.trim().to_string();
         ui.add_space(theme::SP3);
         form::group(ui, "Windows");
         let mut flow = self.flow;
         let mut changed: Vec<(&'static str, bool)> = Vec::new();
-        if controls::checkbox(
-            ui,
-            &mut flow.file_info,
-            "Ask where to save before downloading",
-        )
-        .changed()
+        if ui
+            .horizontal(|ui| {
+                let c = controls::checkbox(
+                    ui,
+                    &mut flow.file_info,
+                    "Ask where to save before downloading",
+                )
+                .changed();
+                form::info(ui, "If this is off, downloads start right away.");
+                c
+            })
+            .inner
         {
             changed.push((SHOW_FILE_INFO_KEY, flow.file_info));
         }
-        form::hint(ui, 26.0, "If off, downloads start right away.");
         if controls::checkbox(
             ui,
             &mut flow.progress,
@@ -415,16 +420,21 @@ impl RdmApp {
         {
             changed.push((SHOW_PROGRESS_KEY, flow.progress));
         }
-        if controls::checkbox(
-            ui,
-            &mut flow.complete,
-            "Show a window when a download finishes",
-        )
-        .changed()
+        if ui
+            .horizontal(|ui| {
+                let c = controls::checkbox(
+                    ui,
+                    &mut flow.complete,
+                    "Show a window when a download finishes",
+                )
+                .changed();
+                form::info(ui, "Not for downloads in a queue.");
+                c
+            })
+            .inner
         {
             changed.push((SHOW_COMPLETE_KEY, flow.complete));
         }
-        form::hint(ui, 26.0, "Not for queue downloads.");
         self.flow = flow;
         for (k, v) in changed {
             self.save_value(k, serde_json::json!(v));
@@ -497,6 +507,7 @@ impl RdmApp {
                 folder,
                 "the download folder",
                 !picking,
+                None,
             );
             if r.lost_focus() || (r.has_focus() && ui.input(|x| x.key_pressed(Key::Enter))) {
                 apply.push(i);
@@ -541,7 +552,14 @@ impl RdmApp {
         };
         let before = o.quota_value();
         form::group(ui, "Download limit");
-        controls::checkbox(ui, &mut o.quota_on, "Limit how much queues download");
+        ui.horizontal(|ui| {
+            controls::checkbox(ui, &mut o.quota_on, "Limit how much queues download");
+            form::info(
+                ui,
+                "When a queue reaches the limit, it pauses. It continues later.\n\
+                 Downloads you start yourself do not count.",
+            );
+        });
         let on = o.quota_on;
         form::line(ui, |ui| {
             ui.add_space(26.0);
@@ -577,12 +595,6 @@ impl RdmApp {
             );
             ui.label(RichText::new("hours").color(pal.text2));
         });
-        form::hint(
-            ui,
-            26.0,
-            "Queues pause when they hit the limit and pick up again later. \
-             Downloads you start yourself don't count.",
-        );
         ui.add_space(theme::SP3);
         form::group(ui, "Speed limit");
         ui.label(

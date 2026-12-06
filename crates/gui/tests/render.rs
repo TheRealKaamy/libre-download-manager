@@ -152,14 +152,16 @@ fn scenes() -> Vec<(&'static str, Scene)> {
             h.get_by_label("Downloads").click();
             h.run();
         }),
-        ("menu-downloads-when-all", |h| {
-            push(rdm_ipc::api::Event::WhenAllDone(Some(
-                rdm_ipc::api::WhenDone::Shutdown,
-            )));
+        ("context-queue-when-done", |h| {
+            // A download holds "shut down"; the queue's menu offers to move it.
+            h.state_mut().act(rdm_gui::Action::SetWhenDone(
+                rdm_gui::store::Holder::Item(3),
+                Some(rdm_ipc::api::WhenDone::Shutdown),
+            ));
             h.run();
-            h.get_by_label("Downloads").click();
+            h.get_by_label_contains("Main queue").click_secondary();
             h.run();
-            h.get_by_label("When all downloads finish").hover();
+            h.get_by_label("When the queue finishes").hover();
             h.run();
             h.run();
         }),

@@ -14,6 +14,7 @@ use crate::dialogs::{Spec, close_requested, footer, heading, muted};
 use crate::fmt;
 use crate::list::{galley, status_text};
 use crate::sidebar::display_queue_name;
+use crate::store::Holder;
 use crate::theme;
 use crate::widgets::controls::{self, Kind};
 use crate::widgets::form;
@@ -140,6 +141,23 @@ fn when(unix: i64, now: &jiff::Zoned) -> String {
     fmt::future_date(unix, now)
 }
 
+/// Tooltip for a "when done" choice: what it does, and where it is set now.
+pub(crate) fn when_done_tip(armed: Option<crate::store::Armed>, here: Holder) -> String {
+    let mut t = String::from(
+        "Runs when this finishes by itself (not when you stop it).\n\
+         You get 60 seconds to cancel.\n\
+         Only one download or queue can have this.",
+    );
+    if let Some(a) = armed.filter(|a| a.holder != here) {
+        t.push_str(&format!(
+            "\n\nNow: {} after {}. Choosing here moves it.",
+            fmt::when_done(a.action),
+            a.what
+        ));
+    }
+    t
+}
+
 impl RdmApp {
     pub(crate) fn open_queues(&mut self, sel: Option<QueueId>) {
         let sel = sel.or_else(|| self.store.queues.first().map(|q| q.id));
@@ -151,6 +169,52 @@ impl RdmApp {
                 self.focus_dialog("queues");
             }
             None => self.queues_win = Some(QueuesWin::new(sel)),
+        }
+    }
+
+    /// Set (or clear) the one "when done" action on a download or a queue. The store
+    /// shows the move at once: the host takes it away from every other holder.
+    pub(crate) fn set_when_done(&mut self, holder: Holder, a: Option<WhenDone>) {
+        if a.is_some() {
+            for it in self.store.items.values_mut() {
+                if holder != Holder::Item(it.id) {
+                    it.when_done = None;
+                }
+            }
+            for q in &mut self.store.queues {
+                if holder != Holder::Queue(q.id) && finish_action_of(&q.actions).is_some() {
+                    q.actions = with_finish_action(&q.actions, None);
+                }
+            }
+        }
+        match holder {
+            Holder::Item(id) => {
+                if let Some(it) = self.store.items.get_mut(&id) {
+                    it.when_done = a;
+                }
+                self.request(
+                    Request::SetWhenDone { id, action: a },
+                    Pending::Other("Couldn't set that"),
+                );
+            }
+            Holder::Queue(id) => {
+                let Some(actions) = self
+                    .store
+                    .queues
+                    .iter()
+                    .find(|q| q.id == id)
+                    .map(|q| with_finish_action(&q.actions, a))
+                else {
+                    return;
+                };
+                self.patch_queue(
+                    id,
+                    QueuePatch {
+                        actions: Some(actions),
+                        ..QueuePatch::default()
+                    },
+                );
+            }
         }
     }
 
@@ -438,7 +502,7 @@ impl RdmApp {
                     }
                 });
                 if *mask == 0 && enabled {
-                    form::hint(ui, indent, "Pick at least one day.");
+                    form::problem(ui, indent, "Pick at least one day.");
                 }
             }
             Days::Once(d) => {
@@ -461,7 +525,7 @@ impl RdmApp {
                     });
                 });
                 if bad_date || w.date.trim().parse::<Date>().is_err() {
-                    form::hint(ui, indent, "Use the format 2026-12-24.");
+                    form::problem(ui, indent, "Use the format 2026-12-24.");
                 }
             }
             Days::Daily => {}
@@ -485,12 +549,11 @@ impl RdmApp {
             ) {
                 s.stop = Some(time_of(v));
             }
+            form::info(
+                ui,
+                "Downloads pause at this time. They continue at the next start.",
+            );
         });
-        form::hint(
-            ui,
-            indent,
-            "Downloads pause at this time and continue on the next start.",
-        );
 
         if q.kind == QueueKind::Sync {
             ui.add_space(theme::SP3);
@@ -514,13 +577,11 @@ impl RdmApp {
                     s.sync_every = Some(jiff::SignedDuration::from_mins(i64::from(mins)));
                 }
                 ui.label(RichText::new("minutes").color(pal.text2));
+                form::info(
+                    ui,
+                    "Finished files are downloaded again if they changed on the server.",
+                );
             });
-            form::hint(
-                ui,
-                indent,
-                "Downloads finished files again if they changed on the server, \
-                 until the stop time (or midnight).",
-            );
         }
         if s != before && !bad_date {
             self.set_schedule(q.id, &s);
@@ -551,10 +612,11 @@ impl RdmApp {
                     ui.add_space(theme::SP2);
                     ui.horizontal(|ui| {
                         ui.add_space(theme::SP2);
-                        muted(
+                        muted(ui, "No files in this queue yet.");
+                        form::info(
                             ui,
-                            "No files yet. Use Download later, or right-click a download \
-                             and pick Move to queue.",
+                            "To add files: choose “Download later”, or right-click a \
+                             download and choose “Move to queue”.",
                         );
                     });
                     return;
@@ -794,12 +856,11 @@ impl RdmApp {
                 cap_changed = true;
             }
             ui.label(RichText::new("failed tries").color(pal.text2));
+            form::info(
+                ui,
+                "If this is off, a failed file goes to the end of the queue and is tried again.",
+            );
         });
-        form::hint(
-            ui,
-            26.0,
-            "Otherwise failed files go to the back of the queue.",
-        );
         ui.add_space(theme::SP2);
         let finish = finish_action_of(&q.actions);
         let mut new_finish: Option<Option<WhenDone>> = None;
@@ -807,6 +868,7 @@ impl RdmApp {
             .iter()
             .find(|(a, _)| *a == finish)
             .map_or("Do nothing", |(_, l)| *l);
+        let tip = when_done_tip(self.store.armed(), Holder::Queue(q.id));
         controls::row(ui, "When done", |ui| {
             controls::dropdown(ui, "When the queue finishes", shown, 280.0, |ui| {
                 for (a, label) in fmt::WHEN_DONE_CHOICES {
@@ -824,13 +886,9 @@ impl RdmApp {
                     }
                 }
             });
+            form::info(ui, &tip);
         });
-        form::hint(
-            ui,
-            controls::FACT_LABEL_W + theme::SP2,
-            "Only when the queue finishes by itself, not when it is stopped. Shutting \
-             down or sleeping waits 60 seconds so you can cancel.",
-        );
+
         let mut delete = false;
         if !q.builtin {
             ui.add_space(theme::SP4);
@@ -885,13 +943,7 @@ impl RdmApp {
             );
         }
         if let Some(a) = new_finish {
-            self.patch_queue(
-                q.id,
-                QueuePatch {
-                    actions: Some(with_finish_action(&q.actions, a)),
-                    ..QueuePatch::default()
-                },
-            );
+            self.set_when_done(Holder::Queue(q.id), a);
         }
         if delete {
             if let Some(w) = self.queues_win.as_mut() {

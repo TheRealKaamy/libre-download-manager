@@ -51,8 +51,9 @@ pub enum Action {
     FocusFilter {
         all: bool,
     },
-    /// Arm (or clear) the "when all downloads finish" action.
-    WhenAllDone(Option<rdm_ipc::api::WhenDone>),
+    /// Set (or clear) the "when done" action of a download or a queue; the host
+    /// takes it away from wherever else it was.
+    SetWhenDone(crate::store::Holder, Option<rdm_ipc::api::WhenDone>),
     /// Quit rdm (the host too, not only this window).
     Quit,
     /// Close the window (the host is quitting).
@@ -962,10 +963,7 @@ impl RdmApp {
                     self.store.set_filter(&f, true);
                 }
             }
-            Action::WhenAllDone(action) => self.request(
-                Request::SetWhenDone { id: None, action },
-                Pending::Other("Couldn't set that"),
-            ),
+            Action::SetWhenDone(holder, action) => self.set_when_done(holder, action),
             Action::Quit => {
                 self.request(Request::Quit, Pending::Other("Couldn't quit"));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

@@ -85,7 +85,7 @@ pub struct ItemView {
     pub when_done: Option<WhenDone>,
 }
 
-/// What to do after a download, a queue or all downloads finish.
+/// What to do after a download or a queue finishes.
 /// Power actions run after a cancelable countdown ([`Event::Countdown`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -219,9 +219,6 @@ pub struct Snapshot {
     pub queues: Vec<QueueView>,
     pub categories: Vec<CategoryView>,
     pub progress: Vec<ProgressView>,
-    /// Armed action for when everything has finished.
-    #[serde(default)]
-    pub when_all_done: Option<WhenDone>,
     /// A countdown in progress.
     #[serde(default)]
     pub countdown: Option<CountdownView>,
@@ -395,12 +392,12 @@ pub enum Request {
         key: String,
         value: serde_json::Value,
     },
-    /// After download `id` completes (`None`: after all downloads finish), do
-    /// `action` (`None` clears it). One-shot: it is cleared when it runs.
+    /// After download `id` completes, do `action` (`None` clears it). One-shot: it
+    /// is cleared when it runs. Only one download or queue holds such an action:
+    /// setting it here clears it everywhere else (queues' too).
     #[serde(rename = "actions.set_when_done")]
     SetWhenDone {
-        #[serde(default)]
-        id: Option<ItemId>,
+        id: ItemId,
         action: Option<WhenDone>,
     },
     #[serde(rename = "actions.cancel_countdown")]
@@ -494,8 +491,6 @@ pub enum Event {
     Countdown(CountdownView),
     /// The countdown ended without running (cancelled) or its action has started.
     CountdownCancelled,
-    /// The "when all downloads finish" action changed.
-    WhenAllDone(Option<WhenDone>),
     /// A client asked for the main window ([`Request::ShowUi`]).
     ShowUi {
         #[serde(default)]
