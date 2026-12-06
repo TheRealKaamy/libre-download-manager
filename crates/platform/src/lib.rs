@@ -4,6 +4,7 @@
 //! one module.
 
 pub mod icon;
+pub mod net;
 #[cfg(feature = "desktop")]
 pub mod notify;
 pub mod paths;

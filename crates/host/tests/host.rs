@@ -1133,3 +1133,115 @@ async fn one_host_per_state_folder_and_requests_over_the_socket() {
     assert!(matches!(instance::claim(&dir).unwrap(), Claim::Host(_)));
     cleanup(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn losing_the_network_pauses_and_getting_it_back_resumes() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("net");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    // Offline before the network was ever seen counts for nothing (LAN-only boxes).
+    h.set_online(false);
+    assert!(snapshot(&h).await.online);
+    h.set_online(true);
+    let id = add(&h, srv.url("/file/n.bin?size=8MiB&rate=1MB"), false, None).await;
+    call(&h, Request::Start { ids: vec![id] }).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Progress(p) if p.iter().any(|v| v.id == id && v.received > 0)),
+    )
+    .await;
+    h.set_online(false);
+    wait_for(&mut rx, |e| matches!(e, Event::Network { online: false })).await;
+    assert!(!snapshot(&h).await.online);
+    // It stops (not fails) and stays stopped while offline.
+    for _ in 0..100 {
+        if !h.manager().is_running(id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!h.manager().is_running(id), "still running while offline");
+    let it = snapshot(&h)
+        .await
+        .items
+        .into_iter()
+        .find(|i| i.id == id)
+        .unwrap();
+    assert_eq!(it.status, rdm_ipc::api::ItemStatus::Paused);
+    // Back online: it starts again by itself and finishes.
+    h.set_online(true);
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Finished { id: i, .. } if *i == id),
+    )
+    .await;
+    let it = snapshot(&h)
+        .await
+        .items
+        .into_iter()
+        .find(|i| i.id == id)
+        .unwrap();
+    assert_eq!(it.status, rdm_ipc::api::ItemStatus::Completed);
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queue_stopped_by_the_network_resumes_and_only_then_runs_its_action() {
+    use rdm_ipc::api::{QueuePatch, WhenDone};
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("net-queue");
+    let (h, ran) = power_host(&dir, Duration::from_millis(200));
+    h.set_online(true);
+    let main = snapshot(&h)
+        .await
+        .queues
+        .iter()
+        .find(|q| q.name == "main")
+        .unwrap()
+        .id;
+    let mut rx = h.subscribe();
+    add(
+        &h,
+        srv.url("/file/nq.bin?size=6MiB&rate=1MB"),
+        false,
+        Some(main),
+    )
+    .await;
+    call(
+        &h,
+        Request::UpdateQueue {
+            id: main,
+            patch: QueuePatch {
+                actions: Some(serde_json::json!([{"kind": "sleep"}])),
+                ..QueuePatch::default()
+            },
+        },
+    )
+    .await;
+    call(&h, Request::StartQueue { id: main }).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::QueueChanged(q) if q.id == main && q.running),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    h.set_online(false);
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::QueueChanged(q) if q.id == main && !q.running),
+    )
+    .await;
+    // Stopped by the network: not a finished queue, so no countdown.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(snapshot(&h).await.countdown.is_none());
+    h.set_online(true);
+    let Event::Countdown(c) = wait_for(&mut rx, |e| matches!(e, Event::Countdown(_))).await else {
+        unreachable!()
+    };
+    assert_eq!(c.action, WhenDone::Sleep);
+    wait_for(&mut rx, |e| matches!(e, Event::CountdownCancelled)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(*ran.lock().unwrap(), vec![WhenDone::Sleep]);
+    cleanup(&dir);
+}

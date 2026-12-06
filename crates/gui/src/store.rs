@@ -160,6 +160,8 @@ pub struct Store {
     pub categories: Vec<CategoryView>,
     /// A "when done" countdown in progress.
     pub countdown: Option<CountdownView>,
+    /// False while rdm waits for the network.
+    pub offline: bool,
     snapshot_seq: u64,
     view: Option<View>,
     sort: Option<Sort>,
@@ -235,6 +237,7 @@ impl Store {
         self.queues = s.queues;
         self.categories = s.categories;
         self.countdown = s.countdown;
+        self.offline = !s.online;
         self.ready = true;
         if let Some(View::Queue(q)) = &self.view
             && !self.queues.iter().any(|x| x.id == *q)
@@ -294,6 +297,7 @@ impl Store {
             Event::Resync => return true,
             Event::Countdown(c) => self.countdown = Some(c.clone()),
             Event::CountdownCancelled => self.countdown = None,
+            Event::Network { online } => self.offline = !*online,
             Event::SettingChanged { .. }
             | Event::ShowUi { .. }
             | Event::Finished { .. }
@@ -584,6 +588,7 @@ pub(crate) mod tests {
             categories: vec![],
             progress: vec![],
             countdown: None,
+            online: true,
         }
     }
 

@@ -100,6 +100,7 @@ pub struct Host {
     /// Next start time last published per queue (unix seconds).
     published_next: Mutex<HashMap<QueueId, Option<i64>>>,
     pub(crate) after: Mutex<After>,
+    pub(crate) net: Mutex<crate::net::Net>,
     /// True while any download runs (sleep inhibitor, tray icon).
     activity: watch::Sender<bool>,
     quitting: AtomicBool,
@@ -192,6 +193,7 @@ impl Host {
             sched_wake: Notify::new(),
             published_next: Mutex::new(HashMap::new()),
             after: Mutex::new(After::default()),
+            net: Mutex::new(crate::net::Net::default()),
             activity: watch::channel(false).0,
             quitting: AtomicBool::new(false),
         });
@@ -283,6 +285,27 @@ impl Host {
     }
 
     /// Stop every queue and download and wait (bounded) for their commits.
+    /// Queues with a run in progress.
+    pub(crate) fn running_queues(&self) -> Vec<QueueId> {
+        self.sessions
+            .lock()
+            .map(|s| s.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// Downloads that belong to one of `queues`.
+    pub(crate) fn items_in_runs(&self, queues: &[QueueId]) -> std::collections::HashSet<ItemId> {
+        self.catalog
+            .item_queues()
+            .map(|m| {
+                m.into_iter()
+                    .filter(|(_, q)| queues.contains(q))
+                    .map(|(i, _)| i)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub(crate) async fn pause_everything(&self) {
         if let Ok(s) = self.sessions.lock() {
             for sess in s.values() {
@@ -487,6 +510,7 @@ impl Host {
             categories,
             progress: self.live_progress(),
             countdown: self.countdown(),
+            online: !self.is_offline(),
         })
     }
 
@@ -869,7 +893,7 @@ impl Host {
             .ok_or_else(|| not_found("download", id))
     }
 
-    fn start_item(self: &Arc<Self>, id: ItemId) -> ApiResult<()> {
+    pub(crate) fn start_item(self: &Arc<Self>, id: ItemId) -> ApiResult<()> {
         let it = self.item(id)?;
         if it.status == CatStatus::Completed {
             return Ok(());
@@ -1116,7 +1140,7 @@ impl Host {
         Ok(())
     }
 
-    fn stop_queue(&self, id: QueueId) {
+    pub(crate) fn stop_queue(&self, id: QueueId) {
         if let Ok(s) = self.sessions.lock()
             && let Some(sess) = s.get(&id)
         {

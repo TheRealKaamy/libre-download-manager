@@ -152,6 +152,10 @@ fn scenes() -> Vec<(&'static str, Scene)> {
             h.get_by_label("Downloads").click();
             h.run();
         }),
+        ("status-offline", |h| {
+            push(rdm_ipc::api::Event::Network { online: false });
+            h.run();
+        }),
         ("context-queue-when-done", |h| {
             // A download holds "shut down"; the queue's menu offers to move it.
             h.state_mut().act(rdm_gui::Action::SetWhenDone(

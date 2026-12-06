@@ -154,6 +154,8 @@ fn main() -> anyhow::Result<()> {
     }
 
     rt.spawn(keep_awake(host.clone(), awake));
+    // Pause when the network goes away, resume when it is back.
+    rt.spawn(rdm_host::net::watch(host.clone()));
     {
         let (h, dir) = (host.clone(), state_dir.clone());
         rt.spawn(async move {

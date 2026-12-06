@@ -152,6 +152,7 @@ pub fn snapshot(items: Vec<ItemView>, progress: Vec<ProgressView>) -> Snapshot {
         categories: vec![],
         progress,
         countdown: None,
+        online: true,
     }
 }
 

@@ -822,6 +822,18 @@ impl RdmApp {
                     parts.push(format!("{queued} queued"));
                     ui.add_space(theme::SP2);
                     ui.label(small(parts.join(", "), pal.text2));
+                    if self.store.offline {
+                        ui.add_space(theme::SP2);
+                        ui.label(small(
+                            format!("{}  No network", icon::WIFI_SLASH),
+                            pal.paused,
+                        ));
+                        crate::widgets::form::info(
+                            ui,
+                            "The network is gone, so downloads are paused. \
+                             They continue by themselves when it is back.",
+                        );
+                    }
                     if let Some(armed) = self.store.armed() {
                         ui.add_space(theme::SP2);
                         let r = ui

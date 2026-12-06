@@ -222,6 +222,9 @@ pub struct Snapshot {
     /// A countdown in progress.
     #[serde(default)]
     pub countdown: Option<CountdownView>,
+    /// False while rdm waits for the network (downloads paused by it).
+    #[serde(default = "yes")]
+    pub online: bool,
 }
 
 /// What the server says about a URL, plus where rdm would save it.
@@ -491,6 +494,10 @@ pub enum Event {
     Countdown(CountdownView),
     /// The countdown ended without running (cancelled) or its action has started.
     CountdownCancelled,
+    /// The network went away (downloads paused) or came back (resumed).
+    Network {
+        online: bool,
+    },
     /// A client asked for the main window ([`Request::ShowUi`]).
     ShowUi {
         #[serde(default)]
@@ -560,6 +567,10 @@ pub trait Client: Send + Sync {
     fn send(&self, tag: u64, req: Request);
     fn try_recv(&self) -> Option<Incoming>;
     fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>);
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[cfg(test)]

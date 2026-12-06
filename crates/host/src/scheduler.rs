@@ -154,6 +154,10 @@ pub async fn run(host: Arc<Host>) {
                 Fire::Start(id) => (id, None),
                 Fire::Sync(id, w) => (id, Some(w)),
             };
+            if host.defer_while_offline(id) {
+                info!(queue = id, "scheduled start waits for the network");
+                continue;
+            }
             info!(queue = id, sync = window_start.is_some(), "scheduled start");
             if let Err(e) = host.start_queue_at(id, window_start) {
                 warn!(queue = id, %e, "scheduled start failed");
