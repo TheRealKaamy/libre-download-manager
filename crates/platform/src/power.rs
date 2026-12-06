@@ -119,6 +119,9 @@ pub fn run(a: PowerAction) -> io::Result<()> {
 #[derive(Debug)]
 pub struct AwakeHold {
     child: Option<Child>,
+    /// Windows: a power request.
+    #[cfg(windows)]
+    request: Option<crate::win::power::PowerRequest>,
 }
 
 impl AwakeHold {
@@ -145,7 +148,14 @@ impl AwakeHold {
                 .ok();
             Self { child }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            Self {
+                child: None,
+                request: crate::win::power::PowerRequest::new(why),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = why;
             Self { child: None }
@@ -154,6 +164,10 @@ impl AwakeHold {
 
     /// True when the OS hold is in place.
     pub fn held(&self) -> bool {
+        #[cfg(windows)]
+        if self.request.is_some() {
+            return true;
+        }
         self.child.is_some()
     }
 }

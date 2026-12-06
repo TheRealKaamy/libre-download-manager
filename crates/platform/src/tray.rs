@@ -1,7 +1,8 @@
-//! Tray icon. One interface for every OS;
-//! Linux uses StatusNotifierItem over D-Bus (`ksni`, no GTK). Windows and macOS
-//! (`tray-icon`) are not implemented yet: [`spawn`] reports [`TrayError::Unsupported`]
-//! there, and the host then quits when its window closes.
+//! Tray icon. One interface for
+//! every OS; Linux uses StatusNotifierItem over D-Bus (`ksni`, no GTK), Windows
+//! `Shell_NotifyIconW` on its own thread (`crate::win::tray`). macOS is not
+//! implemented yet: [`spawn`] reports [`TrayError::Unsupported`] there, and the
+//! host then quits when its window closes.
 //!
 //! The menu is data ([`TrayState`]); clicks come back as [`TrayCmd`]s through a
 //! callback, so the host decides what they do.
@@ -41,6 +42,8 @@ pub enum TrayError {
 pub struct Tray {
     #[cfg(target_os = "linux")]
     handle: ksni::Handle<linux::Sni>,
+    #[cfg(windows)]
+    win: crate::win::tray::WinTray,
 }
 
 impl std::fmt::Debug for Tray {
@@ -60,7 +63,15 @@ pub async fn spawn(state: TrayState, on: OnCmd) -> Result<Tray, TrayError> {
             .map_err(|e| TrayError::NoHost(e.to_string()))?;
         Ok(Tray { handle })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let rt = tokio::runtime::Handle::current();
+        let win = crate::win::tray::WinTray::spawn(state, on, rt)
+            .await
+            .map_err(TrayError::NoHost)?;
+        Ok(Tray { win })
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (state, on);
         Err(TrayError::Unsupported)
@@ -74,7 +85,9 @@ impl Tray {
         {
             self.handle.update(|t| f(&mut t.state)).await;
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        self.win.update(f);
+        #[cfg(not(any(target_os = "linux", windows)))]
         let _ = f;
     }
 
@@ -82,6 +95,8 @@ impl Tray {
     pub async fn shutdown(&self) {
         #[cfg(target_os = "linux")]
         self.handle.shutdown().await;
+        #[cfg(windows)]
+        self.win.shutdown();
     }
 }
 

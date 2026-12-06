@@ -13,3 +13,5 @@ pub mod paths;
 pub mod power;
 #[cfg(feature = "desktop")]
 pub mod tray;
+#[cfg(windows)]
+mod win;

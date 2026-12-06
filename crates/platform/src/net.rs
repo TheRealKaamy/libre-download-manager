@@ -1,7 +1,8 @@
 //! Is there a network? Linux: a default route in `/proc/net/route`
-//! or `/proc/net/ipv6_route` (works with NetworkManager, systemd-networkd, iwd, …;
-//! no D-Bus needed). Other systems: unknown for now (`None`), so rdm never treats
-//! them as offline.
+//! or `/proc/net/ipv6_route` (works with NetworkManager, systemd-networkd, iwd and
+//! others; no D-Bus needed). Windows: a route to a public address in the routing
+//! table (`GetBestInterface`, nothing is sent). Other systems: unknown for now
+//! (`None`), so rdm never treats them as offline.
 
 /// `Some(true)` when the system has a default route, `Some(false)` when it has
 /// none, `None` when this system can't tell.
@@ -15,7 +16,11 @@ pub fn has_default_route() -> Option<bool> {
         }
         Some(v4.as_deref().is_some_and(v4_has_default) || v6.as_deref().is_some_and(v6_has_default))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        Some(crate::win::net::has_route())
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         None
     }

@@ -1,6 +1,7 @@
 //! Desktop notifications. Linux: the freedesktop
 //! `org.freedesktop.Notifications.Notify` call over the session bus (zbus, already
-//! used by the tray and screen-reader support). Other systems: not yet (the call
+//! used by the tray and screen-reader support). Windows: a balloon from the tray
+//! icon (shown as a toast on Windows 10 and 11). macOS: not yet (the call
 //! does nothing).
 
 /// Show a notification. Best effort: errors are returned for logging only.
@@ -34,7 +35,11 @@ pub async fn show(summary: &str, body: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         Ok(())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        crate::win::tray::notify(summary, body)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (summary, body);
         Ok(())

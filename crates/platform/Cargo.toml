@@ -23,6 +23,22 @@ optional = true
 ksni = { workspace = true, optional = true }
 zbus = { workspace = true, optional = true }
 
+# Tray, notifications, keep-awake and the network check on Windows through
+# Win32 (already in the tree through tokio, mio and rdm-core; no new crates).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_Networking_WinSock",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Power",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
 [features]
 # Tray and notifications (the host); rdm-cli and the Android core don't need them.
 desktop = ["dep:ksni", "dep:zbus", "dep:arboard"]
