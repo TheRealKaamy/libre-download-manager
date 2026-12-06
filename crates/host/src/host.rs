@@ -761,8 +761,16 @@ impl Host {
                 self.end_countdown(true);
                 Ok(Reply::Ok)
             }
-            Request::ShowUi { add_url, batch } => {
-                self.emit(Event::ShowUi { add_url, batch });
+            Request::ShowUi {
+                add_url,
+                batch,
+                quit,
+            } => {
+                self.emit(Event::ShowUi {
+                    add_url,
+                    batch,
+                    quit,
+                });
                 Ok(Reply::Ok)
             }
             Request::Quit => {

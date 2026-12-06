@@ -158,6 +158,8 @@ fn main() -> anyhow::Result<()> {
     rt.spawn(keep_awake(host.clone(), awake));
     // Pause when the network goes away, resume when it is back.
     rt.spawn(rdm_host::net::watch(host.clone()));
+    // Waking from sleep: restart what ran on fresh connections.
+    rt.spawn(rdm_host::net::watch_sleep(host.clone()));
     // The global speed limit follows its hours: check at every minute.
     {
         let h = host.clone();
@@ -209,11 +211,17 @@ fn main() -> anyhow::Result<()> {
         UiMsg::Show {
             add_url: a.url.clone(),
             batch: false,
+            quit: false,
         }
     };
     let mut told_tray = false;
     let mut result = Ok(());
-    while let UiMsg::Show { add_url, batch } = next {
+    while let UiMsg::Show {
+        add_url,
+        batch,
+        quit,
+    } = next
+    {
         gui_open.store(true, Ordering::SeqCst);
         let client = LocalClient::connect(host.clone(), rt.handle());
         let r = rdm_gui::run(
@@ -222,6 +230,8 @@ fn main() -> anyhow::Result<()> {
                 fake_titlebar: a.titlebar,
                 add_url,
                 batch,
+                quit,
+                quit_on_close: tray.is_none(),
                 icon: Some((rdm_platform::icon::rgba(64, true), 64)),
             },
         );
@@ -274,6 +284,7 @@ fn forward(a: &Args, state_dir: &std::path::Path) -> anyhow::Result<()> {
     call(Request::ShowUi {
         add_url: a.url.clone(),
         batch: false,
+        quit: false,
     })?;
     Ok(())
 }

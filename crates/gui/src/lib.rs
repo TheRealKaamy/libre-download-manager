@@ -43,6 +43,10 @@ pub struct GuiOptions {
     pub add_url: Option<String>,
     /// Open the batch window at once.
     pub batch: bool,
+    /// Ask "Quit rdm?" at once (the tray's Quit while downloads run).
+    pub quit: bool,
+    /// Closing the main window quits rdm (no tray): ask first while downloads run.
+    pub quit_on_close: bool,
     /// The window icon (RGBA, square), from `rdm_platform::icon`.
     pub icon: Option<(Vec<u8>, u32)>,
 }
@@ -99,7 +103,8 @@ pub fn run(client: Box<dyn Client>, gui: GuiOptions) -> Result<(), String> {
             theme::install(&cc.egui_ctx);
             let mut app = RdmApp::new(client);
             app.set_fake_titlebar(fake);
-            app.show_requested(gui.add_url, gui.batch);
+            app.set_quit_on_close(gui.quit_on_close);
+            app.show_requested(gui.add_url, gui.batch, gui.quit);
             Ok(Box::new(Shell { app }))
         }),
     )

@@ -22,6 +22,8 @@ pub enum UiMsg {
     Show {
         add_url: Option<String>,
         batch: bool,
+        /// Ask "Quit rdm?" (the tray's Quit while downloads run).
+        quit: bool,
     },
     /// The host is quitting.
     Quit,
@@ -48,8 +50,16 @@ pub async fn relay(host: Arc<Host>, gui_open: Arc<AtomicBool>, tx: mpsc::Sender<
             Event::Quitting => {
                 let _ = tx.send(UiMsg::Quit);
             }
-            Event::ShowUi { add_url, batch } if !open => {
-                let _ = tx.send(UiMsg::Show { add_url, batch });
+            Event::ShowUi {
+                add_url,
+                batch,
+                quit,
+            } if !open => {
+                let _ = tx.send(UiMsg::Show {
+                    add_url,
+                    batch,
+                    quit,
+                });
             }
             Event::Countdown(c) => {
                 if !open {
@@ -57,6 +67,7 @@ pub async fn relay(host: Arc<Host>, gui_open: Arc<AtomicBool>, tx: mpsc::Sender<
                     let _ = tx.send(UiMsg::Show {
                         add_url: None,
                         batch: false,
+                        quit: false,
                     });
                 }
                 let secs = (c.deadline_unix - jiff::Timestamp::now().as_second()).max(0);
@@ -84,16 +95,25 @@ fn on_tray(host: &Arc<Host>, cmd: TrayCmd) {
         TrayCmd::Open => Request::ShowUi {
             add_url: None,
             batch: false,
+            quit: false,
         },
         TrayCmd::AddUrl => Request::ShowUi {
             add_url: Some(String::new()),
             batch: false,
+            quit: false,
         },
         TrayCmd::AddMany => Request::ShowUi {
             add_url: None,
             batch: true,
+            quit: false,
         },
         TrayCmd::PauseAll => Request::PauseAll,
+        // Downloads running: the window asks first ("Quit rdm?").
+        TrayCmd::Quit if !host.manager().handles().is_empty() => Request::ShowUi {
+            add_url: None,
+            batch: false,
+            quit: true,
+        },
         TrayCmd::Quit => Request::Quit,
     };
     let h = host.clone();

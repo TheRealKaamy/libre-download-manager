@@ -62,22 +62,52 @@ impl Host {
                 (BTreeSet::new(), BTreeSet::new())
             }
         };
-        if online {
-            info!(
-                items = items.len(),
-                queues = queues.len(),
-                "network is back; resuming"
-            );
-            self.emit(Event::Network { online: true });
-            for q in queues {
-                let _ = self.start_queue_at(q, None);
-            }
-            for id in items {
-                let _ = self.start_item(id);
-            }
+        if !online {
+            self.hold_running();
+            self.emit(Event::Network { online: false });
+            self.emit(Event::Notice {
+                level: NoticeLevel::Warning,
+                text: "No network. Downloads continue when it is back.".into(),
+                item: None,
+            });
             return;
         }
-        // Offline: stop queue runs and the downloads started by hand, and remember them.
+        info!(
+            items = items.len(),
+            queues = queues.len(),
+            "network is back; resuming"
+        );
+        self.emit(Event::Network { online: true });
+        for q in queues {
+            let _ = self.start_queue_at(q, None);
+        }
+        for id in items {
+            let _ = self.start_item(id);
+        }
+    }
+
+    /// The computer woke from sleep: connections from before are dead, so
+    /// stop what runs now and start exactly that again once there is a network
+    /// ([`Host::set_online`]`(true)`, called by [`after_wake`]). Better than letting
+    /// each download wait out a read timeout and spend its retries.
+    pub fn woke(self: &Arc<Self>) {
+        let first = match self.net.lock() {
+            Ok(mut n) => {
+                let first = !n.offline;
+                n.offline = true;
+                first
+            }
+            Err(_) => return,
+        };
+        info!("woke from sleep; restarting what ran");
+        if first {
+            self.hold_running();
+        }
+    }
+
+    /// Stop queue runs and the downloads started by hand, and remember them for
+    /// when the network is back.
+    fn hold_running(&self) {
         let running_queues: Vec<QueueId> = self.running_queues();
         let in_queue_runs = self.items_in_runs(&running_queues);
         let manual: Vec<ItemId> = self
@@ -102,12 +132,62 @@ impl Host {
         for id in manual {
             self.manager().stop(id);
         }
-        self.emit(Event::Network { online: false });
-        self.emit(Event::Notice {
-            level: NoticeLevel::Warning,
-            text: "No network. Downloads continue when it is back.".into(),
-            item: None,
-        });
+    }
+}
+
+/// Wall-clock time that passed during one tick of `tick` beyond what the tick
+/// should take: the process didn't run (the computer slept). A clock change can
+/// look the same; that only costs a quick restart of the transfers.
+pub fn slept(tick: Duration, wall: Duration) -> bool {
+    wall > tick + Duration::from_secs(20)
+}
+
+/// Notice waking from sleep: every 2 s compare the wall clock with the tick. On
+/// wake, hold what runs ([`Host::woke`]) and resume it in [`after_wake`].
+pub async fn watch_sleep(host: Arc<Host>) {
+    let tick = Duration::from_secs(2);
+    let mut last = std::time::SystemTime::now();
+    loop {
+        tokio::time::sleep(tick).await;
+        let now = std::time::SystemTime::now();
+        let wall = now.duration_since(last).unwrap_or_default();
+        last = now;
+        if slept(tick, wall) {
+            info!(secs = wall.as_secs(), "the computer slept");
+            host.woke();
+            after_wake(&host, rdm_platform::net::has_default_route).await;
+            last = std::time::SystemTime::now();
+        }
+    }
+}
+
+/// After waking: give the network a moment (Wi-Fi reconnects), then resume as
+/// soon as there is a route (or at once where the system can't tell).
+pub async fn after_wake(host: &Arc<Host>, probe: fn() -> Option<bool>) {
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Up to 10 minutes; the network watcher resumes later ones by itself.
+    for _ in 0..300 {
+        if probe() != Some(false) {
+            host.set_online(true);
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_gap_between_ticks_means_the_computer_slept() {
+        let t = Duration::from_secs(2);
+        assert!(!slept(t, Duration::from_secs(2)));
+        assert!(
+            !slept(t, Duration::from_secs(15)),
+            "a slow tick is not sleep"
+        );
+        assert!(slept(t, Duration::from_secs(600)));
     }
 }
 

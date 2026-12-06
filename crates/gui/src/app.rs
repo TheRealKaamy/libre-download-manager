@@ -126,6 +126,12 @@ pub struct RdmApp {
     pub(crate) file_info: Option<FileInfo>,
     pub(crate) duplicate: Option<Duplicate>,
     pub(crate) confirm_delete: Option<Confirm>,
+    /// "Quit rdm?" is open (downloads running at the time).
+    pub(crate) confirm_quit: Option<usize>,
+    /// The user agreed to quit (or the host is quitting): don't ask again.
+    quit_confirmed: bool,
+    /// Closing the main window quits rdm (no tray to keep it in).
+    quit_on_close: bool,
     pub(crate) properties: Option<Properties>,
     pub(crate) new_address: Option<crate::dialogs::NewAddress>,
     pub(crate) progress_wins: Vec<ProgressWin>,
@@ -256,6 +262,9 @@ impl RdmApp {
             file_info: None,
             duplicate: None,
             confirm_delete: None,
+            confirm_quit: None,
+            quit_confirmed: false,
+            quit_on_close: false,
             properties: None,
             new_address: None,
             progress_wins: Vec::new(),
@@ -367,6 +376,27 @@ impl RdmApp {
     /// Show a title bar inside every window (see [`Self::fake_titlebar`]).
     pub fn set_fake_titlebar(&mut self, style: Option<crate::chrome::TitleStyle>) {
         self.fake_titlebar = style;
+    }
+
+    /// Closing the main window quits rdm (there is no tray to keep it in), so it
+    /// asks first when downloads are running.
+    pub fn set_quit_on_close(&mut self, yes: bool) {
+        self.quit_on_close = yes;
+    }
+
+    /// The user said yes to "Quit rdm?".
+    pub(crate) fn confirm_quit_now(&mut self) {
+        self.quit_confirmed = true;
+        self.act(Action::Quit);
+    }
+
+    /// Downloads transferring now (what quitting would stop).
+    pub(crate) fn running_count(&self) -> usize {
+        self.store
+            .items
+            .values()
+            .filter(|i| i.status == rdm_ipc::api::ItemStatus::Downloading)
+            .count()
     }
 
     pub(crate) fn set_density(&mut self, d: Density) {
@@ -520,15 +550,22 @@ impl RdmApp {
                         // The watched download stopped: watch again to get its
                         // saved map instead of live detail.
                         Event::Idle(id) if self.watched == Some(*id) => self.watched = None,
-                        Event::Quitting => self.act(Action::CloseWindow),
-                        Event::ShowUi { add_url, batch } => {
+                        Event::Quitting => {
+                            self.quit_confirmed = true;
+                            self.act(Action::CloseWindow);
+                        }
+                        Event::ShowUi {
+                            add_url,
+                            batch,
+                            quit,
+                        } => {
                             if let Some(ctx) = &self.ctx {
                                 ctx.send_viewport_cmd_to(
                                     egui::ViewportId::ROOT,
                                     egui::ViewportCommand::Focus,
                                 );
                             }
-                            self.show_requested(add_url.clone(), *batch);
+                            self.show_requested(add_url.clone(), *batch, *quit);
                         }
                         Event::ItemRemoved(id) => {
                             self.progress_wins.retain(|w| w.id != *id);
@@ -877,7 +914,10 @@ impl RdmApp {
 
     /// Something outside the window asked for it (tray, second launch): open Add
     /// URL (`Some("")`: blank) or the batch window.
-    pub fn show_requested(&mut self, add_url: Option<String>, batch: bool) {
+    pub fn show_requested(&mut self, add_url: Option<String>, batch: bool, quit: bool) {
+        if quit {
+            self.act(Action::Quit);
+        }
         if batch {
             self.act(Action::Batch(None));
         }
@@ -892,7 +932,12 @@ impl RdmApp {
     }
 
     pub(crate) fn run_actions(&mut self, ctx: &egui::Context) {
-        for a in std::mem::take(&mut self.actions) {
+        let actions = std::mem::take(&mut self.actions);
+        if !actions.is_empty() {
+            // Actions run after drawing: show what they opened or changed.
+            ctx.request_repaint();
+        }
+        for a in actions {
             self.run_action(a, ctx);
         }
     }
@@ -1025,6 +1070,12 @@ impl RdmApp {
             }
             Action::SetWhenDone(holder, action) => self.set_when_done(holder, action),
             Action::Quit => {
+                let running = self.running_count();
+                if running > 0 && !self.quit_confirmed {
+                    self.confirm_quit = Some(running);
+                    return;
+                }
+                self.quit_confirmed = true;
                 self.request(Request::Quit, Pending::Other("Couldn't quit"));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -1237,6 +1288,17 @@ impl RdmApp {
         self.now = jiff::Zoned::now();
         self.keyboard(&ctx);
         self.notices.retain(|n| n.until > Instant::now());
+        // Without a tray, closing the window quits: ask while downloads run.
+        if self.quit_on_close
+            && !self.quit_confirmed
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            let running = self.running_count();
+            if running > 0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.confirm_quit = Some(running);
+            }
+        }
 
         if self.window_mode == WindowMode::Inline && self.any_dialog() {
             self.dialogs(&ctx, Some(ui));

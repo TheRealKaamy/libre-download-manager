@@ -1103,6 +1103,7 @@ async fn one_host_per_state_folder_and_requests_over_the_socket() {
             &Request::ShowUi {
                 add_url: Some("http://x/y".into()),
                 batch: false,
+                quit: false,
             },
             Duration::from_secs(5),
         )
@@ -1113,7 +1114,7 @@ async fn one_host_per_state_folder_and_requests_over_the_socket() {
     assert_eq!(reply, Ok(Reply::Ok));
     wait_for(
         &mut rx,
-        |e| matches!(e, Event::ShowUi { add_url: Some(u), batch: false } if u == "http://x/y"),
+        |e| matches!(e, Event::ShowUi { add_url: Some(u), batch: false, .. } if u == "http://x/y"),
     )
     .await;
     // Errors come back as errors, and any request works (the snapshot here).
@@ -1633,5 +1634,50 @@ async fn a_downloads_when_done_action_is_kept_across_a_restart() {
         .unwrap();
     let (h4, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30));
     assert_eq!(when(snapshot(&h4).await), None);
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waking_from_sleep_restarts_what_ran_once_there_is_a_network() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("wake");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    let id = add(&h, srv.url("/file/w.bin?size=8MiB&rate=1MB"), false, None).await;
+    let idle = add(&h, srv.url("/file/idle.bin?size=64KiB"), false, None).await;
+    call(&h, Request::Start { ids: vec![id] }).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Progress(p) if p.iter().any(|v| v.id == id && v.received > 0)),
+    )
+    .await;
+    // Even without a network seen first (unlike plain offline), waking holds it.
+    h.woke();
+    for _ in 0..100 {
+        if !h.manager().is_running(id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !h.manager().is_running(id),
+        "the old connections are dropped"
+    );
+    // A network check that says "online" resumes it (no wait in tests: probe at once).
+    rdm_host::net::after_wake(&h, || Some(true)).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Finished { id: i, .. } if *i == id),
+    )
+    .await;
+    // What wasn't running stays as it was.
+    let it = snapshot(&h)
+        .await
+        .items
+        .into_iter()
+        .find(|i| i.id == idle)
+        .unwrap();
+    assert_ne!(it.status, rdm_ipc::api::ItemStatus::Completed);
+    assert!(snapshot(&h).await.online);
     cleanup(&dir);
 }

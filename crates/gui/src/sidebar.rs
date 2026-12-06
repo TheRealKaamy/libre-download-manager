@@ -67,6 +67,15 @@ impl RdmApp {
         self.node(
             ui,
             pal,
+            View::Downloading,
+            icon::ARROW_CIRCLE_DOWN,
+            "Downloading",
+            0,
+            None,
+        );
+        self.node(
+            ui,
+            pal,
             View::Unfinished,
             icon::DOWNLOAD_SIMPLE,
             "Unfinished",
@@ -79,6 +88,15 @@ impl RdmApp {
             View::Finished,
             icon::CHECK_CIRCLE,
             "Finished",
+            0,
+            None,
+        );
+        self.node(
+            ui,
+            pal,
+            View::Failed,
+            icon::WARNING_CIRCLE,
+            "Failed",
             0,
             None,
         );

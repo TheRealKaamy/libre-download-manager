@@ -302,6 +302,10 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.key_press(Key::Delete);
             h.run();
         }),
+        ("dlg-quit", |h| {
+            h.state_mut().act(rdm_gui::Action::Quit);
+            h.run();
+        }),
         ("dlg-progress", open_details),
         ("dlg-progress-collapsed", |h| {
             open_details(h);

@@ -62,6 +62,7 @@ impl Host {
         self.emit(Event::ShowUi {
             add_url: Some(offer.join("\n")),
             batch: false,
+            quit: false,
         });
     }
 }

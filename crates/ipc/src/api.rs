@@ -444,6 +444,9 @@ pub enum Request {
         add_url: Option<String>,
         #[serde(default)]
         batch: bool,
+        /// Ask "Quit rdm?" (the tray's Quit while downloads run).
+        #[serde(default)]
+        quit: bool,
     },
     #[serde(rename = "host.quit")]
     Quit,
@@ -534,6 +537,9 @@ pub enum Event {
         add_url: Option<String>,
         #[serde(default)]
         batch: bool,
+        /// Ask "Quit rdm?" (the tray's Quit while downloads run).
+        #[serde(default)]
+        quit: bool,
     },
     /// A download finished; the GUI decides whether to show the completion dialog.
     Finished {

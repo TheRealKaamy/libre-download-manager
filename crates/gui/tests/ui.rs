@@ -637,6 +637,7 @@ fn tray_requests_open_add_url_or_the_batch_window() {
     f.push_event(Event::ShowUi {
         add_url: Some(String::new()),
         batch: false,
+        quit: false,
     });
     for _ in 0..3 {
         h.step();
@@ -646,6 +647,7 @@ fn tray_requests_open_add_url_or_the_batch_window() {
     f.push_event(Event::ShowUi {
         add_url: None,
         batch: true,
+        quit: false,
     });
     for _ in 0..3 {
         h.step();
@@ -655,8 +657,40 @@ fn tray_requests_open_add_url_or_the_batch_window() {
 
 #[test]
 fn exit_quits_the_host_not_only_the_window() {
+    // Nothing running: no question.
+    let (mut h, f) = harness(snapshot(
+        vec![item(1, "a.zip", ItemStatus::Paused, 10)],
+        vec![],
+    ));
+    h.state_mut().act(rdm_gui::Action::Quit);
+    h.run();
+    assert!(f.sent().contains(&Request::Quit));
+}
+
+#[test]
+fn quitting_while_downloading_asks_first() {
+    use rdm_ipc::api::Event;
     let (mut h, f) = harness(three());
     h.state_mut().act(rdm_gui::Action::Quit);
+    h.run();
+    h.get_by_label_contains("1 download is running");
+    assert!(!f.sent().contains(&Request::Quit), "not before the answer");
+    // Escape keeps rdm running.
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.query_by_label_contains("1 download is running").is_none());
+    assert!(!f.sent().contains(&Request::Quit));
+    // The tray's Quit asks the same way; Enter says yes.
+    f.push_event(Event::ShowUi {
+        add_url: None,
+        batch: false,
+        quit: true,
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+    h.get_by_label_contains("1 download is running");
+    h.key_press(Key::Enter);
     h.run();
     assert!(f.sent().contains(&Request::Quit));
 }

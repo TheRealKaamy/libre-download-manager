@@ -16,6 +16,10 @@ pub enum View {
     Category(String),
     Unfinished,
     Finished,
+    /// Transferring now.
+    Downloading,
+    /// Stopped with an error (to retry or give a new address).
+    Failed,
     Queue(QueueId),
 }
 
@@ -366,6 +370,8 @@ impl Store {
             View::Category(c) => it.category.as_deref() == Some(c.as_str()),
             View::Unfinished => it.status != ItemStatus::Completed,
             View::Finished => it.status == ItemStatus::Completed,
+            View::Downloading => it.status == ItemStatus::Downloading,
+            View::Failed => it.status == ItemStatus::Failed,
             View::Queue(q) => it.queue == Some(*q),
         }
     }
@@ -619,6 +625,21 @@ pub(crate) mod tests {
         s.set_view(View::Finished);
         s.set_filter("zip", true);
         assert_eq!(s.index(), &[2], "F3 searches everything");
+    }
+
+    #[test]
+    fn downloading_and_failed_views() {
+        let mut s = Store::new();
+        s.apply_snapshot(snapshot(vec![
+            item(1, "a", ItemStatus::Downloading, 10),
+            item(2, "b", ItemStatus::Failed, 20),
+            item(3, "c", ItemStatus::Paused, 30),
+        ]));
+        s.set_view(View::Downloading);
+        assert_eq!(s.index(), &[1]);
+        s.set_view(View::Failed);
+        assert_eq!(s.index(), &[2]);
+        assert_eq!(s.count(&View::Failed), 1);
     }
 
     #[test]

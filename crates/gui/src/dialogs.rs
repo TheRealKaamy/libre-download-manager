@@ -238,6 +238,7 @@ pub mod size {
     pub const FILE_INFO: (f32, f32) = (600.0, 510.0);
     pub const DUPLICATE: (f32, f32) = (620.0, 190.0);
     pub const DELETE: (f32, f32) = (480.0, 190.0);
+    pub const QUIT: (f32, f32) = (480.0, 190.0);
     pub const COMPLETE: (f32, f32) = (540.0, 300.0);
     pub const PROPERTIES: (f32, f32) = (600.0, 610.0);
     pub const COUNTDOWN: (f32, f32) = (460.0, 170.0);
@@ -397,6 +398,7 @@ impl RdmApp {
             || self.file_info.is_some()
             || self.duplicate.is_some()
             || self.confirm_delete.is_some()
+            || self.confirm_quit.is_some()
             || self.properties.is_some()
             || !self.progress_wins.is_empty()
             || !self.complete_wins.is_empty()
@@ -433,6 +435,9 @@ impl RdmApp {
         }
         if self.properties.is_some() {
             self.properties_dialog(ctx, &mut inline);
+        }
+        if self.confirm_quit.is_some() {
+            self.quit_dialog(ctx, &mut inline);
         }
         if self.new_address.is_some() {
             self.new_address_dialog(ctx, &mut inline);
@@ -947,6 +952,51 @@ impl RdmApp {
                     },
                     Pending::Other("Couldn't remove"),
                 );
+            }
+        });
+    }
+
+    // -- Quit ----------------------------------------------------------------------
+
+    /// "Quit rdm?" while downloads run. They stop and continue at the next start.
+    fn quit_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
+        let spec = Spec::new("quit", "Quit rdm", size::QUIT);
+        self.window(ctx, inline, spec, |app, ui| {
+            let Some(n) = app.confirm_quit else {
+                return;
+            };
+            let mut decided: Option<bool> = None;
+            if close_requested(ui) {
+                decided = Some(false);
+            }
+            ui.spacing_mut().item_spacing.y = theme::SP1 + 2.0;
+            heading(ui, "Quit rdm?");
+            ui.label(if n == 1 {
+                "1 download is running. It stops now and continues from the same \
+                 point when you open rdm again."
+                    .to_string()
+            } else {
+                format!(
+                    "{n} downloads are running. They stop now and continue from the \
+                     same point when you open rdm again."
+                )
+            });
+            footer(ui, |ui| {
+                if controls::button(ui, "Quit", Kind::Danger, true).clicked() {
+                    decided = Some(true);
+                }
+                if controls::button(ui, "Cancel", Kind::Secondary, true).clicked() {
+                    decided = Some(false);
+                }
+            });
+            if pressed(ui, Key::Enter) {
+                decided = Some(true);
+            }
+            if let Some(yes) = decided {
+                app.confirm_quit = None;
+                if yes {
+                    app.confirm_quit_now();
+                }
             }
         });
     }
