@@ -1413,3 +1413,100 @@ async fn a_batch_action_runs_once_on_the_first_file_when_all_parts_are_done() {
     assert!(got[0].1.ends_with("set.part1.rar"), "{:?}", got[0].1);
     cleanup(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_checksum_is_checked_and_can_be_added_after_the_download() {
+    use rdm_core::proto::{DigestAlgo, Hasher, hex_encode};
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("checksum");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    let data = rdm_testsrv::content::bytes(0, 0, 0, 1 << 20);
+    let md5 = |d: &[u8]| {
+        let mut x = Hasher::new(DigestAlgo::Md5);
+        x.update(d);
+        hex_encode(&x.finalize())
+    };
+    // Not a checksum: refused, nothing added.
+    let bad = h
+        .handle(Request::Add(AddRequest {
+            url: srv.url("/file/c0.bin?size=1MiB"),
+            checksum: Some("abc123".into()),
+            ..AddRequest::default()
+        }))
+        .await;
+    assert!(bad.is_err());
+    // As pasted from a page ("<hex>  name"): checked by the engine.
+    let Reply::Added(AddOutcome::Added(id)) = call(
+        &h,
+        Request::Add(AddRequest {
+            url: srv.url("/file/c1.bin?size=1MiB"),
+            checksum: Some(format!("{}  c1.bin", md5(&data).to_uppercase())),
+            start: true,
+            ..AddRequest::default()
+        }),
+    )
+    .await
+    else {
+        panic!()
+    };
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Finished { id: x, .. } if *x == id),
+    )
+    .await;
+    let v = snapshot(&h)
+        .await
+        .items
+        .into_iter()
+        .find(|i| i.id == id)
+        .unwrap();
+    assert_eq!(v.status, ItemStatus::Completed);
+    assert_eq!(v.checksum, Some(format!("md5:{}", md5(&data))));
+    assert_eq!(v.verified, Some(true));
+    // A wrong checksum added to the finished download: the file is read again.
+    let mut wrong = md5(&data).into_bytes();
+    wrong[0] = if wrong[0] == b'0' { b'1' } else { b'0' };
+    call(
+        &h,
+        Request::Update {
+            id,
+            patch: rdm_ipc::api::ItemPatch {
+                checksum: Some(String::from_utf8(wrong).unwrap()),
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    wait_for(&mut rx, |e| {
+        matches!(e, Event::Notice { item: Some(x), text, .. } if *x == id && text.contains("doesn't match"))
+    })
+    .await;
+    let v = snapshot(&h)
+        .await
+        .items
+        .into_iter()
+        .find(|i| i.id == id)
+        .unwrap();
+    assert_eq!(v.verified, Some(false));
+    // Removing it clears the result.
+    call(
+        &h,
+        Request::Update {
+            id,
+            patch: rdm_ipc::api::ItemPatch {
+                checksum: Some(String::new()),
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    let v = snapshot(&h)
+        .await
+        .items
+        .into_iter()
+        .find(|i| i.id == id)
+        .unwrap();
+    assert_eq!((v.checksum, v.verified), (None, None));
+    cleanup(&dir);
+}

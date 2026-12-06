@@ -433,6 +433,38 @@ fn properties_save_only_what_changed() {
 }
 
 #[test]
+fn a_checksum_pasted_in_properties_is_sent_and_its_state_shown() {
+    let mut snap = three();
+    snap.items[0].checksum = Some("md5:d41d8cd98f00b204e9800998ecf8427e".into());
+    let (mut h, f) = harness(snap);
+    h.get_by_label("a.zip").click_secondary();
+    h.run();
+    h.get_by_label("Properties…").click();
+    h.run();
+    h.get_by_label_contains("MD5: checked when the download finishes");
+    input(&h, "Checksum").click();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    input(&h, "Checksum")
+        .type_text("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  a.zip");
+    h.run();
+    h.get_by_label("Save").click();
+    h.run();
+    let patch = sent(&f)
+        .into_iter()
+        .find_map(|r| match r {
+            Request::Update { id: 1, patch } => Some(patch),
+            _ => None,
+        })
+        .expect("an Update request");
+    assert_eq!(
+        patch.checksum.as_deref(),
+        Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  a.zip")
+    );
+    assert_eq!(patch.description, None);
+}
+
+#[test]
 fn unreachable_address_can_be_added_anyway() {
     let (mut h, f) = harness(three());
     h.key_press_modifiers(Modifiers::COMMAND, Key::N);

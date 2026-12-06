@@ -169,10 +169,132 @@ pub fn percent_decode_bytes(s: &str) -> Vec<u8> {
     out
 }
 
-/// Supported digest algorithms.
+/// Supported digest algorithms. Servers' digest headers give SHA-256; checksums the
+/// user pastes from a download page may also be MD5, SHA-1 or SHA-512.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigestAlgo {
     Sha256,
+    Sha512,
+    Sha1,
+    Md5,
+}
+
+impl DigestAlgo {
+    /// The name used in the journal and the API (RFC 9530 style).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sha256 => "sha-256",
+            Self::Sha512 => "sha-512",
+            Self::Sha1 => "sha-1",
+            Self::Md5 => "md5",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Sha256, Self::Sha512, Self::Sha1, Self::Md5]
+            .into_iter()
+            .find(|a| a.name().eq_ignore_ascii_case(s))
+    }
+
+    /// Digest length in bytes.
+    pub fn bytes(self) -> usize {
+        match self {
+            Self::Sha256 => 32,
+            Self::Sha512 => 64,
+            Self::Sha1 => 20,
+            Self::Md5 => 16,
+        }
+    }
+
+    /// The algorithm of a digest of `bytes` length (each length is unique).
+    pub fn for_len(bytes: usize) -> Option<Self> {
+        [Self::Sha256, Self::Sha512, Self::Sha1, Self::Md5]
+            .into_iter()
+            .find(|a| a.bytes() == bytes)
+    }
+}
+
+/// An incremental hasher for any [`DigestAlgo`].
+#[derive(Clone)]
+/// (Boxed: the states are a few hundred bytes and travel inside engine results.)
+pub enum Hasher {
+    Sha256(Box<sha2::Sha256>),
+    Sha512(Box<sha2::Sha512>),
+    Sha1(Box<sha1::Sha1>),
+    Md5(Box<md5::Md5>),
+}
+
+impl Hasher {
+    pub fn new(algo: DigestAlgo) -> Self {
+        use sha2::Digest;
+        match algo {
+            DigestAlgo::Sha256 => Self::Sha256(Box::new(sha2::Sha256::new())),
+            DigestAlgo::Sha512 => Self::Sha512(Box::new(sha2::Sha512::new())),
+            DigestAlgo::Sha1 => Self::Sha1(Box::new(sha1::Sha1::new())),
+            DigestAlgo::Md5 => Self::Md5(Box::new(md5::Md5::new())),
+        }
+    }
+
+    pub fn algo(&self) -> DigestAlgo {
+        match self {
+            Self::Sha256(_) => DigestAlgo::Sha256,
+            Self::Sha512(_) => DigestAlgo::Sha512,
+            Self::Sha1(_) => DigestAlgo::Sha1,
+            Self::Md5(_) => DigestAlgo::Md5,
+        }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        use sha2::Digest;
+        match self {
+            Self::Sha256(h) => h.update(data),
+            Self::Sha512(h) => h.update(data),
+            Self::Sha1(h) => h.update(data),
+            Self::Md5(h) => h.update(data),
+        }
+    }
+
+    pub fn finalize(self) -> Vec<u8> {
+        use sha2::Digest;
+        match self {
+            Self::Sha256(h) => (*h).finalize().to_vec(),
+            Self::Sha512(h) => (*h).finalize().to_vec(),
+            Self::Sha1(h) => (*h).finalize().to_vec(),
+            Self::Md5(h) => (*h).finalize().to_vec(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Hasher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Hasher({})", self.algo().name())
+    }
+}
+
+/// A stored checksum, "algo:hex" (see [`DigestAlgo::name`]).
+pub fn parse_stored_checksum(s: &str) -> Option<(DigestAlgo, Vec<u8>)> {
+    let (a, hex) = s.split_once(':')?;
+    let algo = DigestAlgo::parse(a)?;
+    hex_decode(hex)
+        .filter(|v| v.len() == algo.bytes())
+        .map(|v| (algo, v))
+}
+
+/// The stored form of a checksum: "algo:hex".
+pub fn stored_checksum(algo: DigestAlgo, value: &[u8]) -> String {
+    format!("{}:{}", algo.name(), hex_encode(value))
+}
+
+/// A checksum pasted by the user: the first run of hex digits with the length of
+/// a known digest (so `sha256sum` lines and "SHA-256: ..." labels work). Returns the
+/// algorithm and the bytes.
+pub fn parse_checksum(text: &str) -> Option<(DigestAlgo, Vec<u8>)> {
+    text.split(|c: char| !c.is_ascii_hexdigit())
+        .filter_map(|run| {
+            let algo = DigestAlgo::for_len(run.len() / 2).filter(|_| run.len() % 2 == 0)?;
+            Some((algo, hex_decode(run)?))
+        })
+        .next()
 }
 
 /// An expected digest and where it came from.
@@ -399,6 +521,38 @@ pub fn filename_from_url(url: &url::Url) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pasted_checksums_are_found_and_their_algorithm_known() {
+        let sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let (a, v) = parse_checksum(&format!("{sha256}  empty.iso")).unwrap();
+        assert_eq!((a, v.len()), (DigestAlgo::Sha256, 32));
+        assert_eq!(hex_encode(&v), sha256);
+        let (a, _) = parse_checksum("MD5: D41D8CD98F00B204E9800998ECF8427E").unwrap();
+        assert_eq!(a, DigestAlgo::Md5);
+        let (a, _) = parse_checksum("sha1 da39a3ee5e6b4b0d3255bfef95601890afd80709").unwrap();
+        assert_eq!(a, DigestAlgo::Sha1);
+        // Too short for any digest.
+        assert_eq!(parse_checksum("deadbeef"), None);
+        assert_eq!(parse_checksum("not a checksum"), None);
+        for a in [
+            DigestAlgo::Sha256,
+            DigestAlgo::Sha512,
+            DigestAlgo::Sha1,
+            DigestAlgo::Md5,
+        ] {
+            assert_eq!(DigestAlgo::parse(a.name()), Some(a));
+            let mut h = Hasher::new(a);
+            h.update(b"");
+            assert_eq!(h.finalize().len(), a.bytes());
+        }
+        let mut h = Hasher::new(DigestAlgo::Md5);
+        h.update(b"");
+        assert_eq!(
+            hex_encode(&h.finalize()),
+            "d41d8cd98f00b204e9800998ecf8427e"
+        );
+    }
 
     #[test]
     fn content_range() {

@@ -76,6 +76,10 @@ pub struct Item {
     pub overwrite: bool,
     /// Speed limit in bytes/s.
     pub speed_limit: Option<u64>,
+    /// A checksum from the user, as "algo:hex" (like "sha-256:9f0a").
+    pub checksum: Option<String>,
+    /// Whether the finished file matched `checksum`; `None`: not checked.
+    pub verified: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,7 +129,7 @@ pub struct ItemEdit {
 }
 
 const ITEM_COLS: &str = "id, key, url, dest_dir, file_name, headers_json, description, category, status, \
-                         added_unix, last_try_unix, last_error, overwrite, speed_limit";
+                         added_unix, last_try_unix, last_error, overwrite, speed_limit, checksum, verified";
 
 fn item_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Item, String)> {
     Ok((
@@ -144,6 +148,8 @@ fn item_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Item, String)> {
             last_error: r.get(11)?,
             overwrite: r.get(12)?,
             speed_limit: r.get::<_, Option<i64>>(13)?.map(|v| v.max(0) as u64),
+            checksum: r.get(14)?,
+            verified: r.get(15)?,
         },
         r.get(5)?,
     ))
@@ -204,6 +210,28 @@ impl Catalog {
         conn.execute(
             "UPDATE items SET speed_limit = ?2 WHERE id = ?1",
             params![id, limit.map(|v| v.min(i64::MAX as u64) as i64)],
+        )
+        .map_err(st)?;
+        Ok(())
+    }
+
+    /// Set or clear an item's checksum ("algo:hex"); it is no longer verified.
+    pub fn set_item_checksum(&self, id: i64, checksum: Option<&str>) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE items SET checksum = ?2, verified = NULL WHERE id = ?1",
+            params![id, checksum],
+        )
+        .map_err(st)?;
+        Ok(())
+    }
+
+    /// Record whether the finished file matched the checksum.
+    pub fn set_item_verified(&self, id: i64, verified: Option<bool>) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE items SET verified = ?2 WHERE id = ?1",
+            params![id, verified],
         )
         .map_err(st)?;
         Ok(())
@@ -574,6 +602,25 @@ mod tests {
             category: None,
             overwrite: false,
         }
+    }
+
+    #[test]
+    fn checksum_is_stored_and_verifying_resets_when_it_changes() {
+        let c = Catalog::open_in_memory().unwrap();
+        let a = c.add_item(&new_item(1), "k1").unwrap();
+        let it = c.item(a).unwrap().unwrap();
+        assert_eq!((it.checksum, it.verified), (None, None));
+        c.set_item_checksum(a, Some("md5:d41d8cd98f00b204e9800998ecf8427e"))
+            .unwrap();
+        c.set_item_verified(a, Some(true)).unwrap();
+        let it = c.item(a).unwrap().unwrap();
+        assert_eq!(
+            (it.checksum.as_deref(), it.verified),
+            (Some("md5:d41d8cd98f00b204e9800998ecf8427e"), Some(true))
+        );
+        c.set_item_checksum(a, None).unwrap();
+        let it = c.item(a).unwrap().unwrap();
+        assert_eq!((it.checksum, it.verified), (None, None));
     }
 
     #[test]

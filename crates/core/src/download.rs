@@ -20,13 +20,12 @@ use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use tracing::{debug, info, warn};
 use url::Url;
 
-use sha2::{Digest, Sha256};
-
 use crate::alloc::{AllocConfig, Assignment, Estimates, SegId, SegSnap, SegmentTable, WorkerId};
 use crate::journal::{Journal, JournalError, JournalRecord, RecordState, SourceRecord};
 use crate::limit::Limiter;
 use crate::proto::{
-    self, DigestAlgo, DigestOrigin, ExpectedDigest, Identity, IdentityDiff, parse_content_range,
+    self, DigestAlgo, DigestOrigin, ExpectedDigest, Hasher, Identity, IdentityDiff,
+    parse_content_range,
 };
 use crate::storage::{self, PartFile};
 use crate::transport::{HttpConfig, HttpConn, HttpTransport, ResponseHead, TransportError};
@@ -49,8 +48,9 @@ pub struct DownloadRequest {
     pub file_name: Option<String>,
     /// Extra headers sent with every request (Referer, Cookie and so on).
     pub headers: Vec<(String, String)>,
-    /// Expected SHA-256 supplied by the user.
-    pub expected_sha256: Option<Vec<u8>>,
+    /// A checksum supplied by the user (any [`DigestAlgo`]); checked before the
+    /// file gets its final name.
+    pub expected_digest: Option<(DigestAlgo, Vec<u8>)>,
 }
 
 /// Settings for one download.
@@ -158,8 +158,12 @@ pub enum DownloadError {
     Io(#[from] io::Error),
     #[error(transparent)]
     Journal(#[from] JournalError),
-    #[error("integrity check failed: expected SHA-256 {expected}, got {actual}")]
-    Integrity { expected: String, actual: String },
+    #[error("the file doesn't match the checksum ({algo} expected {expected}, got {actual})")]
+    Integrity {
+        algo: &'static str,
+        expected: String,
+        actual: String,
+    },
     #[error("no progress: {0}")]
     Stalled(String),
     #[error("giving up after {attempts} attempts: {last}")]
@@ -648,7 +652,7 @@ pub async fn probe(
         dest_dir: PathBuf::new(),
         file_name: None,
         headers: headers.to_vec(),
-        expected_sha256: None,
+        expected_digest: None,
     };
     let mut h = base_headers(&req, policy);
     h.insert(header::RANGE, HeaderValue::from_static("bytes=0-"));
@@ -678,13 +682,19 @@ fn status_error(status: StatusCode) -> DownloadError {
     }
 }
 
-fn expected_digest(req: &DownloadRequest, head: &ResponseHead) -> Option<ExpectedDigest> {
-    if let Some(v) = &req.expected_sha256 {
-        return Some(ExpectedDigest {
-            algo: DigestAlgo::Sha256,
+fn user_digest(req: &DownloadRequest) -> Option<ExpectedDigest> {
+    req.expected_digest
+        .as_ref()
+        .map(|(algo, v)| ExpectedDigest {
+            algo: *algo,
             value: v.clone(),
             origin: DigestOrigin::User,
-        });
+        })
+}
+
+fn expected_digest(req: &DownloadRequest, head: &ResponseHead) -> Option<ExpectedDigest> {
+    if let Some(d) = user_digest(req) {
+        return Some(d);
     }
     if let Some(v) = head
         .headers
@@ -923,6 +933,16 @@ async fn resume(
     mut stop: watch::Receiver<bool>,
     mut rec: JournalRecord,
 ) -> Result<Outcome, DownloadError> {
+    // The user may have added, changed or removed a checksum since the start.
+    if let Some(d) = user_digest(req) {
+        rec.expected_digest = Some(d);
+    } else if rec
+        .expected_digest
+        .as_ref()
+        .is_some_and(|d| d.origin == DigestOrigin::User)
+    {
+        rec.expected_digest = None;
+    }
     progress.send_modify(|v| {
         v.phase = Phase::Probing;
         v.file_name = rec
@@ -1186,24 +1206,35 @@ async fn finish(
     }
     // Hash only when someone asked (expected digest or policy); continue from the
     // frontier so only the not-yet-hashed tail is read now.
-    let sha = if rec.expected_digest.is_some() || policy.compute_sha256 {
-        let (mut h, from) = hash.unwrap_or_else(|| (Sha256::new(), 0));
+    let algo = hash_algo(&rec);
+    let actual = if rec.expected_digest.is_some() || policy.compute_sha256 {
+        // A frontier state of another algorithm (the checksum changed) is dropped.
+        let (mut h, from) = hash
+            .filter(|(h, _)| h.algo() == algo)
+            .unwrap_or_else(|| (Hasher::new(algo), 0));
         let permit = storage::io_gate::read().await;
         let h = blocking(move || part.hash_range(&mut h, from, total).map(|()| h)).await?;
         drop(permit);
-        let d: [u8; 32] = h.finalize().into();
-        rec.actual_sha256 = Some(d.to_vec());
+        let d = h.finalize();
+        if algo == DigestAlgo::Sha256 {
+            rec.actual_sha256 = Some(d.clone());
+        }
         Some(d)
     } else {
         None
     };
-    let verified = match (&rec.expected_digest, sha) {
-        (Some(d), Some(sha)) if d.value != sha => {
+    let sha = rec
+        .actual_sha256
+        .as_deref()
+        .and_then(|s| <[u8; 32]>::try_from(s).ok());
+    let verified = match (&rec.expected_digest, actual) {
+        (Some(d), Some(a)) if d.value != a => {
             rec.state = RecordState::Failed;
             journal_commit(journal, &rec).await?;
             return Err(DownloadError::Integrity {
+                algo: d.algo.name(),
                 expected: proto::hex_encode(&d.value),
-                actual: proto::hex_encode(&sha),
+                actual: proto::hex_encode(&a),
             });
         }
         (Some(_), Some(_)) => true,
@@ -1309,7 +1340,15 @@ enum FirstConn {
 }
 
 /// Running SHA-256 over the contiguous prefix `[0, n)`.
-type HashState = (Sha256, u64);
+type HashState = (Hasher, u64);
+
+/// The algorithm to hash with: the expected digest's, else SHA-256 (for
+/// `Policy::compute_sha256`).
+fn hash_algo(rec: &JournalRecord) -> DigestAlgo {
+    rec.expected_digest
+        .as_ref()
+        .map_or(DigestAlgo::Sha256, |d| d.algo)
+}
 
 enum EngineEnd {
     Complete { hash: Option<HashState> },
@@ -1754,7 +1793,7 @@ async fn engine(
     // Aborted on every exit path (the task holds the part file open and polls).
     let mut frontier = Frontier(
         (rec.expected_digest.is_some() || policy.compute_sha256)
-            .then(|| tokio::spawn(hash_frontier(sh.clone()))),
+            .then(|| tokio::spawn(hash_frontier(sh.clone(), hash_algo(rec)))),
     );
 
     // Spawn the first worker from the probe/validation connection.
@@ -2082,8 +2121,8 @@ impl Drop for Frontier {
 /// Background hashing of the contiguous written prefix. Reads at most 64 MiB per
 /// step through the read gate with adaptive pacing; returns the state when the whole
 /// file is hashed (or `None` on a read error, in which case `finish` starts over).
-async fn hash_frontier(sh: Arc<Shared>) -> Option<HashState> {
-    let mut h = Sha256::new();
+async fn hash_frontier(sh: Arc<Shared>, algo: DigestAlgo) -> Option<HashState> {
+    let mut h = Hasher::new(algo);
     let mut upto = 0u64;
     loop {
         let target = sh.table().contiguous_written();
@@ -2593,7 +2632,7 @@ pub async fn check_remote(
         dest_dir: PathBuf::new(),
         file_name: None,
         headers: headers.to_vec(),
-        expected_sha256: None,
+        expected_digest: None,
     };
     let mut h = base_headers(&req, policy);
     h.insert(header::RANGE, HeaderValue::from_static("bytes=0-0"));

@@ -137,7 +137,7 @@ fn parse_url(s: &str) -> ApiResult<Url> {
     Ok(url)
 }
 
-fn internal(e: impl std::fmt::Display) -> ApiError {
+pub(crate) fn internal(e: impl std::fmt::Display) -> ApiError {
     err(ErrorCode::Internal, e.to_string())
 }
 
@@ -885,6 +885,7 @@ impl Host {
             file_name
         };
 
+        let checksum = crate::checksum::checksum_arg(r.checksum.as_deref().unwrap_or(""))?;
         let mut headers = Vec::new();
         if let Some(rf) = r
             .referer
@@ -909,6 +910,11 @@ impl Host {
                 &self.new_key(),
             )
             .map_err(internal)?;
+        if checksum.is_some() {
+            self.catalog
+                .set_item_checksum(id, checksum.as_deref())
+                .map_err(internal)?;
+        }
         let queue = match r.queue {
             Some(q) => Some(q),
             None if !r.start => rules
@@ -1008,8 +1014,14 @@ impl Host {
         Ok(())
     }
 
-    fn update_item(&self, id: ItemId, p: ItemPatch) -> ApiResult<()> {
+    fn update_item(self: &Arc<Self>, id: ItemId, p: ItemPatch) -> ApiResult<()> {
         let it = self.item(id)?;
+        // Checked first: a bad checksum changes nothing.
+        let checksum = p
+            .checksum
+            .as_deref()
+            .map(crate::checksum::checksum_arg)
+            .transpose()?;
         // Same checks and the same stored form as a newly added address; one that
         // only differs in spelling from the current one is no change at all.
         let url = match &p.url {
@@ -1046,6 +1058,11 @@ impl Host {
                 },
             )
             .map_err(internal)?;
+        if let Some(c) = checksum
+            && it.checksum != c
+        {
+            self.set_checksum(id, c.as_deref().unwrap_or(""))?;
+        }
         self.emit_item(id);
         Ok(())
     }

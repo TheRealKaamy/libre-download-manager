@@ -19,6 +19,7 @@ use crate::fmt;
 use crate::list::status_text;
 use crate::theme;
 use crate::widgets::controls::{self, Kind};
+use crate::widgets::form;
 use crate::widgets::menu::{self, Lead};
 
 /// Where dialog windows go.
@@ -76,6 +77,7 @@ pub struct FileInfo {
     pub category: Option<String>,
     pub dest_dir: String,
     pub description: String,
+    pub checksum: String,
     pub remember_folder: bool,
     pub queue: Option<QueueId>,
     pub busy: bool,
@@ -108,6 +110,7 @@ impl FileInfo {
             probe,
             name,
             description: String::new(),
+            checksum: String::new(),
             remember_folder: false,
             queue: a.queue,
             busy: false,
@@ -128,6 +131,7 @@ impl FileInfo {
             queue: if start { None } else { self.queue },
             start,
             on_duplicate: None,
+            checksum: Some(self.checksum.trim().to_string()).filter(|c| !c.is_empty()),
         }
     }
 }
@@ -181,6 +185,7 @@ pub struct Properties {
     pub referer: String,
     pub description: String,
     pub category: Option<String>,
+    pub checksum: String,
     pub error: Option<String>,
     pub busy: bool,
 }
@@ -230,11 +235,11 @@ fn dialog_id(key: impl std::hash::Hash + std::fmt::Debug) -> ViewportId {
 /// take the height their content needs.
 pub mod size {
     pub const ADD_URL: (f32, f32) = (540.0, 150.0);
-    pub const FILE_INFO: (f32, f32) = (600.0, 470.0);
+    pub const FILE_INFO: (f32, f32) = (600.0, 510.0);
     pub const DUPLICATE: (f32, f32) = (620.0, 190.0);
     pub const DELETE: (f32, f32) = (480.0, 190.0);
     pub const COMPLETE: (f32, f32) = (540.0, 300.0);
-    pub const PROPERTIES: (f32, f32) = (600.0, 540.0);
+    pub const PROPERTIES: (f32, f32) = (600.0, 610.0);
     pub const COUNTDOWN: (f32, f32) = (460.0, 170.0);
     pub const NEW_ADDRESS: (f32, f32) = (560.0, 150.0);
 }
@@ -760,6 +765,14 @@ impl RdmApp {
                 &mut f.description,
                 "optional",
             );
+            form::field_info_row(
+                ui,
+                "Checksum",
+                egui::Id::new("fi-sum"),
+                &mut f.checksum,
+                "optional",
+                form::CHECKSUM_INFO,
+            );
             controls::row(ui, "Later into", |ui| {
                 let cur = f
                     .queue
@@ -1171,6 +1184,12 @@ impl RdmApp {
             referer: it.referer.clone().unwrap_or_default(),
             description: it.description.clone().unwrap_or_default(),
             category: it.category.clone(),
+            checksum: it
+                .checksum
+                .as_deref()
+                .map(form::checksum_hex)
+                .unwrap_or_default()
+                .to_string(),
             error: None,
             busy: false,
         });
@@ -1230,6 +1249,14 @@ impl RdmApp {
                 &mut pr.description,
                 "optional",
             );
+            form::field_info_row(
+                ui,
+                "Checksum",
+                egui::Id::new("pr-sum"),
+                &mut pr.checksum,
+                "optional",
+                form::CHECKSUM_INFO,
+            );
             controls::row(ui, "Category", |ui| {
                 let cur = pr.category.clone().unwrap_or_else(|| "None".into());
                 controls::dropdown(ui, "Category", &cur, 220.0, |ui| {
@@ -1254,13 +1281,22 @@ impl RdmApp {
             let st = status_text(&it, progress.as_ref(), pal).line_long();
             controls::fact(ui, "Status", &st);
             controls::fact(ui, "Can resume", if it.resumable { "Yes" } else { "No" });
+            if let Some(c) = form::checksum_state(&it) {
+                controls::fact(ui, "Checked", &c);
+            }
             if let Some(e) = &pr.error {
                 controls::message(ui, icon::WARNING_CIRCLE, e, pal.error);
             }
             let changed = pr.url.trim() != it.url
                 || pr.referer.trim() != it.referer.as_deref().unwrap_or_default()
                 || pr.description.trim() != it.description.as_deref().unwrap_or_default()
-                || pr.category != it.category;
+                || pr.category != it.category
+                || !pr.checksum.trim().eq_ignore_ascii_case(
+                    it.checksum
+                        .as_deref()
+                        .map(form::checksum_hex)
+                        .unwrap_or_default(),
+                );
             footer(ui, |ui| {
                 if controls::button(ui, "Save", Kind::Primary, changed && !pr.busy).clicked() {
                     save = true;
@@ -1290,6 +1326,13 @@ impl RdmApp {
                     description: opt(&pr.description, it.description.as_deref()),
                     category: (pr.category != it.category)
                         .then(|| pr.category.clone().unwrap_or_default()),
+                    checksum: (!pr.checksum.trim().eq_ignore_ascii_case(
+                        it.checksum
+                            .as_deref()
+                            .map(form::checksum_hex)
+                            .unwrap_or_default(),
+                    ))
+                    .then(|| pr.checksum.trim().to_string()),
                 };
                 pr.busy = true;
                 pr.error = None;

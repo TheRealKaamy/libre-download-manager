@@ -284,6 +284,7 @@ impl Host {
 
     /// Download `id` completed: its own action and its batch's, if any.
     pub(crate) fn item_completed(self: &Arc<Self>, id: ItemId) {
+        self.check_after_finish(id);
         self.groups_completed(Some(id));
         let a = self.after.lock().ok().and_then(|mut s| s.items.remove(&id));
         if let Some(a) = a {

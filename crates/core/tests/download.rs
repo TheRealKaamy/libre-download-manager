@@ -63,7 +63,8 @@ async fn get_with(
         dest_dir: dir.clone(),
         file_name: None,
         headers: vec![],
-        expected_sha256: sha,
+        // The algorithm goes by the digest's length (MD5, SHA-1, SHA-256, SHA-512).
+        expected_digest: sha.map(|v| (rdm_core::proto::DigestAlgo::for_len(v.len()).unwrap(), v)),
     };
     let (ptx, prx) = watch::channel(DownloadView::default());
     let (stx, srx) = watch::channel(false);
@@ -478,6 +479,62 @@ async fn digests_verify_or_fail() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_md5_or_sha1_is_checked_before_the_file_gets_its_name() {
+    use rdm_core::proto::{DigestAlgo, Hasher};
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("md5");
+    let size = 3usize << 20;
+    let data = content::bytes(0, 0, 0, size);
+    let digest = |a| {
+        let mut h = Hasher::new(a);
+        h.update(&data);
+        h.finalize()
+    };
+    for (i, algo) in [DigestAlgo::Md5, DigestAlgo::Sha1, DigestAlgo::Sha512]
+        .into_iter()
+        .enumerate()
+    {
+        let r = get_with(
+            &srv.url(&format!("/file/ok{i}.bin?size=3MiB&rate=8MB")),
+            &dir,
+            policy(),
+            Arc::new(MemJournal::default()),
+            None,
+            Some(digest(algo)),
+        )
+        .await;
+        let c = completed(&r);
+        assert!(c.verified, "{algo:?}");
+        assert!(
+            c.sha256.is_none(),
+            "SHA-256 is only kept when it was the one checked"
+        );
+    }
+    let mut wrong = digest(DigestAlgo::Md5);
+    wrong[0] ^= 1;
+    let r = get_with(
+        &srv.url("/file/bad.bin?size=3MiB"),
+        &dir,
+        policy(),
+        Arc::new(MemJournal::default()),
+        None,
+        Some(wrong),
+    )
+    .await;
+    match &r.out {
+        Err(e @ DownloadError::Integrity { algo, .. }) => {
+            assert_eq!(*algo, "md5");
+            assert!(e.to_string().contains("doesn't match the checksum"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        !dir.join("bad.bin").exists(),
+        "a bad file keeps its temporary name"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn connections_spread_over_edges_and_bad_edge_is_quarantined() {
     let srv = TestServer::builder().edges(3).start().await.unwrap();
     srv.set_edge(
@@ -850,7 +907,7 @@ async fn get_keyed(
         dest_dir: dir.to_path_buf(),
         file_name: Some("big.bin".into()),
         headers: vec![],
-        expected_sha256: None,
+        expected_digest: None,
     };
     let (ptx, prx) = watch::channel(DownloadView::default());
     let (stx, srx) = watch::channel(false);

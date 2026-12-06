@@ -856,18 +856,16 @@ impl RdmApp {
                 if browse {
                     b.picking_program = Some(pick_program(&repaint));
                 }
-                controls::row_with_id(ui, "Arguments", |ui, lid| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        form::info(
-                            ui,
-                            "[File] is replaced by the first file.\n\
-                             Example for 7-Zip: x [File]\n\
-                             Use quotes for an argument with spaces.",
-                        );
-                        controls::field(ui, egui::Id::new("batch-args"), &mut b.args, "[File]")
-                            .labelled_by(lid);
-                    });
-                });
+                form::field_info_row(
+                    ui,
+                    "Arguments",
+                    egui::Id::new("batch-args"),
+                    &mut b.args,
+                    "[File]",
+                    "[File] is replaced by the first file.\n\
+                     Example for 7-Zip: x [File]\n\
+                     Use quotes for an argument with spaces.",
+                );
             }
             let run_ok = b.after != After::Run || !b.program.trim().is_empty();
             let can_add = chosen > 0 && !busy && run_ok;

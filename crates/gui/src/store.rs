@@ -564,6 +564,8 @@ pub(crate) mod tests {
             referer: None,
             speed_limit: None,
             when_done: None,
+            checksum: None,
+            verified: None,
         }
     }
 

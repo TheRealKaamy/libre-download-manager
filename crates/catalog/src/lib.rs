@@ -20,7 +20,7 @@ pub mod queues;
 pub mod rules;
 
 /// Current schema version (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const MIGRATIONS: &[&str] = &[
     // v1
@@ -132,6 +132,12 @@ const MIGRATIONS: &[&str] = &[
     // v4 (additive): per-download speed limit in bytes/s; NULL means none.
     r#"
     ALTER TABLE items ADD COLUMN speed_limit INTEGER;
+    "#,
+    // v5 (additive): a checksum the user pasted ("sha-256:<hex>", also md5,
+    // sha-1, sha-512) and whether the finished file matched it (NULL: not checked).
+    r#"
+    ALTER TABLE items ADD COLUMN checksum TEXT;
+    ALTER TABLE items ADD COLUMN verified INTEGER;
     "#,
 ];
 
@@ -288,9 +294,9 @@ impl Journal for Catalog {
             weak: weak.unwrap_or(false),
             tag,
         });
-        let expected_digest = match (algo.as_deref(), dexp) {
-            (Some("sha-256"), Some(value)) => Some(ExpectedDigest {
-                algo: DigestAlgo::Sha256,
+        let expected_digest = match (algo.as_deref().and_then(DigestAlgo::parse), dexp) {
+            (Some(algo), Some(value)) => Some(ExpectedDigest {
+                algo,
                 value,
                 origin: parse_origin(dorig.as_deref().unwrap_or("user")),
             }),
@@ -367,7 +373,7 @@ impl Journal for Catalog {
         let total = rec.identity.total.map(to_i64).transpose()?;
         let (algo, dexp, dorig) = match &rec.expected_digest {
             Some(d) => (
-                Some("sha-256"),
+                Some(d.algo.name()),
                 Some(d.value.clone()),
                 Some(origin_str(d.origin)),
             ),

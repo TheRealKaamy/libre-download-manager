@@ -55,6 +55,12 @@ pub struct ItemView {
     /// Final file path once known (after the probe).
     #[serde(default)]
     pub path: Option<String>,
+    /// The checksum to check against, as "algo:hex" (like "sha-256:9f0a").
+    #[serde(default)]
+    pub checksum: Option<String>,
+    /// Whether the finished file matched `checksum`; `None`: not checked (yet).
+    #[serde(default)]
+    pub verified: Option<bool>,
     #[serde(default)]
     pub category: Option<String>,
     #[serde(default)]
@@ -282,6 +288,10 @@ pub struct AddRequest {
     /// Answer to a previous [`AddOutcome::Duplicate`].
     #[serde(default)]
     pub on_duplicate: Option<DuplicateChoice>,
+    /// A checksum to check the finished file against (MD5, SHA-1, SHA-256 or
+    /// SHA-512 in hex; surrounding text such as a file name is ignored).
+    #[serde(default)]
+    pub checksum: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -312,6 +322,9 @@ pub struct ItemPatch {
     pub referer: Option<String>,
     #[serde(default)]
     pub category: Option<String>,
+    /// `Some("")` removes it. A finished download is checked at once.
+    #[serde(default)]
+    pub checksum: Option<String>,
 }
 
 /// Queue settings (`None` = unchanged).

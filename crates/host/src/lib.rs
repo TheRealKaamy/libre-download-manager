@@ -6,6 +6,7 @@
 )]
 
 pub mod after;
+pub mod checksum;
 pub mod clip;
 pub mod desktop;
 pub mod host;

@@ -121,6 +121,8 @@ pub fn item(id: i64, name: &str, status: ItemStatus, added: i64) -> ItemView {
         referer: None,
         speed_limit: None,
         when_done: None,
+        checksum: None,
+        verified: None,
     }
 }
 
@@ -308,6 +310,8 @@ pub fn demo() -> Snapshot {
         ),
     ];
     items[7].last_error = Some("HTTP 410 Gone".into());
+    items[6].checksum =
+        Some("sha-256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into());
     items[1].queue = Some(3);
     let progress = vec![
         progress(3, 210 * MB, 0.24, 16, 892e3),

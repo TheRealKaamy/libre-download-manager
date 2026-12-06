@@ -461,6 +461,47 @@ pub fn line<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// A form row with a folder field and a Browse button at its right edge. Returns
 /// the field's response and whether Browse was clicked.
+/// A labelled text field with an "i" icon after it.
+pub fn field_info_row(
+    ui: &mut Ui,
+    label: &str,
+    id: Id,
+    text: &mut String,
+    hint: &str,
+    info_text: &str,
+) -> Response {
+    super::controls::row_with_id(ui, label, |ui, lid| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            info(ui, info_text);
+            super::controls::field(ui, id, text, hint).labelled_by(lid)
+        })
+        .inner
+    })
+}
+
+/// What to say about a download's checksum, if it has one.
+pub fn checksum_state(it: &rdm_ipc::api::ItemView) -> Option<String> {
+    let c = it.checksum.as_deref()?;
+    let kind = rdm_ipc::text::checksum_kind(c).unwrap_or("Checksum");
+    Some(match it.verified {
+        Some(true) => format!("{kind}: the file matches"),
+        Some(false) => format!("{kind}: the file doesn't match"),
+        None if it.status == rdm_ipc::api::ItemStatus::Completed => {
+            format!("{kind}: checking…")
+        }
+        None => format!("{kind}: checked when the download finishes"),
+    })
+}
+
+/// The hex part of a stored checksum ("sha-256:9f…" → "9f…").
+pub fn checksum_hex(stored: &str) -> &str {
+    stored.split_once(':').map_or(stored, |(_, h)| h)
+}
+
+/// The info text for checksum fields.
+pub const CHECKSUM_INFO: &str = "Paste the MD5, SHA-1, SHA-256 or SHA-512 value from the \
+     download page. rdm checks the file when it is done.";
+
 pub fn folder_row(
     ui: &mut Ui,
     label: &str,

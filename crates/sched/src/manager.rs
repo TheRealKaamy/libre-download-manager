@@ -331,6 +331,8 @@ impl Manager {
 
         let me = self.clone();
         let id = it.id;
+        // The checksum this run checks the file against.
+        let checked = it.checksum.clone();
         let _ = self.events.send(ManagerEvent::Started { id, origin });
         tokio::spawn(async move {
             // One run per item at a time: wait until the run we replace has ended
@@ -343,7 +345,7 @@ impl Manager {
             // new run instead of this one.
             let _ = stop_tx.send(true);
             // Status first, so everyone who hears about the end reads the result.
-            me.record(id, origin, &done);
+            me.record(id, origin, &done, checked.as_deref());
             let replaced = match me.running.lock() {
                 Ok(mut m) => {
                     if m.get(&id).is_some_and(|h| h.run == run) {
@@ -402,7 +404,7 @@ impl Manager {
     /// The item's status after a run. A queue's item that failed in a way worth
     /// retrying goes back to "queued" (its session decides about retries); the same
     /// failure of a download the user started is shown as failed.
-    fn record(&self, id: i64, origin: Origin, done: &Done) {
+    fn record(&self, id: i64, origin: Origin, done: &Done, checked: Option<&str>) {
         let (status, err) = match done {
             Done::Unchanged | Done::Finished(ItemOutcome::Completed, _) => {
                 (ItemStatus::Completed, None)
@@ -415,6 +417,20 @@ impl Manager {
         };
         if let Err(e) = self.catalog.set_item_status(id, status, err.as_deref()) {
             warn!(item = id, %e, "could not record download result");
+        }
+        // The engine checked the file against the checksum it was given; it still
+        // counts if the user didn't change it meanwhile.
+        if matches!(done, Done::Finished(ItemOutcome::Completed, _))
+            && let Some(c) = checked
+            && self
+                .catalog
+                .item(id)
+                .ok()
+                .flatten()
+                .is_some_and(|it| it.checksum.as_deref() == Some(c))
+            && let Err(e) = self.catalog.set_item_verified(id, Some(true))
+        {
+            warn!(item = id, %e, "could not record the checksum result");
         }
     }
 
@@ -523,7 +539,10 @@ async fn run_item(
         dest_dir: PathBuf::from(&it.dest_dir),
         file_name,
         headers: it.headers.clone(),
-        expected_sha256: None,
+        expected_digest: it
+            .checksum
+            .as_deref()
+            .and_then(rdm_core::proto::parse_stored_checksum),
     };
     match download::run(req, policy, journal, progress, stop).await {
         Ok(Outcome::Completed(_)) => Done::Finished(ItemOutcome::Completed, None),

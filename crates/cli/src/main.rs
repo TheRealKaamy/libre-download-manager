@@ -306,12 +306,13 @@ async fn get(a: GetArgs) -> anyhow::Result<ExitCode> {
             .with_context(|| format!("bad header {h:?}, expected 'Name: value'"))?;
         headers.push((k.trim().to_string(), v.trim().to_string()));
     }
-    let expected_sha256 = match &a.sha256 {
-        Some(h) => Some(
+    let expected_digest = match &a.sha256 {
+        Some(h) => Some((
+            proto::DigestAlgo::Sha256,
             proto::hex_decode(h)
                 .filter(|b| b.len() == 32)
                 .context("--sha256 must be 64 hex digits")?,
-        ),
+        )),
         None => None,
     };
     let mut policy = Policy {
@@ -346,7 +347,7 @@ async fn get(a: GetArgs) -> anyhow::Result<ExitCode> {
         dest_dir: a.dir.clone(),
         file_name: a.name.clone(),
         headers,
-        expected_sha256,
+        expected_digest,
     };
 
     let (ptx, prx) = watch::channel(DownloadView::default());

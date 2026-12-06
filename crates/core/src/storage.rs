@@ -4,8 +4,6 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
 /// Process-wide limits on concurrent blocking disk operations, so many connections
 /// and downloads can't flood the disk and make the computer hang. Writes beyond the
 /// limit wait, which slows the sockets down too.
@@ -241,7 +239,7 @@ impl PartFile {
     /// reads served quickly (page cache, fast SSDs) run at full speed; when a chunk
     /// read is slow (the disk is the bottleneck), we sleep as long as it took, leaving
     /// the disk about half idle for other programs.
-    pub fn hash_range(&self, h: &mut Sha256, from: u64, to: u64) -> io::Result<()> {
+    pub fn hash_range(&self, h: &mut crate::proto::Hasher, from: u64, to: u64) -> io::Result<()> {
         const CHUNK: usize = 4 << 20;
         const SLOW_READ: std::time::Duration = std::time::Duration::from_millis(15);
         let mut buf = vec![0u8; CHUNK];
@@ -265,6 +263,28 @@ fn parent_dir(p: &Path) -> PathBuf {
     match p.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
         _ => PathBuf::from("."),
+    }
+}
+
+/// Hash a whole file (a finished download), paced like [`PartFile::hash_range`].
+/// Callers hold an `io_gate::read` permit.
+pub fn hash_file(path: &Path, h: &mut crate::proto::Hasher) -> io::Result<()> {
+    use std::io::Read;
+    const CHUNK: usize = 4 << 20;
+    const SLOW_READ: std::time::Duration = std::time::Duration::from_millis(15);
+    let mut f = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        let t = std::time::Instant::now();
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        let took = t.elapsed();
+        h.update(&buf[..n]);
+        if took > SLOW_READ {
+            std::thread::sleep(took.min(std::time::Duration::from_millis(200)));
+        }
     }
 }
 
@@ -452,6 +472,7 @@ fn copy_across(part: &Path, dest: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("rdm-storage-{tag}-{}", std::process::id()));
@@ -471,11 +492,11 @@ mod tests {
         let p = PartFile::create(&pp, Some(10 << 20)).unwrap();
         let data: Vec<u8> = (0..10u32 << 20).map(|i| (i % 251) as u8).collect();
         p.write_at(0, &data).unwrap();
-        let mut a = Sha256::new();
+        let mut a = crate::proto::Hasher::new(crate::proto::DigestAlgo::Sha256);
         p.hash_range(&mut a, 0, 3_000_001).unwrap();
         p.hash_range(&mut a, 3_000_001, 10 << 20).unwrap();
         let whole: [u8; 32] = Sha256::digest(&data).into();
-        assert_eq!(<[u8; 32]>::from(a.finalize()), whole);
+        assert_eq!(a.finalize(), whole);
         cleanup(&d);
     }
 
