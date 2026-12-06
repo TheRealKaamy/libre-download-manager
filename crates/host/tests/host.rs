@@ -1102,3 +1102,69 @@ async fn a_headless_host_refuses_power_actions() {
     .await;
     cleanup(&dir);
 }
+
+// -- single instance and the local socket ------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_host_per_state_folder_and_requests_over_the_socket() {
+    use rdm_host::instance::{self, Claim};
+    let dir = tmpdir("instance");
+    let lock = instance::claim(&dir).unwrap();
+    assert!(matches!(lock, Claim::Host(_)));
+    assert!(
+        matches!(instance::claim(&dir).unwrap(), Claim::Taken),
+        "a second claim loses while the first holds the lock"
+    );
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    tokio::spawn(instance::serve(h.clone(), dir.clone()));
+    let d2 = dir.clone();
+    let reply = tokio::task::spawn_blocking(move || {
+        instance::call(
+            &d2,
+            &Request::ShowUi {
+                add_url: Some("http://x/y".into()),
+                batch: false,
+            },
+            Duration::from_secs(5),
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(reply, Ok(Reply::Ok));
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::ShowUi { add_url: Some(u), batch: false } if u == "http://x/y"),
+    )
+    .await;
+    // Errors come back as errors, and any request works (the snapshot here).
+    let d3 = dir.clone();
+    let (snap, bad) = tokio::task::spawn_blocking(move || {
+        (
+            instance::call(&d3, &Request::List, Duration::from_secs(5)),
+            instance::call(
+                &d3,
+                &Request::Start { ids: vec![424242] },
+                Duration::from_secs(5),
+            ),
+        )
+    })
+    .await
+    .unwrap();
+    assert!(matches!(snap.unwrap(), Ok(Reply::Snapshot(_))));
+    assert!(bad.unwrap().unwrap_err().contains("424242"));
+    drop(lock);
+    assert!(matches!(instance::claim(&dir).unwrap(), Claim::Host(_)));
+    cleanup(&dir);
+}
+
+#[test]
+fn tray_choices_match_the_window_menus() {
+    let tray: Vec<_> = rdm_host::desktop::CHOICES.iter().map(|(a, _)| *a).collect();
+    let gui: Vec<_> = rdm_gui::fmt::WHEN_DONE_CHOICES
+        .iter()
+        .map(|(a, _)| *a)
+        .collect();
+    assert_eq!(tray, gui);
+}

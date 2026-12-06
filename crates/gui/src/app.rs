@@ -53,7 +53,10 @@ pub enum Action {
     },
     /// Arm (or clear) the "when all downloads finish" action.
     WhenAllDone(Option<rdm_ipc::api::WhenDone>),
+    /// Quit rdm (the host too, not only this window).
     Quit,
+    /// Close the window (the host is quitting).
+    CloseWindow,
 }
 
 /// What a pending request was for.
@@ -505,7 +508,16 @@ impl RdmApp {
                         // The watched download stopped: watch again to get its
                         // saved map instead of live detail.
                         Event::Idle(id) if self.watched == Some(*id) => self.watched = None,
-                        Event::Quitting => self.act(Action::Quit),
+                        Event::Quitting => self.act(Action::CloseWindow),
+                        Event::ShowUi { add_url, batch } => {
+                            if let Some(ctx) = &self.ctx {
+                                ctx.send_viewport_cmd_to(
+                                    egui::ViewportId::ROOT,
+                                    egui::ViewportCommand::Focus,
+                                );
+                            }
+                            self.show_requested(add_url.clone(), *batch);
+                        }
                         Event::ItemRemoved(id) => {
                             self.progress_wins.retain(|w| w.id != *id);
                             self.complete_wins.retain(|w| w.id != *id);
@@ -809,6 +821,17 @@ impl RdmApp {
 
     // -- actions -------------------------------------------------------------------
 
+    /// Something outside the window asked for it (tray, second launch): open Add
+    /// URL (`Some("")`: blank) or the batch window.
+    pub fn show_requested(&mut self, add_url: Option<String>, batch: bool) {
+        if batch {
+            self.act(Action::Batch(None));
+        }
+        if let Some(t) = add_url {
+            self.act(Action::AddUrl(Some(t).filter(|t| !t.trim().is_empty())));
+        }
+    }
+
     /// Queue an action for the end of the frame.
     pub fn act(&mut self, a: Action) {
         self.actions.push(a);
@@ -943,7 +966,11 @@ impl RdmApp {
                 Request::SetWhenDone { id: None, action },
                 Pending::Other("Couldn't set that"),
             ),
-            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::Quit => {
+                self.request(Request::Quit, Pending::Other("Couldn't quit"));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
 

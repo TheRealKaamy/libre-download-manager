@@ -408,11 +408,14 @@ pub enum Request {
     /// Run the counting-down action now.
     #[serde(rename = "actions.run_countdown_now")]
     RunCountdownNow,
-    /// Show the main window (tray, a second launch), optionally with Add URL open.
+    /// Show the main window (tray, a second launch); `add_url` opens Add URL with
+    /// that text (empty: blank), `batch` the batch window.
     #[serde(rename = "ui.show")]
     ShowUi {
         #[serde(default)]
         add_url: Option<String>,
+        #[serde(default)]
+        batch: bool,
     },
     #[serde(rename = "host.quit")]
     Quit,
@@ -493,10 +496,12 @@ pub enum Event {
     CountdownCancelled,
     /// The "when all downloads finish" action changed.
     WhenAllDone(Option<WhenDone>),
-    /// A client asked for the main window.
+    /// A client asked for the main window ([`Request::ShowUi`]).
     ShowUi {
         #[serde(default)]
         add_url: Option<String>,
+        #[serde(default)]
+        batch: bool,
     },
     /// A download finished; the GUI decides whether to show the completion dialog.
     Finished {

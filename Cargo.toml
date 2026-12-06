@@ -53,6 +53,11 @@ egui-phosphor = { version = "0.14", default-features = false, features = ["regul
 egui_kittest = "0.36"
 open = "5.3"
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"] }
+ksni = { version = "0.3", default-features = false, features = ["tokio"] }
+# Notifications: zbus 5 directly (already in the tree via accesskit and ksni);
+# notify-rust 4.19 would add a second D-Bus stack (zbus 6).
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+interprocess = { version = "2.4", features = ["tokio"] }
 
 # errors / logging / cli
 thiserror = "2"

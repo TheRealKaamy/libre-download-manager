@@ -310,6 +310,11 @@ impl Host {
 
     // -- views ---------------------------------------------------------------------
 
+    /// Display name of a download.
+    pub fn item_name(&self, id: ItemId) -> Option<String> {
+        self.item_view(id).ok().flatten().map(|v| v.name)
+    }
+
     pub(crate) fn item_view(&self, id: ItemId) -> ApiResult<Option<ItemView>> {
         let Some(it) = self.catalog.item(id).map_err(internal)? else {
             return Ok(None);
@@ -685,8 +690,8 @@ impl Host {
                 self.end_countdown(true);
                 Ok(Reply::Ok)
             }
-            Request::ShowUi { add_url } => {
-                self.emit(Event::ShowUi { add_url });
+            Request::ShowUi { add_url, batch } => {
+                self.emit(Event::ShowUi { add_url, batch });
                 Ok(Reply::Ok)
             }
             Request::Quit => {

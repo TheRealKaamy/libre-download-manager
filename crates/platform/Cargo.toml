@@ -11,3 +11,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { workspace = true, optional = true }
+zbus = { workspace = true, optional = true }
+
+[features]
+# Tray and notifications (the host); rdm-cli and the Android core don't need them.
+desktop = ["dep:ksni", "dep:zbus"]

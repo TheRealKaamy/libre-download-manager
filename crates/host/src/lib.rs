@@ -6,7 +6,9 @@
 )]
 
 pub mod after;
+pub mod desktop;
 pub mod host;
+pub mod instance;
 pub mod local;
 pub mod scheduler;
 pub mod views;

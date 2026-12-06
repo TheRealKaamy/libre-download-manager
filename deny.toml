@@ -38,6 +38,12 @@ exceptions = [
   # Windows clipboard backend of arboard and its helper; Boost licence (OSI, permissive).
   { crate = "clipboard-win", allow = ["BSL-1.0"] },
   { crate = "error-code", allow = ["BSL-1.0"] },
+  # The Linux tray (ksni) is Unlicense (public-domain dedication, OSI and FSF
+  # approved); two helpers of interprocess (local sockets) are 0BSD (OSI,
+  # permissive, no attribution needed).
+  { crate = "ksni", allow = ["Unlicense"] },
+  { crate = "doctest-file", allow = ["0BSD"] },
+  { crate = "recvmsg", allow = ["0BSD"] },
 ]
 
 [licenses.private]

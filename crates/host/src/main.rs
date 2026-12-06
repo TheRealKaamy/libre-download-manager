@@ -3,17 +3,24 @@
 // Logs then go to `%LOCALAPPDATA%\rdm\rdm.log` (see `log_target`).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //!
-//! `rdm [--headless] [--state-dir DIR]`. The IPC server, tray and single-instance
-//! forwarding come later.
+//! `rdm [--headless | --minimized] [--state-dir DIR] [-s]`. One host per state
+//! folder: a second launch shows the running one's window. Closing the window keeps
+//! the host in the tray where there is one.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use anyhow::Context;
-use rdm_host::{Host, HostConfig, LocalClient};
+use rdm_host::desktop::{self, UiMsg};
+use rdm_host::{Host, HostConfig, LocalClient, instance};
+use rdm_ipc::api::{Reply, Request};
 
 struct Args {
     headless: bool,
+    /// Start in the tray without a window (autostart).
+    minimized: bool,
     state_dir: Option<PathBuf>,
     /// Start this queue on launch (`-s`, `/s`).
     start_queue: Option<String>,
@@ -24,6 +31,7 @@ struct Args {
 fn args() -> anyhow::Result<Args> {
     let mut a = Args {
         headless: false,
+        minimized: false,
         state_dir: None,
         start_queue: None,
         titlebar: None,
@@ -32,6 +40,7 @@ fn args() -> anyhow::Result<Args> {
     while let Some(x) = it.next() {
         match x.as_str() {
             "--headless" => a.headless = true,
+            "--minimized" => a.minimized = true,
             "--state-dir" => {
                 a.state_dir = Some(it.next().context("--state-dir needs a path")?.into())
             }
@@ -48,7 +57,7 @@ fn args() -> anyhow::Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: rdm [--headless] [--state-dir DIR] [-s | --start-queue[=NAME]] \
+                    "usage: rdm [--headless | --minimized] [--state-dir DIR] [-s | --start-queue[=NAME]] \
                      [--titlebar[=windows|gnome|macos]]"
                 );
                 std::process::exit(0);
@@ -73,9 +82,21 @@ fn log_target(state_dir: &std::path::Path) -> Option<std::fs::File> {
 
 fn main() -> anyhow::Result<()> {
     let a = args()?;
-    let state_dir = a.state_dir.unwrap_or_else(rdm_platform::paths::data_dir);
+    let state_dir = a
+        .state_dir
+        .clone()
+        .unwrap_or_else(rdm_platform::paths::data_dir);
     std::fs::create_dir_all(&state_dir)
         .with_context(|| format!("creating {}", state_dir.display()))?;
+
+    // One host per state folder: a second launch hands over to the running one.
+    let _lock = match instance::claim(&state_dir)
+        .with_context(|| format!("locking {}", state_dir.display()))?
+    {
+        instance::Claim::Host(lock) => lock,
+        instance::Claim::Taken => return forward(&a, &state_dir),
+    };
+
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,wgpu=warn,naga=warn,eframe=warn".into());
     match log_target(&state_dir) {
@@ -121,11 +142,19 @@ fn main() -> anyhow::Result<()> {
             .catalog()
             .queue_by_name(name)?
             .with_context(|| format!("no queue named {name:?}"))?;
-        rt.block_on(host.handle(rdm_ipc::api::Request::StartQueue { id: q.id }))
+        rt.block_on(host.handle(Request::StartQueue { id: q.id }))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
     }
 
     rt.spawn(keep_awake(host.clone(), awake));
+    {
+        let (h, dir) = (host.clone(), state_dir.clone());
+        rt.spawn(async move {
+            if let Err(e) = instance::serve(h, dir).await {
+                tracing::warn!(%e, "local socket unavailable: a second launch can't reach this one");
+            }
+        });
+    }
 
     if a.headless {
         rt.block_on(async {
@@ -142,15 +171,86 @@ fn main() -> anyhow::Result<()> {
         quit_signal(&h2).await;
         h2.shutdown().await;
     });
-    let client = LocalClient::connect(host.clone(), rt.handle());
-    let r = rdm_gui::run(
-        Box::new(client),
-        rdm_gui::GuiOptions {
-            fake_titlebar: a.titlebar,
-        },
-    );
+
+    let gui_open = Arc::new(AtomicBool::new(false));
+    let (ui_tx, ui_rx) = std::sync::mpsc::channel();
+    rt.spawn(desktop::relay(host.clone(), gui_open.clone(), ui_tx));
+    let tray = rt.block_on(desktop::start_tray(host.clone()));
+
+    // GUI sessions: closing the main window ends one; with a tray the host keeps
+    // running until something asks for a window again.
+    let mut next = if a.minimized && tray.is_some() {
+        ui_rx.recv().unwrap_or(UiMsg::Quit)
+    } else {
+        UiMsg::Show {
+            add_url: None,
+            batch: false,
+        }
+    };
+    let mut told_tray = false;
+    let mut result = Ok(());
+    while let UiMsg::Show { add_url, batch } = next {
+        gui_open.store(true, Ordering::SeqCst);
+        let client = LocalClient::connect(host.clone(), rt.handle());
+        let r = rdm_gui::run(
+            Box::new(client),
+            rdm_gui::GuiOptions {
+                fake_titlebar: a.titlebar,
+                add_url,
+                batch,
+            },
+        );
+        gui_open.store(false, Ordering::SeqCst);
+        if let Err(e) = r {
+            result = Err(anyhow::anyhow!("{e}"));
+            break;
+        }
+        if host.is_quitting() || tray.is_none() {
+            break;
+        }
+        if !told_tray {
+            told_tray = true;
+            rt.block_on(rdm_platform::notify::show(
+                "rdm is still running",
+                "Downloads and schedules carry on. Open rdm again from its tray icon.",
+            ))
+            .ok();
+        }
+        next = ui_rx.recv().unwrap_or(UiMsg::Quit);
+    }
     rt.block_on(host.shutdown());
-    r.map_err(|e| anyhow::anyhow!("{e}"))
+    result
+}
+
+/// Another rdm runs for this state folder: ask it to show its window (and start
+/// the queue, with `-s`), then exit.
+fn forward(a: &Args, state_dir: &std::path::Path) -> anyhow::Result<()> {
+    let wait = std::time::Duration::from_secs(10);
+    let call = |req: Request| -> anyhow::Result<Reply> {
+        instance::call(state_dir, &req, wait)
+            .context("rdm is already running but doesn't answer")?
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    };
+    if let Some(name) = &a.start_queue {
+        let Reply::Snapshot(s) = call(Request::List)? else {
+            anyhow::bail!("unexpected reply from the running rdm");
+        };
+        let q = s
+            .queues
+            .iter()
+            .find(|q| &q.name == name)
+            .with_context(|| format!("no queue named {name:?}"))?;
+        call(Request::StartQueue { id: q.id })?;
+    }
+    if a.headless {
+        eprintln!("rdm is already running");
+        return Ok(());
+    }
+    call(Request::ShowUi {
+        add_url: None,
+        batch: false,
+    })?;
+    Ok(())
 }
 
 /// Settings key: hold off automatic sleep while downloading (on by default).

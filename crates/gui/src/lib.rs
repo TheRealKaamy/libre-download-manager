@@ -39,6 +39,10 @@ pub struct GuiOptions {
     /// Draw title bars inside the windows (debugging on Hyprland); overrides
     /// `RDM_TITLEBAR`.
     pub fake_titlebar: Option<TitleStyle>,
+    /// Open Add URL at once with this text (empty: blank).
+    pub add_url: Option<String>,
+    /// Open the batch window at once.
+    pub batch: bool,
 }
 
 /// Run a GUI session until the main window closes.
@@ -66,6 +70,7 @@ pub fn run(client: Box<dyn Client>, gui: GuiOptions) -> Result<(), String> {
             theme::install(&cc.egui_ctx);
             let mut app = RdmApp::new(client);
             app.set_fake_titlebar(fake);
+            app.show_requested(gui.add_url, gui.batch);
             Ok(Box::new(Shell { app }))
         }),
     )

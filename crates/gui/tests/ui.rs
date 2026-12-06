@@ -585,6 +585,37 @@ fn pasting_several_links_opens_the_batch_list() {
 }
 
 #[test]
+fn tray_requests_open_add_url_or_the_batch_window() {
+    use rdm_ipc::api::Event;
+    let (mut h, f) = harness_sized(three(), egui::vec2(1280.0, 900.0));
+    f.push_event(Event::ShowUi {
+        add_url: Some(String::new()),
+        batch: false,
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+    h.get_by_label("Recent addresses");
+    let (mut h, f) = harness_sized(three(), egui::vec2(1280.0, 900.0));
+    f.push_event(Event::ShowUi {
+        add_url: None,
+        batch: true,
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+    h.get_by_label("From a pattern");
+}
+
+#[test]
+fn exit_quits_the_host_not_only_the_window() {
+    let (mut h, f) = harness(three());
+    h.state_mut().act(rdm_gui::Action::Quit);
+    h.run();
+    assert!(f.sent().contains(&Request::Quit));
+}
+
+#[test]
 fn shutdown_after_this_download_is_sent_to_the_host() {
     use rdm_ipc::api::WhenDone;
     let (mut h, f) = harness(three());
