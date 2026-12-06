@@ -864,6 +864,56 @@ async fn fresh(
 // ---------------------------------------------------------------------------
 // resume
 
+/// Second sample for a new address: up to 64 KiB at the end of the
+/// durable span that reaches furthest into the file, when the file is over 64 MiB
+/// and that span is clear of the first sample at `first`.
+fn tail_sample(rec: &JournalRecord, first: u64) -> Option<(u64, u64)> {
+    if rec.identity.total? <= 64 << 20 {
+        return None;
+    }
+    let s = rec
+        .segments
+        .iter()
+        .filter(|s| s.mark > s.start)
+        .max_by_key(|s| s.mark)?;
+    let k = SAMPLE_BYTES.min(s.mark - s.start);
+    let a = s.mark - k;
+    (a >= first + SAMPLE_BYTES).then_some((a, k))
+}
+
+/// Fetch bytes `[a, a+k)` from `url` (a 206 answer is required).
+async fn fetch_sample(
+    transport: &HttpTransport,
+    url: &Url,
+    headers: &HeaderMap,
+    a: u64,
+    k: u64,
+    policy: &Policy,
+) -> Result<Vec<u8>, DownloadError> {
+    let mut h = headers.clone();
+    h.insert(
+        header::RANGE,
+        HeaderValue::from_str(&format!("bytes={a}-{}", a + k - 1))
+            .map_err(|e| DownloadError::Protocol(e.to_string()))?,
+    );
+    let mut o = open(transport, url, &h, policy.max_redirects).await?;
+    if o.head.status != StatusCode::PARTIAL_CONTENT {
+        o.conn.abandon();
+        return Err(status_error(o.head.status));
+    }
+    let mut out = Vec::with_capacity(k as usize);
+    while (out.len() as u64) < k {
+        let c = timeout(policy.stall_timeout, o.conn.chunk())
+            .await
+            .map_err(|_| DownloadError::Stalled("sample read timed out".into()))??;
+        let Some(c) = c else { break };
+        out.extend_from_slice(&c);
+    }
+    out.truncate(k as usize);
+    o.conn.abandon();
+    Ok(out)
+}
+
 async fn resume(
     req: &DownloadRequest,
     policy: &Policy,
@@ -934,7 +984,16 @@ async fn resume(
         .first()
         .map(|s| s.original_url.clone())
         .unwrap_or_else(|| req.url.to_string());
-    let original = Url::parse(&original).map_err(|e| DownloadError::Protocol(e.to_string()))?;
+    // A new address (the user replaced an expired or broken link):
+    // it must serve the same file, checked by size and samples of the bytes we
+    // already have; then it replaces the old source.
+    let swapped = original != req.url.as_str();
+    let original = if swapped {
+        info!(from = %original, to = %req.url, "resuming from a new address");
+        req.url.clone()
+    } else {
+        Url::parse(&original).map_err(|e| DownloadError::Protocol(e.to_string()))?
+    };
     // Validation only reads: a stop here leaves the record and part file as they are.
     let paused = Outcome::Paused {
         durable: rec.durable_bytes(),
@@ -1002,14 +1061,48 @@ async fn resume(
         None
     };
     let diff = rec.identity.compare(&now, policy.ignore_mtime);
-    let accept = match (diff, sample_match) {
-        (IdentityDiff::Same, Some(false)) => false,
-        (IdentityDiff::Same, _) => true,
-        (IdentityDiff::NeedsSample, Some(true)) => true,
-        (IdentityDiff::NeedsSample, None) => true, // nothing durable to compare; validators agree on size
-        (IdentityDiff::ValidatorChanged, Some(true)) => policy.trust_sample,
-        _ => false,
-    };
+    if swapped {
+        // Another server may send other validators, so only the bytes decide: the
+        // sample near the start (above) and, for big files, one near the end.
+        let end_match = match tail_sample(&rec, a) {
+            Some((a2, k2)) => {
+                let sample = tokio::select! {
+                    r = fetch_sample(transport, &original, &headers, a2, k2, policy) => r?,
+                    _ = until_stopped(&mut stop) => return Ok(paused),
+                };
+                let p = part.clone();
+                let local = blocking(move || {
+                    let mut local = vec![0u8; k2 as usize];
+                    p.read_at(a2, &mut local).map(|()| local)
+                })
+                .await?;
+                Some(sample == local)
+            }
+            None => None,
+        };
+        if sample_match == Some(false) || end_match == Some(false) {
+            opened.conn.abandon();
+            return Err(DownloadError::FileChanged(
+                "the new address has a different file (the downloaded bytes don't match)".into(),
+            ));
+        }
+        rec.identity.etag = now.etag.clone();
+        rec.identity.last_modified = now.last_modified.clone();
+        rec.sources = vec![SourceRecord {
+            original_url: req.url.to_string(),
+            final_url: Some(opened.final_url.to_string()),
+            headers: req.headers.clone(),
+        }];
+    }
+    let accept = swapped
+        || match (diff, sample_match) {
+            (IdentityDiff::Same, Some(false)) => false,
+            (IdentityDiff::Same, _) => true,
+            (IdentityDiff::NeedsSample, Some(true)) => true,
+            (IdentityDiff::NeedsSample, None) => true, // nothing durable to compare; validators agree on size
+            (IdentityDiff::ValidatorChanged, Some(true)) => policy.trust_sample,
+            _ => false,
+        };
     if !accept {
         let detail = match (diff, sample_match) {
             (IdentityDiff::SizeChanged, _) => "size changed".to_string(),

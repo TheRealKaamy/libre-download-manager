@@ -876,6 +876,12 @@ impl RdmApp {
         {
             self.act(Action::ShowProgress(id));
         }
+        if !finished
+            && !active
+            && menu::item(ui, Lead::Icon(icon::LINK), "New address…", None, true).clicked()
+        {
+            self.act(Action::NewAddress(id));
+        }
         if !finished {
             menu::submenu(
                 ui,

@@ -441,6 +441,7 @@ impl RdmApp {
             // -- button bar ---------------------------------------------------------
             let mut pause = false;
             let mut resume = false;
+            let mut new_address = false;
             footer(ui, |ui| {
                 // Right to left: Cancel on the far right, Pause/Resume to its left.
                 if controls::button(ui, "Cancel", Kind::Secondary, true)
@@ -460,6 +461,12 @@ impl RdmApp {
                 {
                     resume = true;
                 }
+                // A failed download often has an expired link: offer a new one.
+                if s == Shown::Failed
+                    && controls::button(ui, "New address…", Kind::Secondary, true).clicked()
+                {
+                    new_address = true;
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     if disclosure(ui, w.details, "Hide details", "Show details") {
                         next.details = !next.details;
@@ -473,6 +480,9 @@ impl RdmApp {
                 } else if !finished {
                     resume = true;
                 }
+            }
+            if new_address {
+                app.act(crate::app::Action::NewAddress(w.id));
             }
             if pause {
                 app.request(

@@ -39,6 +39,8 @@ pub enum Action {
     OpenFolder(ItemId),
     ShowProgress(ItemId),
     Properties(ItemId),
+    /// Give a download a new address (its link expired) and resume it.
+    NewAddress(ItemId),
     CopyUrl(ItemId),
     MoveToQueue(Option<QueueId>),
     /// The Queues & scheduler window, with this queue selected.
@@ -70,6 +72,8 @@ pub(crate) enum Pending {
     /// One address of a batch.
     BatchAdd,
     Update,
+    /// The address of this download was replaced: resume it.
+    NewAddress(ItemId),
     /// A queue change from the Queues window (errors show there).
     Queue(&'static str),
     QueueCreated,
@@ -118,6 +122,7 @@ pub struct RdmApp {
     pub(crate) duplicate: Option<Duplicate>,
     pub(crate) confirm_delete: Option<Confirm>,
     pub(crate) properties: Option<Properties>,
+    pub(crate) new_address: Option<crate::dialogs::NewAddress>,
     pub(crate) progress_wins: Vec<ProgressWin>,
     pub(crate) complete_wins: Vec<CompleteWin>,
     pub(crate) queues_win: Option<QueuesWin>,
@@ -247,6 +252,7 @@ impl RdmApp {
             duplicate: None,
             confirm_delete: None,
             properties: None,
+            new_address: None,
             progress_wins: Vec::new(),
             complete_wins: Vec::new(),
             queues_win: None,
@@ -610,6 +616,21 @@ impl RdmApp {
                     a.error = Some(e.message);
                 }
             }
+            (Some(Pending::NewAddress(id)), Ok(_)) => {
+                self.new_address = None;
+                self.request(
+                    Request::Start { ids: vec![id] },
+                    Pending::Other("Couldn't resume"),
+                );
+            }
+            (Some(Pending::NewAddress(_)), Err(e)) => {
+                if let Some(n) = &mut self.new_address {
+                    n.busy = false;
+                    n.error = Some(e.message);
+                } else {
+                    self.notify(NoticeLevel::Error, e.message);
+                }
+            }
             (Some(Pending::Update), Ok(_)) => self.properties = None,
             (Some(Pending::Update), Err(e)) => {
                 if let Some(p) = &mut self.properties {
@@ -871,6 +892,13 @@ impl RdmApp {
             Action::Properties(id) => {
                 self.show_properties(id);
                 self.focus_dialog("properties");
+            }
+            Action::NewAddress(id) => {
+                self.new_address = Some(crate::dialogs::NewAddress {
+                    id,
+                    ..Default::default()
+                });
+                self.focus_dialog("new-address");
             }
             Action::Resume => {
                 let ids: Vec<ItemId> = self

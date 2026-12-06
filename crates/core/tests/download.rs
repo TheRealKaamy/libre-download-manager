@@ -834,3 +834,114 @@ async fn speed_limit_holds_and_can_change_while_running() {
     assert_content(completed(&r), 4 << 20, 4, 0);
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
 }
+
+/// Like `get_with`, but with a fixed journal key, so the address can change
+/// between runs (the host keys by download id).
+async fn get_keyed(
+    key: &str,
+    url: &str,
+    dir: &std::path::Path,
+    j: Arc<dyn Journal>,
+    stop_after: Option<Duration>,
+) -> Run {
+    let req = DownloadRequest {
+        key: key.into(),
+        url: Url::parse(url).unwrap(),
+        dest_dir: dir.to_path_buf(),
+        file_name: Some("big.bin".into()),
+        headers: vec![],
+        expected_sha256: None,
+    };
+    let (ptx, prx) = watch::channel(DownloadView::default());
+    let (stx, srx) = watch::channel(false);
+    if let Some(d) = stop_after {
+        tokio::spawn(async move {
+            tokio::time::sleep(d).await;
+            let _ = stx.send(true);
+        });
+    } else {
+        std::mem::forget(stx);
+    }
+    let out = tokio::time::timeout(
+        Duration::from_secs(60),
+        download::run(req, policy(), j, ptx, srx),
+    )
+    .await
+    .expect("download hung");
+    let view = prx.borrow().clone();
+    Run { out, view }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_address_for_the_same_file_resumes_where_it_stopped() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("swap");
+    let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
+    // 72 MiB so the second sample near the end is taken too.
+    let old = srv.url("/file/old.bin?size=72MiB&seed=9&rate=1MB&etag=strong");
+    let r = get_keyed(
+        "k",
+        &old,
+        &dir,
+        j.clone(),
+        Some(Duration::from_millis(1500)),
+    )
+    .await;
+    let Ok(Outcome::Paused { durable, .. }) = r.out else {
+        panic!("expected pause, got {:?}", r.out)
+    };
+    assert!(durable > 1 << 20, "too little downloaded: {durable}");
+
+    // A different file at the new address (other bytes, same size): refused, data kept.
+    let wrong = srv.url("/file/wrong.bin?size=72MiB&seed=10");
+    let r = get_keyed("k", &wrong, &dir, j.clone(), None).await;
+    assert!(
+        matches!(&r.out, Err(DownloadError::FileChanged(m)) if m.contains("different file")),
+        "{:?}",
+        r.out
+    );
+    // A different size: refused too.
+    let short = srv.url("/file/short.bin?size=71MiB&seed=9");
+    let r = get_keyed("k", &short, &dir, j.clone(), None).await;
+    assert!(
+        matches!(r.out, Err(DownloadError::FileChanged(_))),
+        "{:?}",
+        r.out
+    );
+    assert!(
+        dir.join("big.bin.rdm-part").exists(),
+        "partial data must be kept"
+    );
+
+    // The same file at a new address (another validator form too): it continues.
+    let new = srv.url("/file/new.bin?size=72MiB&seed=9&etag=weak");
+    let r = get_keyed("k", &new, &dir, j.clone(), None).await;
+    let c = completed(&r);
+    assert!(c.resumed);
+    assert_content(c, 72 << 20, 9, 0);
+    assert!(
+        srv.stats("new.bin").bytes_sent < (72 << 20) - durable + (4 << 20),
+        "the new address re-downloaded what we had"
+    );
+    // Two small samples (start and end) were checked before going on.
+    let samples = srv
+        .stats("new.bin")
+        .log
+        .iter()
+        .filter_map(|l| {
+            l.range
+                .as_deref()?
+                .strip_prefix("bytes=")
+                .map(str::to_owned)
+        })
+        .filter(|r| {
+            let (a, b) = r.split_once('-').unwrap();
+            let (a, b): (u64, u64) = (a.parse().unwrap(), b.parse().unwrap_or(u64::MAX));
+            b - a < 64 << 10
+        })
+        .count();
+    assert!(
+        samples >= 2,
+        "expected start and end samples, saw {samples}"
+    );
+}

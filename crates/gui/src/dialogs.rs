@@ -185,6 +185,16 @@ pub struct Properties {
     pub busy: bool,
 }
 
+/// "New address" for a download whose link expired or broke.
+#[derive(Debug, Clone, Default)]
+pub struct NewAddress {
+    pub id: ItemId,
+    pub url: String,
+    pub error: Option<String>,
+    pub busy: bool,
+    pub focused: bool,
+}
+
 /// What a dialog window asks for.
 pub(crate) struct Spec {
     pub id: ViewportId,
@@ -226,6 +236,7 @@ pub mod size {
     pub const COMPLETE: (f32, f32) = (540.0, 300.0);
     pub const PROPERTIES: (f32, f32) = (600.0, 540.0);
     pub const COUNTDOWN: (f32, f32) = (460.0, 170.0);
+    pub const NEW_ADDRESS: (f32, f32) = (560.0, 150.0);
 }
 
 /// Draw a dialog body; returns the window height it needs (content, gap, button
@@ -387,6 +398,7 @@ impl RdmApp {
             || self.queues_win.is_some()
             || self.options_win.is_some()
             || self.store.countdown.is_some()
+            || self.new_address.is_some()
     }
 
     /// Draw every open dialog. In [`WindowMode::Inline`] only the topmost one is
@@ -416,6 +428,9 @@ impl RdmApp {
         }
         if self.properties.is_some() {
             self.properties_dialog(ctx, &mut inline);
+        }
+        if self.new_address.is_some() {
+            self.new_address_dialog(ctx, &mut inline);
         }
         for w in self.complete_wins.clone().into_iter().rev() {
             self.complete_dialog(ctx, &mut inline, w);
@@ -927,6 +942,83 @@ impl RdmApp {
 
     /// "The computer shuts down in 42 s" with Cancel (the default) and "now".
     /// Closing the window cancels too: the safe answer when in doubt.
+    fn new_address_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
+        let Some(id) = self.new_address.as_ref().map(|n| n.id) else {
+            return;
+        };
+        let Some(it) = self.store.items.get(&id).cloned() else {
+            self.new_address = None;
+            return;
+        };
+        let spec = Spec::new(
+            "new-address",
+            format!("New address for {}", it.name),
+            size::NEW_ADDRESS,
+        );
+        self.window(ctx, inline, spec, |app, ui| {
+            let Some(n) = app.new_address.as_mut() else {
+                return;
+            };
+            let pal = theme::palette(ui.ctx());
+            let mut cancel = close_requested(ui);
+            let mut ok = false;
+            let r = controls::row_with_id(ui, "New address", |ui, lid| {
+                let w = ui.available_width() - theme::ICON_SM - theme::SP2 * 2.0;
+                let r = ui
+                    .allocate_ui(vec2(w, theme::CONTROL_H + 4.0), |ui| {
+                        controls::field(ui, egui::Id::new("na-url"), &mut n.url, "https://…")
+                            .labelled_by(lid)
+                    })
+                    .inner;
+                crate::widgets::form::info(
+                    ui,
+                    "Paste a new link to the same file, for example when the old link \
+                     expired. rdm checks that it is the same file, then continues from \
+                     where it stopped.",
+                );
+                r
+            });
+            if !n.focused {
+                n.focused = true;
+                r.request_focus();
+            }
+            if r.changed() {
+                n.error = None;
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                ok = true;
+            }
+            if let Some(e) = &n.error {
+                controls::message(ui, icon::WARNING_CIRCLE, e, pal.error);
+            }
+            let usable = !n.busy && !n.url.trim().is_empty() && n.url.trim() != it.url;
+            footer(ui, |ui| {
+                if controls::button(ui, "Use it and resume", Kind::Primary, usable).clicked() {
+                    ok = true;
+                }
+                if controls::button(ui, "Cancel", Kind::Secondary, true).clicked() {
+                    cancel = true;
+                }
+            });
+            if ok && usable {
+                n.busy = true;
+                let url = n.url.trim().to_string();
+                app.request(
+                    Request::Update {
+                        id,
+                        patch: ItemPatch {
+                            url: Some(url),
+                            ..Default::default()
+                        },
+                    },
+                    Pending::NewAddress(id),
+                );
+            } else if cancel {
+                app.new_address = None;
+            }
+        });
+    }
+
     fn countdown_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
         let Some(c) = self.store.countdown.clone() else {
             return;

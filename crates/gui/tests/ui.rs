@@ -876,3 +876,27 @@ fn speed_limit_from_the_download_window() {
     h.run();
     assert!(sent(&f).contains(&Request::SetSpeedLimit { id: 3, limit: None }));
 }
+
+#[test]
+fn new_address_replaces_the_link_and_resumes() {
+    use rdm_ipc::api::ItemPatch;
+    let (mut h, f) = harness(three());
+    h.state_mut().act(rdm_gui::Action::NewAddress(2));
+    h.run();
+    h.step();
+    h.get_by_label("New address")
+        .type_text("https://mirror.example.org/file.iso");
+    h.run();
+    h.get_by_label("Use it and resume").click();
+    h.run();
+    h.run();
+    let sent = f.sent();
+    assert!(sent.contains(&Request::Update {
+        id: 2,
+        patch: ItemPatch {
+            url: Some("https://mirror.example.org/file.iso".into()),
+            ..ItemPatch::default()
+        },
+    }));
+    assert!(sent.contains(&Request::Start { ids: vec![2] }), "{sent:?}");
+}
