@@ -545,6 +545,46 @@ fn when_done_choice_opens_the_folder_instead_of_the_complete_window() {
 }
 
 #[test]
+fn batch_pattern_adds_each_checked_address_to_the_queue() {
+    // Tall enough that the embedded window's buttons are on screen.
+    let (mut h, f) = harness_sized(three(), egui::vec2(1280.0, 900.0));
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+    h.run();
+    h.get_by_label("Address").type_text("http://h/f.part*.rar");
+    h.run();
+    h.get_by_label("http://h/f.part1.rar");
+    h.get_by_label("http://h/f.part2.rar").click();
+    h.run();
+    h.get_by_label("Add 9").click();
+    h.run();
+    let adds: Vec<_> = f
+        .sent()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::Add(a) => Some(a),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(adds.len(), 9);
+    assert_eq!(adds[0].url, "http://h/f.part1.rar");
+    assert!(adds.iter().all(|a| a.queue == Some(1) && !a.start));
+    assert!(!adds.iter().any(|a| a.url.ends_with("part2.rar")));
+    assert_eq!(adds[8].url, "http://h/f.part10.rar");
+}
+
+#[test]
+fn pasting_several_links_opens_the_batch_list() {
+    let (mut h, _f) = harness(three());
+    h.state_mut().act(rdm_gui::Action::AddUrl(Some(
+        "http://h/a.r00\nhttp://h/a.r01 http://h/a.r00".into(),
+    )));
+    h.run();
+    h.run();
+    h.get_by_label_contains("2 of 2 addresses");
+    h.get_by_label("http://h/a.r01");
+}
+
+#[test]
 fn shutdown_after_this_download_is_sent_to_the_host() {
     use rdm_ipc::api::WhenDone;
     let (mut h, f) = harness(three());

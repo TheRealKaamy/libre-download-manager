@@ -26,6 +26,8 @@ pub enum Density {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     AddUrl(Option<String>),
+    /// The batch window, optionally with pasted links.
+    Batch(Option<String>),
     Resume,
     Stop,
     StopAll,
@@ -61,6 +63,8 @@ pub(crate) enum Pending {
     Setting(&'static str),
     Probe,
     Add(AddRequest),
+    /// One address of a batch.
+    BatchAdd,
     Update,
     /// A queue change from the Queues window (errors show there).
     Queue(&'static str),
@@ -105,6 +109,7 @@ pub struct RdmApp {
     pub(crate) list_viewport: (f32, f32),
     // dialogs and feedback
     pub(crate) add_url: Option<AddUrl>,
+    pub(crate) batch: Option<crate::batch::Batch>,
     pub(crate) file_info: Option<FileInfo>,
     pub(crate) duplicate: Option<Duplicate>,
     pub(crate) confirm_delete: Option<Confirm>,
@@ -233,6 +238,7 @@ impl RdmApp {
             focus_filter: false,
             list_viewport: (0.0, 0.0),
             add_url: None,
+            batch: None,
             file_info: None,
             duplicate: None,
             confirm_delete: None,
@@ -621,6 +627,10 @@ impl RdmApp {
                     self.duplicate = Some(Duplicate::new(req, existing, name, path_exists));
                 }
             },
+            (Some(Pending::BatchAdd), Ok(Reply::Added(out))) => {
+                self.batch_reply(Ok(matches!(out, AddOutcome::Added(_))));
+            }
+            (Some(Pending::BatchAdd), Err(e)) => self.batch_reply(Err(e.message)),
             (Some(Pending::Add(_)), Err(e)) => {
                 if let Some(f) = &mut self.file_info {
                     f.error = Some(e.message);
@@ -799,7 +809,8 @@ impl RdmApp {
 
     // -- actions -------------------------------------------------------------------
 
-    pub(crate) fn act(&mut self, a: Action) {
+    /// Queue an action for the end of the frame.
+    pub fn act(&mut self, a: Action) {
         self.actions.push(a);
     }
 
@@ -811,6 +822,10 @@ impl RdmApp {
 
     fn run_action(&mut self, a: Action, ctx: &egui::Context) {
         match a {
+            Action::AddUrl(Some(t)) if crate::batch::links_in(&t).len() > 1 => {
+                self.open_batch(Some(&t));
+            }
+            Action::Batch(links) => self.open_batch(links.as_deref()),
             Action::AddUrl(prefill) => {
                 if self.add_url.is_some() {
                     if let (Some(a), Some(t)) = (self.add_url.as_mut(), prefill) {
@@ -978,6 +993,9 @@ impl RdmApp {
             && (t.starts_with("http://") || t.starts_with("https://"))
         {
             self.act(Action::AddUrl(Some(t)));
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::N)) {
+            self.act(Action::Batch(None));
         }
         let cmd = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
         if cmd(Key::N) {

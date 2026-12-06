@@ -377,6 +377,7 @@ impl RdmApp {
 
     pub(crate) fn any_dialog(&self) -> bool {
         self.add_url.is_some()
+            || self.batch.is_some()
             || self.file_info.is_some()
             || self.duplicate.is_some()
             || self.confirm_delete.is_some()
@@ -406,6 +407,9 @@ impl RdmApp {
         }
         if self.add_url.is_some() {
             self.add_url_dialog(ctx, &mut inline);
+        }
+        if self.batch.is_some() {
+            self.batch_dialog(ctx, &mut inline);
         }
         if self.confirm_delete.is_some() {
             self.delete_dialog(ctx, &mut inline);
@@ -496,6 +500,8 @@ impl RdmApp {
             if r.changed() {
                 a.error = None;
             }
+            // Several links pasted at once: they go to the batch list.
+            let several = r.changed() && crate::batch::links_in(&a.url).len() > 1;
             if let Some(u) = pick {
                 a.url = u;
                 a.error = None;
@@ -560,7 +566,9 @@ impl RdmApp {
             if clear {
                 app.clear_url_history();
             }
-            if cancel {
+            if several && let Some(a) = app.add_url.take() {
+                app.open_batch(Some(&a.url));
+            } else if cancel {
                 app.add_url = None;
             } else if ok {
                 app.probe_add_url();

@@ -371,6 +371,23 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.get_by_label("Limit how much queues download").click();
             h.run();
         }),
+        ("dlg-batch", |h| {
+            h.get_by_label("File").click();
+            h.run();
+            h.get_by_label("Add many downloads…").click();
+            h.run();
+            h.get_by_label("Address")
+                .type_text("https://files.example.net/archive.part*.rar");
+            h.run();
+            h.run();
+        }),
+        ("dlg-batch-pasted", |h| {
+            h.state_mut().act(rdm_gui::Action::Batch(Some(
+                "https://mirror.example.org/set/photos-1.zip\nhttps://mirror.example.org/set/photos-2.zip\nhttps://mirror.example.org/set/photos-3.zip".into(),
+            )));
+            h.run();
+            h.run();
+        }),
         ("dlg-countdown", |h| {
             push(rdm_ipc::api::Event::Countdown(
                 rdm_ipc::api::CountdownView {

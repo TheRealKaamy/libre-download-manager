@@ -6,6 +6,7 @@
 )]
 
 mod app;
+mod batch;
 pub mod chrome;
 mod dialogs;
 pub mod fmt;

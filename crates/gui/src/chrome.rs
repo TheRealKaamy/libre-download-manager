@@ -189,6 +189,20 @@ impl RdmApp {
             {
                 self.act(Action::AddUrl(None));
             }
+            if item(
+                ui,
+                Lead::Icon(icon::LIST_PLUS),
+                "Add many downloads…",
+                Some(&ctx.format_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::N,
+                ))),
+                true,
+            )
+            .clicked()
+            {
+                self.act(Action::Batch(None));
+            }
             menu::separator(ui);
             if item(
                 ui,
