@@ -28,6 +28,10 @@ pub type GroupFn =
 /// Runs a power action for real (`rdm-platform`); tests pass a recorder.
 pub type PowerFn = Arc<dyn Fn(WhenDone) -> std::io::Result<()> + Send + Sync>;
 
+/// Settings key: the download that holds a "when done" action, saved so it
+/// survives a restart (`[[id, action]]`; at most one entry by the one-at-a-time rule).
+pub(crate) const ITEM_WHEN_DONE_KEY: &str = "when_done.items";
+
 /// Default countdown before an action runs.
 pub const COUNTDOWN: Duration = Duration::from_secs(60);
 
@@ -110,6 +114,42 @@ pub(crate) fn from_plan(plan: &ActionPlan) -> (Option<WhenDone>, Vec<CompletionA
 }
 
 impl Host {
+    /// Save the per-download actions (call after every change).
+    fn save_item_actions(&self) {
+        let list: Vec<(ItemId, WhenDone)> = match self.after.lock() {
+            Ok(s) => s.items.iter().map(|(i, a)| (*i, *a)).collect(),
+            Err(_) => return,
+        };
+        if let Err(e) = self.catalog().set_setting(ITEM_WHEN_DONE_KEY, &list) {
+            warn!(%e, "could not save the download's \"when done\" action");
+        }
+    }
+
+    /// At start: bring back the saved per-download action, if its download is
+    /// still in the list and not finished.
+    pub(crate) fn load_item_actions(&self) {
+        let list: Vec<(ItemId, WhenDone)> = self
+            .catalog()
+            .setting(ITEM_WHEN_DONE_KEY)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let keep: Vec<(ItemId, WhenDone)> = list
+            .into_iter()
+            .filter(|(id, _)| {
+                self.catalog()
+                    .item(*id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|it| it.status != rdm_catalog::queues::ItemStatus::Completed)
+            })
+            .collect();
+        if let Ok(mut s) = self.after.lock() {
+            s.items = keep.into_iter().collect();
+        }
+        self.save_item_actions();
+    }
+
     pub(crate) fn when_done_of(&self, id: ItemId) -> Option<WhenDone> {
         self.after.lock().ok()?.items.get(&id).copied()
     }
@@ -158,6 +198,7 @@ impl Host {
                 None => s.items.remove(&id),
             };
         }
+        self.save_item_actions();
         self.emit_item(id);
         Ok(())
     }
@@ -184,6 +225,9 @@ impl Host {
             }
             Err(_) => Vec::new(),
         };
+        if !cleared.is_empty() {
+            self.save_item_actions();
+        }
         for i in cleared {
             self.emit_item(i);
         }
@@ -204,8 +248,12 @@ impl Host {
 
     /// The download was removed from the list: forget its action.
     pub(crate) fn forget_when_done(&self, id: ItemId) {
-        if let Ok(mut s) = self.after.lock() {
-            s.items.remove(&id);
+        let had = self
+            .after
+            .lock()
+            .is_ok_and(|mut s| s.items.remove(&id).is_some());
+        if had {
+            self.save_item_actions();
         }
         // Its batch membership went with the catalog row.
     }
@@ -297,6 +345,7 @@ impl Host {
         self.groups_completed(Some(id));
         let a = self.after.lock().ok().and_then(|mut s| s.items.remove(&id));
         if let Some(a) = a {
+            self.save_item_actions();
             let name = self
                 .item_view(id)
                 .ok()

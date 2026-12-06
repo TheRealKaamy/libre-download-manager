@@ -865,9 +865,12 @@ type Ran = Arc<std::sync::Mutex<Vec<rdm_ipc::api::WhenDone>>>;
 
 /// A host whose power actions are recorded instead of run, with a short countdown.
 fn power_host(dir: &std::path::Path, countdown: Duration) -> (Arc<Host>, Ran) {
+    power_host_on(Arc::new(Catalog::open_in_memory().unwrap()), dir, countdown)
+}
+
+fn power_host_on(c: Arc<Catalog>, dir: &std::path::Path, countdown: Duration) -> (Arc<Host>, Ran) {
     let ran: Ran = Arc::default();
     let r2 = ran.clone();
-    let c = Arc::new(Catalog::open_in_memory().unwrap());
     let h = Host::start(
         c,
         HostConfig {
@@ -1590,5 +1593,45 @@ async fn a_batch_action_is_kept_across_a_restart() {
     assert_eq!(got[0].0, GroupAction::OpenFolder);
     assert!(got[0].1.ends_with("kept.part1.rar"), "{:?}", got[0].1);
     assert!(catalog.batches().unwrap().is_empty());
+    cleanup(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_downloads_when_done_action_is_kept_across_a_restart() {
+    use rdm_ipc::api::WhenDone;
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("after-restart");
+    let c = Arc::new(Catalog::open(&dir.join("catalog.db")).unwrap());
+    let (h, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30));
+    let id = add(&h, srv.url("/file/r.bin?size=64KiB"), false, None).await;
+    call(
+        &h,
+        Request::SetWhenDone {
+            id,
+            action: Some(WhenDone::Shutdown),
+        },
+    )
+    .await;
+    let when = |s: rdm_ipc::api::Snapshot| s.items.iter().find(|i| i.id == id).unwrap().when_done;
+    // The next run still has it.
+    let (h2, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30));
+    assert_eq!(when(snapshot(&h2).await), Some(WhenDone::Shutdown));
+    // Cleared there: gone for the run after that too.
+    call(&h2, Request::SetWhenDone { id, action: None }).await;
+    let (h3, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30));
+    assert_eq!(when(snapshot(&h3).await), None);
+    // A download that finished meanwhile doesn't bring its action back.
+    call(
+        &h3,
+        Request::SetWhenDone {
+            id,
+            action: Some(WhenDone::Sleep),
+        },
+    )
+    .await;
+    c.set_item_status(id, rdm_catalog::queues::ItemStatus::Completed, None)
+        .unwrap();
+    let (h4, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30));
+    assert_eq!(when(snapshot(&h4).await), None);
     cleanup(&dir);
 }

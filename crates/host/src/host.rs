@@ -203,6 +203,8 @@ impl Host {
         tokio::spawn(manager_events(host.clone()));
         tokio::spawn(progress_fan_in(host.clone()));
         tokio::spawn(scheduler::run(host.clone()));
+        // "When done" actions saved by the previous run.
+        host.load_item_actions();
         // A batch whose last part finished while no desktop host ran.
         host.groups_completed(None);
         host
