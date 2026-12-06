@@ -85,68 +85,13 @@ impl Tray {
     }
 }
 
-/// The tray glyph, drawn here (no image files): a disc with a down arrow over a
-/// base line, accent-colored while downloading, grey when idle. ARGB32, big-endian
-/// (the StatusNotifierItem pixmap format), `size` by `size` pixels.
-pub fn icon_argb(size: u32, active: bool) -> Vec<u8> {
-    let (r, g, b) = if active {
-        (0x3a, 0x6e, 0xf0)
-    } else {
-        (0x6b, 0x72, 0x80)
-    };
-    let s = size as f32;
-    let mut out = Vec::with_capacity((size * size * 4) as usize);
-    // 4x4 supersampling for smooth edges.
-    const N: u32 = 4;
-    for y in 0..size {
-        for x in 0..size {
-            let (mut disc, mut glyph) = (0u32, 0u32);
-            for sy in 0..N {
-                for sx in 0..N {
-                    let px = (x as f32 + (sx as f32 + 0.5) / N as f32) / s;
-                    let py = (y as f32 + (sy as f32 + 0.5) / N as f32) / s;
-                    let (dx, dy) = (px - 0.5, py - 0.5);
-                    if dx * dx + dy * dy <= 0.47 * 0.47 {
-                        disc += 1;
-                        if in_arrow(px, py) {
-                            glyph += 1;
-                        }
-                    }
-                }
-            }
-            let total = (N * N) as f32;
-            let a = disc as f32 / total;
-            let w = glyph as f32 / total;
-            // White glyph over the colored disc.
-            let mix = |c: u8| {
-                if a == 0.0 {
-                    0
-                } else {
-                    let wa = w / a;
-                    (c as f32 * (1.0 - wa) + 255.0 * wa).round() as u8
-                }
-            };
-            out.extend_from_slice(&[(a * 255.0).round() as u8, mix(r), mix(g), mix(b)]);
-        }
-    }
-    out
-}
-
-/// The arrow and base line, in unit coordinates.
-fn in_arrow(x: f32, y: f32) -> bool {
-    let shaft = (x - 0.5).abs() <= 0.06 && (0.22..=0.52).contains(&y);
-    // Head: a triangle from y 0.42 (half width 0.2) to its tip at y 0.66.
-    let head = (0.42..=0.66).contains(&y) && (x - 0.5).abs() <= 0.2 * (0.66 - y) / 0.24;
-    let base = (0.74..=0.80).contains(&y) && (x - 0.5).abs() <= 0.2;
-    shaft || head || base
-}
-
 #[cfg(target_os = "linux")]
 mod linux {
     use ksni::menu::StandardItem;
     use ksni::{Icon, MenuItem, ToolTip};
 
-    use super::{OnCmd, TrayCmd, TrayState, icon_argb};
+    use super::{OnCmd, TrayCmd, TrayState};
+    use crate::icon::argb as icon_argb;
 
     pub struct Sni {
         pub state: TrayState,
@@ -211,21 +156,5 @@ mod linux {
                 item("Quit", TrayCmd::Quit),
             ]
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn icon_is_argb_with_a_transparent_corner_and_an_opaque_white_arrow() {
-        let px = icon_argb(32, true);
-        assert_eq!(px.len(), 32 * 32 * 4);
-        assert_eq!(px[0], 0, "corner is transparent");
-        // A pixel on the shaft is opaque and near white.
-        let i = ((10 * 32 + 16) * 4) as usize;
-        assert!(px[i] > 250 && px[i + 1] > 200 && px[i + 2] > 200 && px[i + 3] > 200);
-        assert_ne!(icon_argb(32, false), px, "idle and active differ");
     }
 }

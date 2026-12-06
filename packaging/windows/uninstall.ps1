@@ -1,0 +1,18 @@
+# Remove rdm (installed by install.ps1). Your downloads, settings and download
+# list (%LOCALAPPDATA%\rdm) stay.
+$ErrorActionPreference = 'Continue'
+$dst = Join-Path $env:LOCALAPPDATA 'Programs\rdm'
+Get-Process rdm -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dst\*" } |
+    ForEach-Object { $_.CloseMainWindow() | Out-Null; Start-Sleep -Seconds 2; if (!$_.HasExited) { $_.Kill() } }
+foreach ($d in 'Programs', 'Desktop', 'Startup') {
+    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path ([Environment]::GetFolderPath($d)) 'rdm.lnk')
+}
+# Only the files install.ps1 copied; then the folders if they are empty.
+foreach ($f in 'rdm.exe', 'rdm-cli.exe', 'README.txt', 'uninstall.ps1', 'Uninstall rdm.cmd') {
+    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $dst $f)
+}
+$lic = Join-Path $dst 'licenses'
+Get-ChildItem $lic -File -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -Force $_.FullName }
+Remove-Item -ErrorAction SilentlyContinue $lic
+Remove-Item -ErrorAction SilentlyContinue $dst
+Write-Host "rdm is removed. Your settings and download list are still in $env:LOCALAPPDATA\rdm."

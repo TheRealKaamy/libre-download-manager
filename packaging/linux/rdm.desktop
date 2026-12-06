@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=rdm
+GenericName=Download Manager
+Comment=Fast downloads that resume
+Exec=@BIN@ %U
+Icon=rdm
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=download;manager;accelerator;
+StartupWMClass=rdm
+StartupNotify=true

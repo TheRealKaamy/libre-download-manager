@@ -43,6 +43,8 @@ pub struct GuiOptions {
     pub add_url: Option<String>,
     /// Open the batch window at once.
     pub batch: bool,
+    /// The window icon (RGBA, square), from `rdm_platform::icon`.
+    pub icon: Option<(Vec<u8>, u32)>,
 }
 
 /// Run a GUI session until the main window closes.
@@ -62,6 +64,17 @@ pub fn run(client: Box<dyn Client>, gui: GuiOptions) -> Result<(), String> {
             .with_min_inner_size([640.0, 400.0])
             .with_decorations(fake.is_none()),
         ..Default::default()
+    };
+    let opts = match gui.icon {
+        Some((rgba, size)) => eframe::NativeOptions {
+            viewport: opts.viewport.with_icon(egui::IconData {
+                rgba,
+                width: size,
+                height: size,
+            }),
+            ..opts
+        },
+        None => opts,
     };
     eframe::run_native(
         "rdm",

@@ -2,6 +2,7 @@
 //!
 //! - `crash`: kills downloads at random points, resumes them, compares the files
 //! - `bench`: speed benchmark against curl and aria2c, on loopback
+//! - `icons`: app icon files for packaging (`packaging/icons/`)
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,54 @@ use rdm_core::storage::remove_tree_within;
 use rdm_testsrv::{Faults, Script, TestServer, content};
 use sha2::{Digest, Sha256};
 
+/// PNG bytes of the app icon at `size`.
+fn icon_png(size: u32) -> anyhow::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, size, size);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header()?;
+        w.write_image_data(&rdm_platform::icon::rgba(size, true))?;
+    }
+    Ok(out)
+}
+
+/// Write `rdm-<size>.png` for the hicolor sizes and `rdm.ico` (PNG-compressed
+/// entries, read by Windows Vista and later) into `dir` (default
+/// `packaging/icons`).
+fn icons(dir: Option<PathBuf>) -> anyhow::Result<()> {
+    let dir = dir.unwrap_or_else(|| PathBuf::from("packaging/icons"));
+    std::fs::create_dir_all(&dir)?;
+    for size in [16, 24, 32, 48, 64, 128, 256, 512] {
+        std::fs::write(dir.join(format!("rdm-{size}.png")), icon_png(size)?)?;
+    }
+    let sizes = [16u32, 24, 32, 48, 64, 256];
+    let pngs: Vec<Vec<u8>> = sizes
+        .iter()
+        .map(|s| icon_png(*s))
+        .collect::<Result<_, _>>()?;
+    let mut ico = Vec::new();
+    ico.extend_from_slice(&[0, 0, 1, 0]);
+    ico.extend_from_slice(&(sizes.len() as u16).to_le_bytes());
+    let mut offset = 6 + 16 * sizes.len() as u32;
+    for (s, p) in sizes.iter().zip(&pngs) {
+        let b = if *s >= 256 { 0 } else { *s as u8 };
+        ico.extend_from_slice(&[b, b, 0, 0]);
+        ico.extend_from_slice(&1u16.to_le_bytes()); // planes
+        ico.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+        ico.extend_from_slice(&(p.len() as u32).to_le_bytes());
+        ico.extend_from_slice(&offset.to_le_bytes());
+        offset += p.len() as u32;
+    }
+    for p in &pngs {
+        ico.extend_from_slice(p);
+    }
+    std::fs::write(dir.join("rdm.ico"), ico)?;
+    println!("icons written to {}", dir.display());
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -21,9 +70,10 @@ fn main() -> anyhow::Result<()> {
     match args.first().map(String::as_str) {
         Some("crash") => rt.block_on(crash(&args[1..])),
         Some("bench") => rt.block_on(bench(&args[1..])),
+        Some("icons") => icons(args.get(1).map(PathBuf::from)),
         Some(other) => bail!("unknown xtask command: {other}"),
         None => {
-            eprintln!("usage: cargo xtask <crash|bench> [options]   (--help per command)");
+            eprintln!("usage: cargo xtask <crash|bench|icons> [options]   (--help per command)");
             Ok(())
         }
     }

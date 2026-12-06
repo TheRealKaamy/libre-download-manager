@@ -5440,7 +5440,9 @@ name = "xtask"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "png",
  "rdm-core",
+ "rdm-platform",
  "rdm-testsrv",
  "serde_json",
  "sha2",

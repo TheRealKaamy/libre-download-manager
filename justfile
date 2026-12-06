@@ -1,31 +1,50 @@
 # rdm task runner: local builds and tests only (nothing here touches the internet).
-# `just` lists recipes. Heavy disk/CPU recipes run at idle I/O priority and low CPU
-# priority (Linux: ionice/nice) so the machine stays responsive.
+# `just` lists recipes. Everything that compiles uses release builds (debug test
+# builds stall the machine) at idle I/O and low CPU priority (Linux: ionice/nice).
 
 low := if os() == "linux" { "ionice -c3 nice -n 10" } else { "" }
 
 default:
-    @just --list
+    @just --list --unsorted
 
-# Build the workspace (debug).
+# Check the build/test/packaging tools are installed (installs nothing).
+setup:
+    #!/usr/bin/env bash
+    ok=1
+    need() { if ! command -v "$1" >/dev/null 2>&1; then echo "missing: $1  ($2)"; ok=0; fi; }
+    need cargo "https://rustup.rs"
+    need cargo-nextest "cargo install cargo-nextest --locked"
+    need cargo-deny "cargo install cargo-deny --locked"
+    if [ "$(uname)" = Linux ]; then
+        need x86_64-w64-mingw32-gcc "Windows packages: mingw-w64-gcc (Arch) / gcc-mingw-w64-x86-64 (Debian)"
+        need x86_64-w64-mingw32-windres "Windows packages: mingw-w64-binutils"
+        need zip "Windows packages: zip"
+        if ! rustup target list --installed 2>/dev/null | grep -q x86_64-pc-windows-gnu; then
+            echo "missing: Rust target x86_64-pc-windows-gnu  (rustup target add x86_64-pc-windows-gnu)"; ok=0
+        fi
+    fi
+    if [ $ok = 1 ]; then echo "all tools found"; fi
+
+# Build the release binaries (rdm, rdm-cli) into target/release/.
 build:
-    cargo build --workspace
+    {{low}} cargo build --workspace --release
 
-# Release build of the binaries.
-release:
-    cargo build --workspace --release
+# Start rdm from this checkout (release build; opens its window).
+run *ARGS:
+    {{low}} cargo build -p rdm-host --release
+    target/release/rdm {{ARGS}}
 
-# Run all tests (nextest; at most 8 test threads to limit disk/CPU pressure).
+# Run all tests (nextest, release; at most 8 test threads).
 test *ARGS:
-    cargo nextest run --workspace --test-threads 8 {{ARGS}}
+    {{low}} cargo nextest run --workspace --release --test-threads 8 {{ARGS}}
 
 # Tests for one crate, e.g. `just t rdm-core download`.
 t CRATE *FILTER:
-    cargo nextest run -p {{CRATE}} {{FILTER}}
+    {{low}} cargo nextest run --release -p {{CRATE}} {{FILTER}}
 
 # Clippy with warnings as errors.
 lint:
-    cargo clippy --workspace --all-targets -- -D warnings
+    {{low}} cargo clippy --workspace --all-targets --release -- -D warnings
 
 # Format the code.
 fmt:
@@ -38,9 +57,9 @@ deny:
 # Everything CI would run: fmt check, clippy, tests, doc tests, deny, short crash run.
 check:
     cargo fmt --all --check
-    cargo clippy --workspace --all-targets -- -D warnings
-    cargo nextest run --workspace
-    cargo test --workspace --doc -q
+    {{low}} cargo clippy --workspace --all-targets --release -- -D warnings
+    {{low}} cargo nextest run --workspace --release
+    {{low}} cargo test --workspace --doc --release -q
     cargo deny --offline check
     {{low}} cargo xtask crash --iterations 4 --size 24MiB --rate 2MB --seed 42
 
@@ -58,30 +77,64 @@ bench *ARGS:
 
 # Run the test server standalone (HTTP :8080, HTTPS :8443, FTP :2121).
 srv:
-    cargo run -p rdm-testsrv -- --tls --ftp --cert-out target/testsrv-cert.der
+    {{low}} cargo run --release -p rdm-testsrv -- --tls --ftp --cert-out target/testsrv-cert.der
 
 # Download through the CLI, e.g. `just get http://127.0.0.1:8080/file/x.bin?size=64MiB&rate=1MB`.
 get URL *ARGS:
-    cargo run -q -p rdm-cli -- get '{{URL}}' -o target/downloads --state-dir target/cli-state {{ARGS}}
+    {{low}} cargo run --release -q -p rdm-cli -- get '{{URL}}' -o target/downloads --state-dir target/cli-state {{ARGS}}
 
-# Offscreen GUI renders (kittest + wgpu, no window): PNGs in target/gui-renders/.
-# `just renders menu` renders only scenes whose name contains "menu".
-# One test thread: two wgpu devices in parallel crashed the GPU driver (SIGSEGV).
+# (One test thread: two wgpu devices in parallel crashed the GPU driver.)
+# GUI screenshots without a window into target/gui-renders/; `just renders menu` = only "menu" scenes.
 renders ONLY="":
-    RDM_RENDER_ONLY='{{ONLY}}' cargo test -q -p rdm-gui --test render -- --ignored --nocapture --test-threads=1
+    RDM_RENDER_ONLY='{{ONLY}}' {{low}} cargo test --release -q -p rdm-gui --test render -- --ignored --nocapture --test-threads=1
+
+# Redraw the app icon files in packaging/icons/ (after changing platform::icon).
+icons:
+    cargo xtask icons
 
 # -- packaging ---------------------------------------------------------------------
+# Packages land in dist/. `just dist` makes both; `just install` installs on this
+# Linux machine (into ~/.local, no root).
 
 version := `sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1`
 windows_target := "x86_64-pc-windows-gnu"
 
-# Release binaries for Windows, cross-compiled with MinGW (x86_64-w64-mingw32-gcc).
-# Needs `rustup target add x86_64-pc-windows-gnu` once.
+# Linux and Windows packages.
+dist: package-linux package-windows
+
+# Linux package: dist/rdm-<version>-linux-x86_64.tar.gz (bin/, icons, install.sh).
+package-linux:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{low}} cargo build -p rdm-host -p rdm-cli --profile dist
+    name=rdm-{{version}}-linux-x86_64
+    out=dist/$name
+    mkdir -p "$out/bin" "$out/icons" "$out/licenses"
+    cp target/dist/rdm target/dist/rdm-cli "$out/bin/"
+    cp packaging/icons/rdm-*.png "$out/icons/"
+    cp packaging/linux/rdm.desktop packaging/linux/install.sh packaging/linux/uninstall.sh "$out/"
+    cp LICENSE "$out/licenses/LICENSE-rdm.txt"
+    cp crates/gui/assets/fonts/OFL-Inter.txt crates/gui/assets/fonts/OFL-FiraSans.txt "$out/licenses/"
+    glibc=$(objdump -T "$out/bin/rdm" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
+    sed "s/@VERSION@/{{version}}/; s/@GLIBC@/$glibc/" packaging/linux/README.txt > "$out/README.txt"
+    tar -C dist -czf "dist/$name.tar.gz" "$name"
+    echo "needs glibc $glibc or newer"
+    ls -lh "dist/$name.tar.gz"
+
+# Install for this user into ~/.local (`just install --autostart`: tray at login).
+install *ARGS: package-linux
+    dist/rdm-{{version}}-linux-x86_64/install.sh {{ARGS}}
+
+# Remove what `just install` put in place (settings and download list stay).
+uninstall:
+    packaging/linux/uninstall.sh
+
+# Release binaries for Windows, cross-compiled with MinGW (see `just setup`).
 build-windows:
     {{low}} cargo build -p rdm-host -p rdm-cli --profile dist --target {{windows_target}}
 
-# Windows test package: dist/rdm-<version>-windows-x86_64.zip (rdm.exe, rdm-cli.exe,
-# README, licences). Fails if the exe needs a runtime DLL Windows doesn't ship.
+# Fails if an exe needs a runtime DLL that Windows doesn't ship.
+# Windows package: dist/rdm-<version>-windows-x86_64.zip (installer script, exe with icon).
 package-windows: build-windows
     #!/usr/bin/env bash
     set -euo pipefail
@@ -89,6 +142,8 @@ package-windows: build-windows
     out=dist/$name
     mkdir -p "$out/licenses"
     cp target/{{windows_target}}/dist/rdm.exe target/{{windows_target}}/dist/rdm-cli.exe "$out/"
+    cp packaging/windows/install.ps1 packaging/windows/uninstall.ps1 "$out/"
+    cp "packaging/windows/Install rdm.cmd" "packaging/windows/Uninstall rdm.cmd" "$out/"
     cp LICENSE "$out/licenses/LICENSE-rdm.txt"
     cp crates/gui/assets/fonts/OFL-Inter.txt crates/gui/assets/fonts/OFL-FiraSans.txt "$out/licenses/"
     sed 's/@VERSION@/{{version}}/; s/$/\r/' packaging/windows/README.txt > "$out/README.txt"
@@ -100,5 +155,10 @@ package-windows: build-windows
             exit 1
         fi
     done
+    if x86_64-w64-mingw32-objdump -h "$out/rdm.exe" | grep -q '\.rsrc'; then
+        echo "rdm.exe has its icon and version info"
+    else
+        echo "warning: rdm.exe has no icon (windres missing?)" >&2
+    fi
     (cd dist && zip -qr -FS "$name.zip" "$name")
     ls -lh "dist/$name.zip"

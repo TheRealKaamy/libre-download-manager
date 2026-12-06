@@ -26,6 +26,9 @@ struct Args {
     start_queue: Option<String>,
     /// Debug: draw title bars inside the windows (`windows`, `gnome`, `macos`).
     titlebar: Option<rdm_gui::TitleStyle>,
+    /// An address given on the command line (`rdm <url>`, the desktop file's %U):
+    /// opens Add URL with it.
+    url: Option<String>,
 }
 
 fn args() -> anyhow::Result<Args> {
@@ -35,6 +38,7 @@ fn args() -> anyhow::Result<Args> {
         state_dir: None,
         start_queue: None,
         titlebar: None,
+        url: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -58,21 +62,24 @@ fn args() -> anyhow::Result<Args> {
             "-h" | "--help" => {
                 println!(
                     "usage: rdm [--headless | --minimized] [--state-dir DIR] [-s | --start-queue[=NAME]] \
-                     [--titlebar[=windows|gnome|macos]]"
+                     [--titlebar[=windows|gnome|macos]] [ADDRESS]"
                 );
                 std::process::exit(0);
             }
+            x if !x.starts_with('-') && url::Url::parse(x).is_ok() => a.url = Some(x.to_string()),
             other => anyhow::bail!("unknown argument {other:?} (try --help)"),
         }
     }
     Ok(a)
 }
 
-/// Where logs go: stderr, or `rdm.log` in the state folder when there is no
-/// console (Windows release builds) or `RDM_LOG_FILE=1` is set. The file is
-/// rewritten on each start.
+/// Where logs go: stderr in a terminal, else `rdm.log` in the state folder (started
+/// from the app menu, the tray at login, or a Windows release build), or when
+/// `RDM_LOG_FILE=1` is set. The file is rewritten on each start.
 fn log_target(state_dir: &std::path::Path) -> Option<std::fs::File> {
+    use std::io::IsTerminal;
     let want = cfg!(all(windows, not(debug_assertions)))
+        || !std::io::stderr().is_terminal()
         || std::env::var_os("RDM_LOG_FILE").is_some_and(|v| v == "1");
     if !want {
         return None;
@@ -179,11 +186,11 @@ fn main() -> anyhow::Result<()> {
 
     // GUI sessions: closing the main window ends one; with a tray the host keeps
     // running until something asks for a window again.
-    let mut next = if a.minimized && tray.is_some() {
+    let mut next = if a.minimized && a.url.is_none() && tray.is_some() {
         ui_rx.recv().unwrap_or(UiMsg::Quit)
     } else {
         UiMsg::Show {
-            add_url: None,
+            add_url: a.url.clone(),
             batch: false,
         }
     };
@@ -198,6 +205,7 @@ fn main() -> anyhow::Result<()> {
                 fake_titlebar: a.titlebar,
                 add_url,
                 batch,
+                icon: Some((rdm_platform::icon::rgba(64, true), 64)),
             },
         );
         gui_open.store(false, Ordering::SeqCst);
@@ -247,7 +255,7 @@ fn forward(a: &Args, state_dir: &std::path::Path) -> anyhow::Result<()> {
         return Ok(());
     }
     call(Request::ShowUi {
-        add_url: None,
+        add_url: a.url.clone(),
         batch: false,
     })?;
     Ok(())

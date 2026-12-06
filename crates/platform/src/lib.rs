@@ -3,6 +3,7 @@
 //! browser (native messaging) registration. Each concern keeps its per-OS code in
 //! one module.
 
+pub mod icon;
 #[cfg(feature = "desktop")]
 pub mod notify;
 pub mod paths;

@@ -8,7 +8,9 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+png.workspace = true
 rdm-core.workspace = true
+rdm-platform.workspace = true
 rdm-testsrv.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -12,6 +12,8 @@ publish = false
 repository = "https://github.com/TheRealKaamy/rdm"
 
 [workspace.dependencies]
+# xtask icons only: PNG writer (already in the tree via image/arboard).
+png = "0.18"
 windows-sys = "0.61"
 # internal
 rdm-core = { path = "crates/core" }
