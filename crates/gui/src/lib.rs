@@ -47,6 +47,21 @@ pub struct GuiOptions {
     pub icon: Option<(Vec<u8>, u32)>,
 }
 
+/// A light GPU footprint: a download manager must never take the GPU from a game.
+/// eframe asks for the high-performance GPU by default, which on a laptop with two
+/// wakes the discrete one; we ask for the low-power (integrated) GPU instead
+/// (`WGPU_POWER_PREF=high` still overrides). One queued frame keeps the swapchain
+/// small. The renderer is dropped whenever the window closes to the tray.
+fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, wgpu};
+    let mut o = WgpuConfiguration::default().with_surface_config(SurfaceConfig::LOW_LATENCY);
+    if let WgpuSetup::CreateNew(c) = &mut o.wgpu_setup {
+        c.power_preference =
+            wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+    }
+    o
+}
+
 /// Run a GUI session until the main window closes.
 pub fn run(client: Box<dyn Client>, gui: GuiOptions) -> Result<(), String> {
     let fake = gui.fake_titlebar.or_else(|| {
@@ -63,6 +78,7 @@ pub fn run(client: Box<dyn Client>, gui: GuiOptions) -> Result<(), String> {
             .with_inner_size([1120.0, 700.0])
             .with_min_inner_size([640.0, 400.0])
             .with_decorations(fake.is_none()),
+        wgpu_options: wgpu_options(),
         ..Default::default()
     };
     let opts = match gui.icon {
