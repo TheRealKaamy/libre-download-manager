@@ -20,12 +20,12 @@ use tracing::{info, warn};
 
 use crate::host::{ApiResult, Host, err};
 
-/// Runs a power action for real (`rdm-platform`); tests pass a recorder.
 /// Runs a batch's action on its first file (opens it or its folder, or runs a
 /// program).
 pub type GroupFn =
     Arc<dyn Fn(&rdm_ipc::api::GroupAction, &Path) -> std::io::Result<()> + Send + Sync>;
 
+/// Runs a power action for real (`rdm-platform`); tests pass a recorder.
 pub type PowerFn = Arc<dyn Fn(WhenDone) -> std::io::Result<()> + Send + Sync>;
 
 /// Default countdown before an action runs.
@@ -42,9 +42,6 @@ enum Verdict {
 pub(crate) struct After {
     /// One-shot actions after a download completes (at most one entry).
     items: HashMap<ItemId, WhenDone>,
-    /// Batches with an action for when all of their downloads have finished
-    /// (first id = the first file).
-    groups: Vec<(Vec<ItemId>, rdm_ipc::api::GroupAction)>,
     countdown: Option<(CountdownView, watch::Sender<Option<Verdict>>)>,
 }
 
@@ -209,32 +206,36 @@ impl Host {
     pub(crate) fn forget_when_done(&self, id: ItemId) {
         if let Ok(mut s) = self.after.lock() {
             s.items.remove(&id);
-            for (ids, _) in &mut s.groups {
-                ids.retain(|i| *i != id);
-            }
-            s.groups.retain(|(ids, _)| !ids.is_empty());
         }
+        // Its batch membership went with the catalog row.
     }
 
-    /// `actions.set_group`.
+    /// `actions.set_group`: saved in the catalog, so it survives a restart.
     pub(crate) fn set_group_action(
         self: &Arc<Self>,
         ids: Vec<ItemId>,
         action: rdm_ipc::api::GroupAction,
-    ) {
+    ) -> ApiResult<()> {
         if ids.is_empty() {
-            return;
+            return Ok(());
         }
-        if let Ok(mut s) = self.after.lock() {
-            s.groups.push((ids, action));
-        }
+        let json =
+            serde_json::to_string(&action).map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+        self.catalog()
+            .add_batch(&ids, &json)
+            .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
         // Small files may have finished before the action was set.
         self.groups_completed(None);
+        Ok(())
     }
 
-    /// `id` completed (`None`: just check): run the action of every group that
-    /// is now all done.
-    fn groups_completed(self: &Arc<Self>, id: Option<ItemId>) {
+    /// `id` completed (`None`: just check, e.g. at start): run the action of
+    /// every saved batch that is now all done. A host that can't run them
+    /// (headless) leaves them for the next desktop host.
+    pub(crate) fn groups_completed(self: &Arc<Self>, id: Option<ItemId>) {
+        let Some(run) = self.cfg.group.clone() else {
+            return;
+        };
         let done = |i: &ItemId| {
             Some(*i) == id
                 || self
@@ -244,22 +245,30 @@ impl Host {
                     .flatten()
                     .is_some_and(|it| it.status == rdm_catalog::queues::ItemStatus::Completed)
         };
-        let ready: Vec<(Vec<ItemId>, rdm_ipc::api::GroupAction)> = match self.after.lock() {
-            Ok(mut s) => {
-                let (ready, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut s.groups)
-                    .into_iter()
-                    .partition(|(ids, _)| {
-                        id.is_none_or(|id| ids.contains(&id)) && ids.iter().all(done)
-                    });
-                s.groups = keep;
-                ready
+        let batches = match self.catalog().batches() {
+            Ok(b) => b,
+            Err(e) => {
+                warn!(%e, "could not read saved batches");
+                return;
             }
-            Err(_) => Vec::new(),
         };
-        for (ids, action) in ready {
-            let Some(run) = self.cfg.group.clone() else {
+        for b in batches {
+            if !(id.is_none_or(|id| b.items.contains(&id)) && b.items.iter().all(done)) {
                 continue;
+            }
+            // Whoever removes the row runs the action (two parts may finish at once).
+            if !self.catalog().remove_batch(b.id).unwrap_or(false) {
+                continue;
+            }
+            let action: rdm_ipc::api::GroupAction = match serde_json::from_str(&b.action_json) {
+                Ok(a) => a,
+                Err(e) => {
+                    warn!(batch = b.id, %e, "unreadable batch action, dropped");
+                    continue;
+                }
             };
+            let ids = b.items;
+            let run = run.clone();
             let Some(first) = ids
                 .first()
                 .and_then(|i| self.item_view(*i).ok().flatten())

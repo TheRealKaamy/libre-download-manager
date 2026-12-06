@@ -203,6 +203,8 @@ impl Host {
         tokio::spawn(manager_events(host.clone()));
         tokio::spawn(progress_fan_in(host.clone()));
         tokio::spawn(scheduler::run(host.clone()));
+        // A batch whose last part finished while no desktop host ran.
+        host.groups_completed(None);
         host
     }
 
@@ -744,8 +746,7 @@ impl Host {
                 Ok(Reply::Ok)
             }
             Request::SetGroupAction { ids, action } => {
-                self.set_group_action(ids, action);
-                Ok(Reply::Ok)
+                self.set_group_action(ids, action).map(|_| Reply::Ok)
             }
             Request::SetWhenDone { id, action } => {
                 self.set_when_done(id, action).map(|_| Reply::Ok)

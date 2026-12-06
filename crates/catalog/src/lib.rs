@@ -20,7 +20,7 @@ pub mod queues;
 pub mod rules;
 
 /// Current schema version (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 const MIGRATIONS: &[&str] = &[
     // v1
@@ -138,6 +138,23 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE items ADD COLUMN checksum TEXT;
     ALTER TABLE items ADD COLUMN verified INTEGER;
+    "#,
+    // v6 (additive): a batch's "when every part is done" action, kept
+    // across restarts. `action_json` is rdm-ipc's GroupAction; position 0 is the
+    // first file. Removing an item drops its membership.
+    r#"
+    CREATE TABLE batches (
+      id          INTEGER PRIMARY KEY,
+      action_json TEXT    NOT NULL,
+      added_unix  INTEGER NOT NULL
+    );
+    CREATE TABLE batch_items (
+      batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+      item_id  INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL,
+      PRIMARY KEY (batch_id, item_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX batch_items_item ON batch_items(item_id);
     "#,
 ];
 

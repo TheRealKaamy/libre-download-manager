@@ -415,16 +415,17 @@ pub enum Request {
         key: String,
         value: serde_json::Value,
     },
-    /// After download `id` completes, do `action` (`None` clears it). One-shot: it
-    /// is cleared when it runs. Only one download or queue holds such an action:
-    /// setting it here clears it everywhere else (queues' too).
     /// When every download in `ids` has finished, do `action` once. `ids[0]` is
-    /// the "first file". Kept while rdm runs.
+    /// the "first file". Saved, so it survives a restart; removing a download
+    /// takes it out of the batch.
     #[serde(rename = "actions.set_group")]
     SetGroupAction {
         ids: Vec<ItemId>,
         action: GroupAction,
     },
+    /// After download `id` completes, do `action` (`None` clears it). One-shot: it
+    /// is cleared when it runs. Only one download or queue holds such an action:
+    /// setting it here clears it everywhere else (queues' too).
     #[serde(rename = "actions.set_when_done")]
     SetWhenDone {
         id: ItemId,

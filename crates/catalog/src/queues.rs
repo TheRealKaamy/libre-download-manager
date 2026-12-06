@@ -175,6 +175,15 @@ fn queue_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
     })
 }
 
+/// A batch with an action for when all of its items are done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Batch {
+    pub id: i64,
+    /// Item ids in order; the first is the first file.
+    pub items: Vec<i64>,
+    pub action_json: String,
+}
+
 const QUEUE_COLS: &str =
     "id, name, kind, builtin, max_parallel, retry_cap, schedule_json, actions_json";
 
@@ -290,12 +299,94 @@ impl Catalog {
         Ok(())
     }
 
-    /// Remove an item row (and its queue membership). Downloaded files are untouched.
+    /// Remove an item row (and its queue and batch membership; a batch left
+    /// without items goes too). Downloaded files are untouched.
     pub fn remove_item(&self, id: i64) -> Result<()> {
-        let conn = self.lock()?;
-        conn.execute("DELETE FROM items WHERE id = ?1", params![id])
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(st)?;
+        tx.execute("DELETE FROM items WHERE id = ?1", params![id])
             .map_err(st)?;
-        Ok(())
+        tx.execute(
+            "DELETE FROM batches WHERE id NOT IN (SELECT batch_id FROM batch_items)",
+            [],
+        )
+        .map_err(st)?;
+        tx.commit().map_err(st)
+    }
+
+    // -- batches -------------------------------------------------------------
+
+    /// Save a batch action over `items` (in order; the first is the first file).
+    /// Ids that are not in the list are skipped; `None` when none are.
+    pub fn add_batch(&self, items: &[i64], action_json: &str) -> Result<Option<i64>> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(st)?;
+        let id: i64 = tx
+            .query_row(
+                "INSERT INTO batches (action_json, added_unix) VALUES (?1, ?2) RETURNING id",
+                params![action_json, now_unix()],
+                |r| r.get(0),
+            )
+            .map_err(st)?;
+        let mut n = 0;
+        for (pos, item) in items.iter().enumerate() {
+            n += tx
+                .execute(
+                    "INSERT OR IGNORE INTO batch_items (batch_id, item_id, position)
+                     SELECT ?1, id, ?3 FROM items WHERE id = ?2",
+                    params![id, item, pos as i64],
+                )
+                .map_err(st)?;
+        }
+        if n == 0 {
+            return Ok(None); // the transaction rolls back
+        }
+        tx.commit().map_err(st)?;
+        Ok(Some(id))
+    }
+
+    /// Every saved batch, oldest first.
+    pub fn batches(&self) -> Result<Vec<Batch>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT b.id, b.action_json, i.item_id FROM batches b
+                 JOIN batch_items i ON i.batch_id = b.id
+                 ORDER BY b.id, i.position",
+            )
+            .map_err(st)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(st)?;
+        let mut out: Vec<Batch> = Vec::new();
+        for row in rows {
+            let (id, action_json, item) = row.map_err(st)?;
+            match out.last_mut() {
+                Some(b) if b.id == id => b.items.push(item),
+                _ => out.push(Batch {
+                    id,
+                    action_json,
+                    items: vec![item],
+                }),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Remove a batch. True if this call removed it (so exactly one caller runs
+    /// its action).
+    pub fn remove_batch(&self, id: i64) -> Result<bool> {
+        let conn = self.lock()?;
+        let n = conn
+            .execute("DELETE FROM batches WHERE id = ?1", params![id])
+            .map_err(st)?;
+        Ok(n > 0)
     }
 
     /// Journal facts for every item that has a journal record, by item id.
@@ -621,6 +712,37 @@ mod tests {
         c.set_item_checksum(a, None).unwrap();
         let it = c.item(a).unwrap().unwrap();
         assert_eq!((it.checksum, it.verified), (None, None));
+    }
+
+    #[test]
+    fn batches_keep_order_skip_unknown_ids_and_go_with_their_items() {
+        let c = Catalog::open_in_memory().unwrap();
+        let a = c.add_item(&new_item(1), "ka").unwrap();
+        let b = c.add_item(&new_item(2), "kb").unwrap();
+        assert_eq!(c.add_batch(&[9999], "{}").unwrap(), None);
+        assert!(c.batches().unwrap().is_empty());
+        let id = c
+            .add_batch(&[b, 9999, a, b], r#""open_folder""#)
+            .unwrap()
+            .unwrap();
+        let got = c.batches().unwrap();
+        assert_eq!(
+            got,
+            [Batch {
+                id,
+                items: vec![b, a],
+                action_json: r#""open_folder""#.into()
+            }]
+        );
+        c.remove_item(b).unwrap();
+        assert_eq!(c.batches().unwrap()[0].items, [a]);
+        c.remove_item(a).unwrap();
+        assert!(c.batches().unwrap().is_empty());
+        assert!(!c.remove_batch(id).unwrap());
+        let c2 = c.add_item(&new_item(3), "kc").unwrap();
+        let id2 = c.add_batch(&[c2], "x").unwrap().unwrap();
+        assert!(c.remove_batch(id2).unwrap());
+        assert!(!c.remove_batch(id2).unwrap());
     }
 
     #[test]

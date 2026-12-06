@@ -1510,3 +1510,85 @@ async fn a_pasted_checksum_is_checked_and_can_be_added_after_the_download() {
     assert_eq!((v.checksum, v.verified), (None, None));
     cleanup(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_action_is_kept_across_a_restart() {
+    use rdm_ipc::api::GroupAction;
+    type Calls = Arc<std::sync::Mutex<Vec<(GroupAction, PathBuf)>>>;
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("group-restart");
+    let catalog = Arc::new(Catalog::open(&dir.join("catalog.db")).unwrap());
+    let policy = Policy {
+        max_attempts: 1,
+        ..Policy::default()
+    };
+    // A host that can't run batch actions (like the headless one) leaves them
+    // saved: the parts finish there.
+    let h = Host::start(
+        catalog.clone(),
+        HostConfig::new(dir.to_path_buf(), policy.clone()),
+    );
+    let mut rx = h.subscribe();
+    let first = add(&h, srv.url("/file/kept.part1.rar?size=64KiB"), false, None).await;
+    let second = add(
+        &h,
+        srv.url("/file/kept.part2.rar?size=512KiB&rate=2MB"),
+        false,
+        None,
+    )
+    .await;
+    call(
+        &h,
+        Request::SetGroupAction {
+            ids: vec![first, second],
+            action: GroupAction::OpenFolder,
+        },
+    )
+    .await;
+    assert_eq!(catalog.batches().unwrap().len(), 1);
+    call(
+        &h,
+        Request::Start {
+            ids: vec![first, second],
+        },
+    )
+    .await;
+    for id in [first, second] {
+        wait_for(
+            &mut rx,
+            |e| matches!(e, Event::Finished { id: x, .. } if *x == id),
+        )
+        .await;
+    }
+    assert_eq!(
+        catalog.batches().unwrap().len(),
+        1,
+        "kept for a desktop host"
+    );
+    drop(rx);
+    // The next start runs it once and forgets it.
+    let calls: Calls = Arc::default();
+    let c2 = calls.clone();
+    let _h2 = Host::start(
+        catalog.clone(),
+        HostConfig {
+            group: Some(Arc::new(move |a, p| {
+                c2.lock().unwrap().push((a.clone(), p.to_path_buf()));
+                Ok(())
+            })),
+            ..HostConfig::new(dir.to_path_buf(), policy)
+        },
+    );
+    for _ in 0..50 {
+        if !calls.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let got = calls.lock().unwrap().clone();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, GroupAction::OpenFolder);
+    assert!(got[0].1.ends_with("kept.part1.rar"), "{:?}", got[0].1);
+    assert!(catalog.batches().unwrap().is_empty());
+    cleanup(&dir);
+}
