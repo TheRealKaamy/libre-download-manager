@@ -822,6 +822,24 @@ impl RdmApp {
                     parts.push(format!("{queued} queued"));
                     ui.add_space(theme::SP2);
                     ui.label(small(parts.join(", "), pal.text2));
+                    if let Some(r) = self.store.global_limit {
+                        ui.add_space(theme::SP2);
+                        let r = ui
+                            .add(
+                                egui::Label::new(small(
+                                    format!("{}  Limit {}", icon::GAUGE, fmt::speed(r as f64)),
+                                    pal.text2,
+                                ))
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_text("Total speed limit. Click to change it.");
+                        if r.clicked() {
+                            self.open_options();
+                            if let Some(o) = self.options_win.as_mut() {
+                                o.page = crate::options_win::LIMITS_PAGE;
+                            }
+                        }
+                    }
                     if self.store.offline {
                         ui.add_space(theme::SP2);
                         ui.label(small(

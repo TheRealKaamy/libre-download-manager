@@ -162,6 +162,8 @@ pub struct Store {
     pub countdown: Option<CountdownView>,
     /// False while rdm waits for the network.
     pub offline: bool,
+    /// The global speed limit in force (bytes/s).
+    pub global_limit: Option<u64>,
     snapshot_seq: u64,
     view: Option<View>,
     sort: Option<Sort>,
@@ -238,6 +240,7 @@ impl Store {
         self.categories = s.categories;
         self.countdown = s.countdown;
         self.offline = !s.online;
+        self.global_limit = s.global_limit;
         self.ready = true;
         if let Some(View::Queue(q)) = &self.view
             && !self.queues.iter().any(|x| x.id == *q)
@@ -298,6 +301,7 @@ impl Store {
             Event::Countdown(c) => self.countdown = Some(c.clone()),
             Event::CountdownCancelled => self.countdown = None,
             Event::Network { online } => self.offline = !*online,
+            Event::GlobalLimit(r) => self.global_limit = *r,
             Event::SettingChanged { .. }
             | Event::ShowUi { .. }
             | Event::Finished { .. }
@@ -589,6 +593,7 @@ pub(crate) mod tests {
             progress: vec![],
             countdown: None,
             online: true,
+            global_limit: None,
         }
     }
 

@@ -884,13 +884,13 @@ async fn a_new_address_for_the_same_file_resumes_where_it_stopped() {
         &old,
         &dir,
         j.clone(),
-        Some(Duration::from_millis(1500)),
+        Some(Duration::from_millis(2500)),
     )
     .await;
     let Ok(Outcome::Paused { durable, .. }) = r.out else {
         panic!("expected pause, got {:?}", r.out)
     };
-    assert!(durable > 1 << 20, "too little downloaded: {durable}");
+    assert!(durable > 4 << 20, "too little downloaded: {durable}");
 
     // A different file at the new address (other bytes, same size): refused, data kept.
     let wrong = srv.url("/file/wrong.bin?size=72MiB&seed=10");

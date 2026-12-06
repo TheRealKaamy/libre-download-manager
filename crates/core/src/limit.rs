@@ -1,5 +1,6 @@
-//! Speed limiter: a token bucket shared by all connections of one
-//! download, changeable while it runs.
+//! Speed limiter: a token bucket shared by all connections of one download, which
+//! can change while it runs. A download's limiter can have a parent (the global
+//! limit): bytes count against both, and a reader waits for both.
 //!
 //! Debt model: a connection reads a chunk, *then* accounts for it ([`Limiter::consume`]),
 //! then waits until the bucket is out of debt ([`Limiter::delay`]) before reading again.
@@ -22,6 +23,8 @@ struct Inner {
     /// Bytes per second; 0 = unlimited.
     rate: AtomicU64,
     bucket: Mutex<Bucket>,
+    /// The global limiter this one also counts against.
+    parent: Option<Limiter>,
 }
 
 #[derive(Debug, Default)]
@@ -41,6 +44,16 @@ impl Limiter {
         l
     }
 
+    /// A download's limiter that also counts against `parent` (the global one).
+    pub fn with_parent(rate: Option<u64>, parent: &Limiter) -> Self {
+        let l = Self(Arc::new(Inner {
+            parent: Some(parent.clone()),
+            ..Inner::default()
+        }));
+        l.set_rate(rate);
+        l
+    }
+
     /// Change the limit (`None` = unlimited). Debt from the old rate is kept but
     /// capped at one burst, so lowering the limit takes effect at once and raising
     /// it doesn't leave connections waiting on old debt.
@@ -55,8 +68,19 @@ impl Limiter {
         }
     }
 
-    pub fn rate(&self) -> Option<u64> {
+    /// This limiter's own rate (what [`Self::set_rate`] set).
+    pub fn own_rate(&self) -> Option<u64> {
         Some(self.0.rate.load(Ordering::Relaxed)).filter(|r| *r > 0)
+    }
+
+    /// The tightest rate in force: its own or its parent's.
+    pub fn rate(&self) -> Option<u64> {
+        let own = self.own_rate();
+        let parent = self.0.parent.as_ref().and_then(Limiter::rate);
+        match (own, parent) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn bucket(&self) -> std::sync::MutexGuard<'_, Bucket> {
@@ -78,6 +102,9 @@ impl Limiter {
     }
 
     fn consume_at(&self, n: u64, now: Instant) {
+        if let Some(p) = &self.0.parent {
+            p.consume_at(n, now);
+        }
         let rate = self.0.rate.load(Ordering::Relaxed);
         if rate == 0 {
             return;
@@ -94,13 +121,17 @@ impl Limiter {
     }
 
     fn delay_at(&self, now: Instant) -> Option<Duration> {
+        let parent = self.0.parent.as_ref().and_then(|p| p.delay_at(now));
         let rate = self.0.rate.load(Ordering::Relaxed);
         if rate == 0 {
-            return None;
+            return parent;
         }
-        let mut b = self.bucket();
-        Self::refill(&mut b, rate as f64, now);
-        (b.tokens < 0.0).then(|| Duration::from_secs_f64(-b.tokens / rate as f64))
+        let own = {
+            let mut b = self.bucket();
+            Self::refill(&mut b, rate as f64, now);
+            (b.tokens < 0.0).then(|| Duration::from_secs_f64(-b.tokens / rate as f64))
+        };
+        own.max(parent)
     }
 
     /// Wait out the debt in short slices (re-reading the rate each time).
@@ -142,6 +173,22 @@ mod tests {
         assert!(l.delay().unwrap() <= Duration::from_millis(250));
         l.set_rate(None);
         assert_eq!(l.delay(), None);
+    }
+
+    #[test]
+    fn a_child_counts_against_its_parent_and_waits_for_it() {
+        let global = Limiter::new(Some(100_000));
+        let a = Limiter::with_parent(None, &global);
+        let b = Limiter::with_parent(Some(1_000_000), &global);
+        assert_eq!(a.rate(), Some(100_000));
+        assert_eq!(b.rate(), Some(100_000), "the tighter limit wins");
+        assert_eq!(b.own_rate(), Some(1_000_000));
+        a.consume(64 * 1024 + 100_000);
+        // `b` read nothing, but the shared global bucket is in debt.
+        assert!(b.delay().unwrap() > Duration::from_millis(900));
+        global.set_rate(None);
+        assert_eq!(a.delay(), None);
+        assert_eq!(a.rate(), None);
     }
 
     #[test]

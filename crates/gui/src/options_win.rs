@@ -27,12 +27,16 @@ pub const QUOTA_KEY: &str = "quota";
 pub const KEEP_AWAKE_KEY: &str = "downloads.keep_awake";
 
 /// Keys the window reads when it opens.
-pub const LOADED_KEYS: [&str; 4] = [
+pub const LOADED_KEYS: [&str; 5] = [
+    rdm_ipc::api::GLOBAL_LIMIT_KEY,
     MAX_TOTAL_KEY,
     MAX_CONNECTIONS_KEY,
     QUOTA_KEY,
     KEEP_AWAKE_KEY,
 ];
+
+/// Index of the Limits page in [`PAGES`].
+pub const LIMITS_PAGE: usize = 3;
 
 const PAGES: [(&str, &str); 4] = [
     (icon::SLIDERS_HORIZONTAL, "Interface"),
@@ -61,6 +65,13 @@ pub struct OptionsWin {
     pub quota_unit: usize,
     pub quota_hours: u32,
     pub keep_awake: bool,
+    /// The global speed limit: amount in `speed_unit`s (0 is KB/s, 1 is MB/s).
+    pub speed_on: bool,
+    pub speed_amount: u32,
+    pub speed_unit: usize,
+    pub speed_hours: bool,
+    pub speed_from: (u32, u32),
+    pub speed_to: (u32, u32),
     /// Category edits not applied yet: (extensions, folder) per name.
     cats: Vec<(String, String, String)>,
     picking: Option<(PickFor, mpsc::Receiver<Option<PathBuf>>)>,
@@ -78,6 +89,12 @@ impl OptionsWin {
             quota_unit: 1,
             quota_hours: 24,
             keep_awake: true,
+            speed_on: false,
+            speed_amount: 1,
+            speed_unit: 1,
+            speed_hours: false,
+            speed_from: (8, 0),
+            speed_to: (23, 0),
             cats: cat_rows(cats),
             picking: None,
         }
@@ -101,6 +118,23 @@ impl OptionsWin {
                     self.keep_awake = b;
                 }
             }
+            rdm_ipc::api::GLOBAL_LIMIT_KEY => {
+                if let Ok(g) = serde_json::from_value::<rdm_ipc::api::GlobalLimit>(v.clone()) {
+                    self.speed_on = g.on;
+                    if g.rate >= 1_000_000 && g.rate % 1_000_000 == 0 {
+                        self.speed_unit = 1;
+                        self.speed_amount = (g.rate / 1_000_000).clamp(1, 99_999) as u32;
+                    } else if g.rate > 0 {
+                        self.speed_unit = 0;
+                        self.speed_amount = (g.rate / 1000).clamp(1, 99_999) as u32;
+                    }
+                    self.speed_hours = g.between.is_some();
+                    if let Some((a, b)) = g.between {
+                        self.speed_from = (u32::from(a / 60), u32::from(a % 60));
+                        self.speed_to = (u32::from(b / 60), u32::from(b % 60));
+                    }
+                }
+            }
             QUOTA_KEY => {
                 let limit = v.get("limit_bytes").and_then(|x| x.as_u64());
                 let window = v.get("window_secs").and_then(|x| x.as_i64());
@@ -119,6 +153,23 @@ impl OptionsWin {
             }
             _ => {}
         }
+    }
+
+    fn speed_value(&self) -> serde_json::Value {
+        let unit: u64 = if self.speed_unit == 1 {
+            1_000_000
+        } else {
+            1000
+        };
+        let m = |(h, m): (u32, u32)| (h * 60 + m) as u16;
+        serde_json::to_value(rdm_ipc::api::GlobalLimit {
+            on: self.speed_on,
+            rate: u64::from(self.speed_amount) * unit,
+            between: self
+                .speed_hours
+                .then(|| (m(self.speed_from), m(self.speed_to))),
+        })
+        .unwrap_or_default()
     }
 
     fn quota_value(&self) -> serde_json::Value {
@@ -596,14 +647,81 @@ impl RdmApp {
             ui.label(RichText::new("hours").color(pal.text2));
         });
         ui.add_space(theme::SP3);
-        form::group(ui, "Speed limit");
-        ui.label(
-            RichText::new("Coming soon. You can already limit single downloads in their window.")
-                .color(pal.text2),
-        );
         let after = o.quota_value();
         if after != before {
             self.set(QUOTA_KEY, after);
+        }
+        let Some(o) = self.options_win.as_mut() else {
+            return;
+        };
+        let before = o.speed_value();
+        form::group(ui, "Speed limit");
+        ui.horizontal(|ui| {
+            controls::checkbox(ui, &mut o.speed_on, "Limit the total download speed");
+            form::info(
+                ui,
+                "One limit for all downloads together. \
+                 A download can also have its own limit in its window.",
+            );
+        });
+        let on = o.speed_on;
+        form::line(ui, |ui| {
+            ui.add_space(26.0);
+            ui.label(RichText::new("At most").color(pal.text2));
+            form::spin(
+                ui,
+                egui::Id::new("opt-speed"),
+                &mut o.speed_amount,
+                1..=99_999,
+                false,
+                on,
+            );
+            ui.add_enabled_ui(on, |ui| {
+                let units = ["KB/s", "MB/s"];
+                let mut unit = o.speed_unit;
+                controls::dropdown(ui, "Speed unit", units[unit.min(1)], 96.0, |ui| {
+                    for (i, u) in units.iter().enumerate() {
+                        if menu::item(ui, Lead::Radio(unit == i), u, None, true).clicked() {
+                            unit = i;
+                        }
+                    }
+                });
+                o.speed_unit = unit;
+            });
+        });
+        form::line(ui, |ui| {
+            ui.add_space(26.0);
+            ui.add_enabled_ui(on, |ui| {
+                controls::checkbox(ui, &mut o.speed_hours, "Only during these hours");
+            });
+            form::info(
+                ui,
+                "Outside these hours, there is no limit. \
+                 For example: limit during the day, full speed at night.",
+            );
+        });
+        let hours = on && o.speed_hours;
+        for (label, id, t) in [
+            ("From", "opt-speed-from", &mut o.speed_from),
+            ("To", "opt-speed-to", &mut o.speed_to),
+        ] {
+            form::line(ui, |ui| {
+                ui.add_space(52.0);
+                let (r, _) =
+                    ui.allocate_exact_size(vec2(44.0, theme::CONTROL_H), egui::Sense::hover());
+                ui.painter().text(
+                    r.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    theme::font(theme::BODY),
+                    pal.text2,
+                );
+                form::time(ui, egui::Id::new(id), t, hours);
+            });
+        }
+        let after = o.speed_value();
+        if after != before {
+            self.set(rdm_ipc::api::GLOBAL_LIMIT_KEY, after);
         }
     }
 }

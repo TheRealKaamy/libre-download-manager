@@ -153,6 +153,7 @@ pub fn snapshot(items: Vec<ItemView>, progress: Vec<ProgressView>) -> Snapshot {
         progress,
         countdown: None,
         online: true,
+        global_limit: None,
     }
 }
 

@@ -285,6 +285,24 @@ impl Host {
     }
 
     /// Stop every queue and download and wait (bounded) for their commits.
+    /// Set the global speed limit from the setting and the clock.
+    pub fn apply_global_limit(&self) {
+        let g: rdm_ipc::api::GlobalLimit = self
+            .catalog
+            .setting(rdm_ipc::api::GLOBAL_LIMIT_KEY)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let now = jiff::Zoned::now();
+        let minute = (now.hour() as u16) * 60 + now.minute() as u16;
+        let rate = g.rate_at(minute);
+        if rate != self.manager.global_limit() {
+            info!(?rate, "global speed limit");
+            self.manager.set_global_limit(rate);
+            self.emit(Event::GlobalLimit(rate));
+        }
+    }
+
     /// Queues with a run in progress.
     pub(crate) fn running_queues(&self) -> Vec<QueueId> {
         self.sessions
@@ -511,6 +529,7 @@ impl Host {
             progress: self.live_progress(),
             countdown: self.countdown(),
             online: !self.is_offline(),
+            global_limit: self.manager.global_limit(),
         })
     }
 
@@ -687,6 +706,13 @@ impl Host {
                 {
                     return Err(err(ErrorCode::InvalidRequest, "expected 1 to 32"));
                 }
+                if key == rdm_ipc::api::GLOBAL_LIMIT_KEY {
+                    let g: rdm_ipc::api::GlobalLimit = serde_json::from_value(value.clone())
+                        .map_err(|e| err(ErrorCode::InvalidRequest, e.to_string()))?;
+                    if g.on && g.rate < rdm_core::limit::MIN_RATE {
+                        return Err(err(ErrorCode::InvalidRequest, "the limit is too low"));
+                    }
+                }
                 if key == MAX_TOTAL_KEY {
                     let n = value
                         .as_u64()
@@ -695,7 +721,11 @@ impl Host {
                     self.manager.set_max_total(n as u32);
                 }
                 self.catalog.set_setting(&key, &value).map_err(internal)?;
+                let global = key == rdm_ipc::api::GLOBAL_LIMIT_KEY;
                 self.emit(Event::SettingChanged { key, value });
+                if global {
+                    self.apply_global_limit();
+                }
                 Ok(Reply::Ok)
             }
             Request::SetWhenDone { id, action } => {

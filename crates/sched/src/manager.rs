@@ -119,6 +119,8 @@ pub struct Manager {
     runs: AtomicU64,
     quota: Mutex<Ledger>,
     events: broadcast::Sender<ManagerEvent>,
+    /// The global speed limit; every download's limiter counts against it.
+    global: Limiter,
 }
 
 impl std::fmt::Debug for Manager {
@@ -157,6 +159,7 @@ impl Manager {
                 dirty: false,
             }),
             events: broadcast::channel(256).0,
+            global: Limiter::default(),
         })
     }
 
@@ -424,10 +427,19 @@ impl Manager {
     }
 
     /// Base policy refined by pre-probe site rules (host, extension, origin).
+    /// The global speed limit, shared by all downloads (`None` = unlimited).
+    pub fn set_global_limit(&self, rate: Option<u64>) {
+        self.global.set_rate(rate);
+    }
+
+    pub fn global_limit(&self) -> Option<u64> {
+        self.global.own_rate()
+    }
+
     fn policy_for(&self, it: &Item, base: &Policy) -> Policy {
         let mut policy = base.clone();
         policy.overwrite |= it.overwrite;
-        policy.limiter = Limiter::new(it.speed_limit);
+        policy.limiter = Limiter::with_parent(it.speed_limit, &self.global);
         if let Ok(url) = Url::parse(&it.url) {
             let name = it
                 .file_name

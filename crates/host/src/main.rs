@@ -156,6 +156,17 @@ fn main() -> anyhow::Result<()> {
     rt.spawn(keep_awake(host.clone(), awake));
     // Pause when the network goes away, resume when it is back.
     rt.spawn(rdm_host::net::watch(host.clone()));
+    // The global speed limit follows its hours: check at every minute.
+    {
+        let h = host.clone();
+        rt.spawn(async move {
+            loop {
+                h.apply_global_limit();
+                let s = 60 - (jiff::Zoned::now().second() as u64).min(59);
+                tokio::time::sleep(std::time::Duration::from_secs(s)).await;
+            }
+        });
+    }
     {
         let (h, dir) = (host.clone(), state_dir.clone());
         rt.spawn(async move {

@@ -225,6 +225,9 @@ pub struct Snapshot {
     /// False while rdm waits for the network (downloads paused by it).
     #[serde(default = "yes")]
     pub online: bool,
+    /// The global speed limit in force now (bytes/s).
+    #[serde(default)]
+    pub global_limit: Option<u64>,
 }
 
 /// What the server says about a URL, plus where rdm would save it.
@@ -498,6 +501,8 @@ pub enum Event {
     Network {
         online: bool,
     },
+    /// The global speed limit in force changed (bytes/s; `None`: no limit).
+    GlobalLimit(Option<u64>),
     /// A client asked for the main window ([`Request::ShowUi`]).
     ShowUi {
         #[serde(default)]
@@ -569,6 +574,38 @@ pub trait Client: Send + Sync {
     fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>);
 }
 
+/// Settings key of the global speed limit; the value is a [`GlobalLimit`].
+pub const GLOBAL_LIMIT_KEY: &str = "speed.global";
+
+/// The global speed limit: one total for all downloads, optionally only during
+/// some hours (e.g. limited by day, full speed at night).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalLimit {
+    pub on: bool,
+    /// Bytes per second.
+    pub rate: u64,
+    /// Only from `.0` to `.1` (local time, minutes after midnight). When `.1` is
+    /// earlier than `.0` the span crosses midnight. `None`: all day.
+    #[serde(default)]
+    pub between: Option<(u16, u16)>,
+}
+
+impl GlobalLimit {
+    /// The limit in force at `minute` after midnight (local time).
+    pub fn rate_at(&self, minute: u16) -> Option<u64> {
+        if !self.on || self.rate == 0 {
+            return None;
+        }
+        let inside = match self.between {
+            None => true,
+            Some((a, b)) if a == b => true,
+            Some((a, b)) if a < b => (a..b).contains(&minute),
+            Some((a, b)) => minute >= a || minute < b,
+        };
+        inside.then_some(self.rate)
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -576,6 +613,26 @@ fn yes() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_limit_hours_wrap_past_midnight() {
+        let day = GlobalLimit {
+            on: true,
+            rate: 1000,
+            between: Some((8 * 60, 23 * 60)),
+        };
+        assert_eq!(day.rate_at(12 * 60), Some(1000));
+        assert_eq!(day.rate_at(23 * 60), None);
+        assert_eq!(day.rate_at(3 * 60), None);
+        let night = GlobalLimit {
+            between: Some((23 * 60, 7 * 60)),
+            ..day.clone()
+        };
+        assert_eq!(night.rate_at(60), Some(1000));
+        assert_eq!(night.rate_at(12 * 60), None);
+        let off = GlobalLimit { on: false, ..day };
+        assert_eq!(off.rate_at(12 * 60), None);
+    }
 
     #[test]
     fn request_is_jsonrpc_method_params() {

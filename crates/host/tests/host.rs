@@ -1245,3 +1245,51 @@ async fn a_queue_stopped_by_the_network_resumes_and_only_then_runs_its_action() 
     assert_eq!(*ran.lock().unwrap(), vec![WhenDone::Sleep]);
     cleanup(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_global_speed_limit_holds_for_all_downloads_together() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("global-limit");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    let limit = serde_json::json!({"on": true, "rate": 500_000});
+    call(
+        &h,
+        Request::SetSetting {
+            key: rdm_ipc::api::GLOBAL_LIMIT_KEY.into(),
+            value: limit,
+        },
+    )
+    .await;
+    assert_eq!(snapshot(&h).await.global_limit, Some(500_000));
+    let a = add(&h, srv.url("/file/ga.bin?size=1MiB"), false, None).await;
+    let b = add(&h, srv.url("/file/gb.bin?size=1MiB"), false, None).await;
+    let t0 = std::time::Instant::now();
+    call(&h, Request::Start { ids: vec![a, b] }).await;
+    let mut left = 2;
+    while left > 0 {
+        wait_for(&mut rx, |e| matches!(e, Event::Finished { .. })).await;
+        left -= 1;
+    }
+    // About 4 s at the limit; the first burst and the chunks each connection reads
+    // before it sees the shared debt make it a bit faster. Unlimited: milliseconds.
+    let took = t0.elapsed();
+    assert!(
+        took > Duration::from_millis(2500),
+        "limit not held: {took:?}"
+    );
+    // A limit only at other hours is not in force now.
+    let now = jiff::Zoned::now();
+    let m = (now.hour() as u16) * 60 + now.minute() as u16;
+    let later = serde_json::json!({"on": true, "rate": 500_000, "between": [(m + 120) % 1440, (m + 180) % 1440]});
+    call(
+        &h,
+        Request::SetSetting {
+            key: rdm_ipc::api::GLOBAL_LIMIT_KEY.into(),
+            value: later,
+        },
+    )
+    .await;
+    assert_eq!(snapshot(&h).await.global_limit, None);
+    cleanup(&dir);
+}
