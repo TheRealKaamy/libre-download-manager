@@ -136,6 +136,8 @@ fn main() -> anyhow::Result<()> {
                 // A headless host has nobody to cancel a countdown: no power actions.
                 power: (!a.headless)
                     .then(|| -> rdm_host::PowerFn { Arc::new(move |w| aw.around(|| power(w))) }),
+                // "When this batch finishes".
+                group: (!a.headless).then(|| -> rdm_host::GroupFn { Arc::new(group_action) }),
                 ..HostConfig::new(
                     rdm_platform::paths::download_dir(),
                     rdm_core::download::Policy::default(),
@@ -358,5 +360,26 @@ async fn quit_signal(host: &Host) {
         _ = tokio::signal::ctrl_c() => {}
         _ = term => {}
         _ = host.quit_requested() => {}
+    }
+}
+
+/// Run a batch's "when all are done" action on its first file.
+fn group_action(
+    action: &rdm_ipc::api::GroupAction,
+    first: &std::path::Path,
+) -> std::io::Result<()> {
+    use rdm_ipc::api::GroupAction;
+    match action {
+        GroupAction::OpenFirst => open::that_detached(first),
+        GroupAction::OpenFolder => {
+            open::that_detached(first.parent().unwrap_or(std::path::Path::new(".")))
+        }
+        GroupAction::RunProgram { program, args } => {
+            let mut child =
+                rdm_sched::actions::run_program(std::path::Path::new(program), args, Some(first))?;
+            // Reap it when it exits.
+            std::thread::spawn(move || child.wait());
+            Ok(())
+        }
     }
 }

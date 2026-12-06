@@ -15,6 +15,6 @@ pub mod net;
 pub mod scheduler;
 pub mod views;
 
-pub use after::PowerFn;
+pub use after::{GroupFn, PowerFn};
 pub use host::{Host, HostConfig};
 pub use local::LocalClient;

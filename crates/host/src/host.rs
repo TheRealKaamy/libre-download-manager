@@ -49,6 +49,8 @@ pub struct HostConfig {
     /// Shuts down / suspends the computer; `None` (headless, tests) refuses power
     /// actions.
     pub power: Option<PowerFn>,
+    /// Runs "when this batch finishes" actions; `None` (headless) skips them.
+    pub group: Option<crate::after::GroupFn>,
     /// Countdown before a "when done" action runs.
     pub countdown: Duration,
 }
@@ -60,6 +62,7 @@ impl HostConfig {
             default_dir,
             policy,
             power: None,
+            group: None,
             countdown: crate::after::COUNTDOWN,
         }
     }
@@ -738,6 +741,10 @@ impl Host {
                 if global {
                     self.apply_global_limit();
                 }
+                Ok(Reply::Ok)
+            }
+            Request::SetGroupAction { ids, action } => {
+                self.set_group_action(ids, action);
                 Ok(Reply::Ok)
             }
             Request::SetWhenDone { id, action } => {

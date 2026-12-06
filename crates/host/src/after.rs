@@ -9,6 +9,7 @@
 //! refuses power actions.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,6 +21,11 @@ use tracing::{info, warn};
 use crate::host::{ApiResult, Host, err};
 
 /// Runs a power action for real (`rdm-platform`); tests pass a recorder.
+/// Runs a batch's action on its first file (opens it or its folder, or runs a
+/// program).
+pub type GroupFn =
+    Arc<dyn Fn(&rdm_ipc::api::GroupAction, &Path) -> std::io::Result<()> + Send + Sync>;
+
 pub type PowerFn = Arc<dyn Fn(WhenDone) -> std::io::Result<()> + Send + Sync>;
 
 /// Default countdown before an action runs.
@@ -36,6 +42,9 @@ enum Verdict {
 pub(crate) struct After {
     /// One-shot actions after a download completes (at most one entry).
     items: HashMap<ItemId, WhenDone>,
+    /// Batches with an action for when all of their downloads have finished
+    /// (first id = the first file).
+    groups: Vec<(Vec<ItemId>, rdm_ipc::api::GroupAction)>,
     countdown: Option<(CountdownView, watch::Sender<Option<Verdict>>)>,
 }
 
@@ -200,11 +209,82 @@ impl Host {
     pub(crate) fn forget_when_done(&self, id: ItemId) {
         if let Ok(mut s) = self.after.lock() {
             s.items.remove(&id);
+            for (ids, _) in &mut s.groups {
+                ids.retain(|i| *i != id);
+            }
+            s.groups.retain(|(ids, _)| !ids.is_empty());
         }
     }
 
-    /// Download `id` completed: its own action, if any.
+    /// `actions.set_group`.
+    pub(crate) fn set_group_action(
+        self: &Arc<Self>,
+        ids: Vec<ItemId>,
+        action: rdm_ipc::api::GroupAction,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        if let Ok(mut s) = self.after.lock() {
+            s.groups.push((ids, action));
+        }
+        // Small files may have finished before the action was set.
+        self.groups_completed(None);
+    }
+
+    /// `id` completed (`None`: just check): run the action of every group that
+    /// is now all done.
+    fn groups_completed(self: &Arc<Self>, id: Option<ItemId>) {
+        let done = |i: &ItemId| {
+            Some(*i) == id
+                || self
+                    .catalog()
+                    .item(*i)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|it| it.status == rdm_catalog::queues::ItemStatus::Completed)
+        };
+        let ready: Vec<(Vec<ItemId>, rdm_ipc::api::GroupAction)> = match self.after.lock() {
+            Ok(mut s) => {
+                let (ready, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut s.groups)
+                    .into_iter()
+                    .partition(|(ids, _)| {
+                        id.is_none_or(|id| ids.contains(&id)) && ids.iter().all(done)
+                    });
+                s.groups = keep;
+                ready
+            }
+            Err(_) => Vec::new(),
+        };
+        for (ids, action) in ready {
+            let Some(run) = self.cfg.group.clone() else {
+                continue;
+            };
+            let Some(first) = ids
+                .first()
+                .and_then(|i| self.item_view(*i).ok().flatten())
+                .and_then(|v| v.path)
+                .map(PathBuf::from)
+            else {
+                continue;
+            };
+            info!(files = ids.len(), first = %first.display(), ?action, "batch finished");
+            let me = self.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = run(&action, &first) {
+                    me.emit(Event::Notice {
+                        level: NoticeLevel::Error,
+                        text: format!("The batch finished, but the action failed: {e}"),
+                        item: None,
+                    });
+                }
+            });
+        }
+    }
+
+    /// Download `id` completed: its own action and its batch's, if any.
     pub(crate) fn item_completed(self: &Arc<Self>, id: ItemId) {
+        self.groups_completed(Some(id));
         let a = self.after.lock().ok().and_then(|mut s| s.items.remove(&id));
         if let Some(a) = a {
             let name = self

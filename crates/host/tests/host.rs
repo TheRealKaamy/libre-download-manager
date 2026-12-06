@@ -1339,3 +1339,77 @@ async fn copied_download_links_are_offered_and_others_are_not() {
     assert!(h.clipboard_offer(text).is_empty());
     cleanup(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_action_runs_once_on_the_first_file_when_all_parts_are_done() {
+    use rdm_ipc::api::GroupAction;
+    type Calls = Arc<std::sync::Mutex<Vec<(GroupAction, PathBuf)>>>;
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("group");
+    let calls: Calls = Arc::default();
+    let c2 = calls.clone();
+    let h = Host::start(
+        Arc::new(Catalog::open_in_memory().unwrap()),
+        HostConfig {
+            group: Some(Arc::new(move |a, p| {
+                c2.lock().unwrap().push((a.clone(), p.to_path_buf()));
+                Ok(())
+            })),
+            ..HostConfig::new(
+                dir.to_path_buf(),
+                Policy {
+                    max_attempts: 1,
+                    ..Policy::default()
+                },
+            )
+        },
+    );
+    let mut rx = h.subscribe();
+    let first = add(&h, srv.url("/file/set.part1.rar?size=64KiB"), false, None).await;
+    let second = add(
+        &h,
+        srv.url("/file/set.part2.rar?size=1MiB&rate=2MB"),
+        false,
+        None,
+    )
+    .await;
+    let action = GroupAction::RunProgram {
+        program: "7z".into(),
+        args: vec!["x".into(), "[File]".into()],
+    };
+    call(
+        &h,
+        Request::SetGroupAction {
+            ids: vec![first, second],
+            action: action.clone(),
+        },
+    )
+    .await;
+    call(
+        &h,
+        Request::Start {
+            ids: vec![first, second],
+        },
+    )
+    .await;
+    for id in [first, second] {
+        wait_for(
+            &mut rx,
+            |e| matches!(e, Event::Finished { id: x, .. } if *x == id),
+        )
+        .await;
+    }
+    // The action runs on a blocking thread right after the last part.
+    for _ in 0..50 {
+        if !calls.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let got = calls.lock().unwrap().clone();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, action);
+    assert!(got[0].1.ends_with("set.part1.rar"), "{:?}", got[0].1);
+    cleanup(&dir);
+}

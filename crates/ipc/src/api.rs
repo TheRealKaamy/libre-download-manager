@@ -405,6 +405,13 @@ pub enum Request {
     /// After download `id` completes, do `action` (`None` clears it). One-shot: it
     /// is cleared when it runs. Only one download or queue holds such an action:
     /// setting it here clears it everywhere else (queues' too).
+    /// When every download in `ids` has finished, do `action` once. `ids[0]` is
+    /// the "first file". Kept while rdm runs.
+    #[serde(rename = "actions.set_group")]
+    SetGroupAction {
+        ids: Vec<ItemId>,
+        action: GroupAction,
+    },
     #[serde(rename = "actions.set_when_done")]
     SetWhenDone {
         id: ItemId,
@@ -578,6 +585,50 @@ pub trait Client: Send + Sync {
     fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>);
 }
 
+/// What to do once every download of a group (a batch) has finished.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupAction {
+    /// Open the folder of the first file.
+    OpenFolder,
+    /// Open the first file with its default program (for a split archive, the
+    /// archive program, which joins the parts).
+    OpenFirst,
+    /// Run a program (no shell); `[File]` in `args` becomes the first file, and
+    /// with no args the file is the only argument.
+    RunProgram { program: String, args: Vec<String> },
+}
+
+/// Split a command line into arguments: spaces separate them, double quotes
+/// keep spaces inside one.
+pub fn split_args(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let (mut quoted, mut any) = (false, false);
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    out.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(cur);
+    }
+    out
+}
+
 /// Settings key: watch the clipboard for download links (bool, default on).
 pub const CLIPBOARD_WATCH_KEY: &str = "clipboard.watch";
 
@@ -620,6 +671,16 @@ fn yes() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_lines_split_on_spaces_outside_quotes() {
+        assert_eq!(
+            split_args(r#"x [File] -o"C:\My Files" "#),
+            ["x", "[File]", r"-oC:\My Files"]
+        );
+        assert_eq!(split_args(r#"a "" b"#), ["a", "", "b"]);
+        assert!(split_args("   ").is_empty());
+    }
 
     #[test]
     fn global_limit_hours_wrap_past_midnight() {

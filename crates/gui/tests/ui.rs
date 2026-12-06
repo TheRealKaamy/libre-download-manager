@@ -52,6 +52,13 @@ fn harness_sized(snap: Snapshot, size: egui::Vec2) -> (Harness<'static, RdmApp>,
     (h, fake)
 }
 
+/// The text field labelled `label` (rows also have a plain label with that text).
+fn input<'a>(h: &'a Harness<'_, RdmApp>, label: &'a str) -> egui_kittest::Node<'a> {
+    h.query_all_by_label(label)
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput)
+        .expect("text field")
+}
+
 /// A few frames, for windows that ask for timed repaints (the batch list while it
 /// looks up sizes), where `run` would wait for the UI to settle.
 fn steps(h: &mut Harness<'_, RdmApp>, n: usize) {
@@ -938,4 +945,65 @@ fn batch_checks_sizes_and_warns_when_the_folder_is_too_small() {
     );
     // 8 files of 181 MB in a folder with 1 GB free.
     h.get_by_label_contains("Not enough space");
+}
+
+#[test]
+fn batch_action_is_set_for_the_new_downloads_in_list_order_before_they_start() {
+    let (mut h, f) = harness_sized(three(), egui::vec2(1280.0, 1000.0));
+    h.state_mut().act(rdm_gui::Action::Batch(Some(
+        "http://h/set.part1.rar\nhttp://h/set.part2.rar".into(),
+    )));
+    steps(&mut h, 3);
+    h.query_all_by_label("When done")
+        .find(|n| n.accesskit_node().role() != egui::accesskit::Role::Label)
+        .unwrap()
+        .click();
+    steps(&mut h, 2);
+    h.get_by_label("Run a program").click();
+    steps(&mut h, 2);
+    input(&h, "Program").click();
+    steps(&mut h, 1);
+    input(&h, "Program").type_text("/usr/bin/7z");
+    steps(&mut h, 1);
+    input(&h, "Arguments").click();
+    steps(&mut h, 1);
+    for _ in 0.."[File]".len() {
+        h.key_press(Key::Backspace);
+    }
+    input(&h, "Arguments").type_text("x \"[File]\" -y");
+    steps(&mut h, 1);
+    h.get_by_label("Add 2").click();
+    steps(&mut h, 4);
+    let sent = f.sent();
+    let adds: Vec<usize> = sent
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r, Request::Add(_)))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(adds.len(), 2);
+    let Some((g, Request::SetGroupAction { ids, action })) = sent
+        .iter()
+        .enumerate()
+        .find(|(_, r)| matches!(r, Request::SetGroupAction { .. }))
+    else {
+        panic!("no batch action: {sent:?}")
+    };
+    // The fake host numbers new items by request count: part 1 first.
+    assert_eq!(ids.len(), 2);
+    assert!(ids[0] < ids[1]);
+    assert_eq!(
+        *action,
+        rdm_ipc::api::GroupAction::RunProgram {
+            program: "/usr/bin/7z".into(),
+            args: vec!["x".into(), "[File]".into(), "-y".into()],
+        }
+    );
+    // Added to the main queue: the queue isn't started (box unchecked), and no
+    // download was added already running.
+    assert!(g > adds[1]);
+    assert!(
+        sent.iter()
+            .all(|r| !matches!(r, Request::Add(a) if a.start))
+    );
 }

@@ -29,6 +29,15 @@ thread_local! {
     static FAKE: std::cell::RefCell<Option<Fake>> = const { std::cell::RefCell::new(None) };
 }
 
+fn program_field<'a>(h: &'a egui_kittest::Harness<'_, rdm_gui::RdmApp>) -> egui_kittest::Node<'a> {
+    h.query_all_by_label("Program")
+        .find(|n| {
+            egui_kittest::kittest::NodeT::accesskit_node(n).role()
+                == egui::accesskit::Role::TextInput
+        })
+        .unwrap()
+}
+
 /// Let the batch list settle and its size lookups come back (it asks for timed
 /// repaints meanwhile, so `run` would not settle).
 fn settle_batch(h: &mut egui_kittest::Harness<'_, rdm_gui::RdmApp>) {
@@ -402,6 +411,26 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.state_mut().act(rdm_gui::Action::Batch(Some(
                 "https://mirror.example.org/set/photos-1.zip\nhttps://mirror.example.org/set/photos-2.zip\nhttps://mirror.example.org/set/photos-3.zip".into(),
             )));
+            settle_batch(h);
+        }),
+        ("dlg-batch-run", |h| {
+            h.state_mut().act(rdm_gui::Action::Batch(Some(
+                "https://mirror.example.org/set/backup.part1.rar\nhttps://mirror.example.org/set/backup.part2.rar".into(),
+            )));
+            settle_batch(h);
+            h.query_all_by_label("When done")
+                .find(|n| {
+                    egui_kittest::kittest::NodeT::accesskit_node(n).role()
+                        != egui::accesskit::Role::Label
+                })
+                .unwrap()
+                .click();
+            settle_batch(h);
+            h.get_by_label("Run a program").click();
+            settle_batch(h);
+            program_field(h).click();
+            settle_batch(h);
+            program_field(h).type_text("/usr/bin/7z");
             settle_batch(h);
         }),
         ("dlg-countdown", |h| {

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Key, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{AddRequest, QueueId, Request};
+use rdm_ipc::api::{AddRequest, GroupAction, ItemId, QueueId, Request, split_args};
 
 use crate::app::{Pending, RdmApp};
 use crate::dialogs::{Spec, close_requested, footer, muted, pick_folder, pressed};
@@ -128,6 +128,33 @@ pub enum Source {
     Pasted,
 }
 
+/// What to do once every download of the batch has finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum After {
+    Nothing,
+    OpenFolder,
+    OpenFirst,
+    Run,
+}
+
+impl After {
+    const ALL: [After; 4] = [
+        After::Nothing,
+        After::OpenFolder,
+        After::OpenFirst,
+        After::Run,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            After::Nothing => "Do nothing",
+            After::OpenFolder => "Open the folder",
+            After::OpenFirst => "Open the first file",
+            After::Run => "Run a program",
+        }
+    }
+}
+
 /// What is known about one address's size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Size {
@@ -189,6 +216,16 @@ pub struct Batch {
     /// Size lookups not answered yet.
     pub probing: usize,
     changed_at: Instant,
+    pub after: After,
+    /// For `After::Run`.
+    pub program: String,
+    pub args: String,
+    /// Downloads made from the list (index in the list, id), for the action.
+    /// (index in the list, id, added now rather than already in the list)
+    ids: Vec<(usize, ItemId, bool)>,
+    picking_program: Option<mpsc::Receiver<Option<PathBuf>>>,
+    /// Start the downloads (not in a queue) once the action is set.
+    start_after: bool,
 }
 
 impl Batch {
@@ -217,6 +254,25 @@ impl Batch {
             free_asked: HashSet::new(),
             probing: 0,
             changed_at: Instant::now(),
+            after: After::Nothing,
+            program: String::new(),
+            args: "[File]".into(),
+            ids: Vec::new(),
+            picking_program: None,
+            start_after: false,
+        }
+    }
+
+    /// The action to send once the downloads exist, if one was chosen.
+    pub fn group_action(&self) -> Option<GroupAction> {
+        match self.after {
+            After::Nothing => None,
+            After::OpenFolder => Some(GroupAction::OpenFolder),
+            After::OpenFirst => Some(GroupAction::OpenFirst),
+            After::Run => Some(GroupAction::RunProgram {
+                program: self.program.trim().to_string(),
+                args: split_args(&self.args),
+            }),
         }
     }
 
@@ -396,12 +452,20 @@ impl RdmApp {
         }
     }
 
-    /// One add of a batch was answered.
-    pub(crate) fn batch_reply(&mut self, outcome: Result<bool, String>) {
+    /// One add of a batch was answered: `index` in the list, the download's id.
+    pub(crate) fn batch_reply(
+        &mut self,
+        index: usize,
+        id: Option<ItemId>,
+        outcome: Result<bool, String>,
+    ) {
         let Some(b) = self.batch.as_mut() else {
             return;
         };
         b.waiting = b.waiting.saturating_sub(1);
+        if let Some(id) = id {
+            b.ids.push((index, id, outcome == Ok(true)));
+        }
         match outcome {
             Ok(true) => b.added += 1,
             Ok(false) => b.skipped += 1,
@@ -412,6 +476,29 @@ impl RdmApp {
         }
         let (added, skipped, failed) = (b.added, b.skipped, b.failed.clone());
         let start_queue = b.start.then_some(b.queue).flatten();
+        b.ids.sort_by_key(|(i, _, _)| *i);
+        let group = b
+            .group_action()
+            .filter(|_| !b.ids.is_empty())
+            .map(|a| (b.ids.iter().map(|(_, id, _)| *id).collect::<Vec<_>>(), a));
+        let start_ids: Vec<ItemId> = if b.start_after {
+            b.ids
+                .iter()
+                .filter(|(_, _, new)| *new)
+                .map(|(_, id, _)| *id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        b.start_after = false;
+        b.ids.clear();
+        // Before the queue starts, so no part finishes without it.
+        if let Some((ids, action)) = group {
+            self.request(
+                Request::SetGroupAction { ids, action },
+                Pending::Other("Couldn't set the batch action"),
+            );
+        }
         if failed.is_empty() {
             self.batch = None;
         } else if let Some(b) = self.batch.as_mut() {
@@ -423,6 +510,12 @@ impl RdmApp {
             b.added = 0;
             b.skipped = 0;
             b.failed.clear();
+        }
+        if !start_ids.is_empty() {
+            self.request(
+                Request::Start { ids: start_ids },
+                Pending::Other("Couldn't start the downloads"),
+            );
         }
         if added > 0
             && let Some(id) = start_queue
@@ -492,6 +585,14 @@ impl RdmApp {
                     b.dest_dir = p.to_string_lossy().into_owned();
                 }
                 b.picking = None;
+            }
+            if let Some(rx) = &b.picking_program
+                && let Ok(pick) = rx.try_recv()
+            {
+                if let Some(p) = pick {
+                    b.program = p.to_string_lossy().into_owned();
+                }
+                b.picking_program = None;
             }
             let pal = theme::palette(ui.ctx());
             let busy = b.waiting > 0;
@@ -726,7 +827,50 @@ impl RdmApp {
                     },
                 );
             });
-            let can_add = chosen > 0 && !busy;
+            controls::row(ui, "When done", |ui| {
+                controls::dropdown(ui, "When done", b.after.label(), 240.0, |ui| {
+                    for a in After::ALL {
+                        if menu::item(ui, Lead::Radio(b.after == a), a.label(), None, true)
+                            .clicked()
+                        {
+                            b.after = a;
+                        }
+                    }
+                });
+                form::info(
+                    ui,
+                    "Runs once, when every download in this list has finished. \
+                     The first file is the first one in the list (like part 1 of an archive).",
+                );
+            });
+            if b.after == After::Run {
+                let (_, browse) = form::folder_row(
+                    ui,
+                    "Program",
+                    egui::Id::new("batch-program"),
+                    &mut b.program,
+                    "Program to run",
+                    b.picking_program.is_none(),
+                    None,
+                );
+                if browse {
+                    b.picking_program = Some(pick_program(&repaint));
+                }
+                controls::row_with_id(ui, "Arguments", |ui, lid| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        form::info(
+                            ui,
+                            "[File] is replaced by the first file.\n\
+                             Example for 7-Zip: x [File]\n\
+                             Use quotes for an argument with spaces.",
+                        );
+                        controls::field(ui, egui::Id::new("batch-args"), &mut b.args, "[File]")
+                            .labelled_by(lid);
+                    });
+                });
+            }
+            let run_ok = b.after != After::Run || !b.program.trim().is_empty();
+            let can_add = chosen > 0 && !busy && run_ok;
             footer(ui, |ui| {
                 let label = if busy {
                     "Adding…".to_string()
@@ -763,18 +907,33 @@ impl RdmApp {
         b.error = None;
         let dest_dir = Some(b.dest_dir.trim().to_string()).filter(|d| !d.is_empty());
         let (queue, start) = (b.queue, b.start);
-        for url in urls {
+        // With an action, the downloads start only once it is set (below,
+        // when every add is answered), so none can finish without it.
+        let start_now = start && queue.is_none() && b.after == After::Nothing;
+        b.start_after = start && queue.is_none() && !start_now;
+        for (i, url) in urls.into_iter().enumerate() {
             let req = AddRequest {
                 url,
                 dest_dir: dest_dir.clone(),
                 queue,
                 // In a queue the queue starts them (in order, at its pace).
-                start: start && queue.is_none(),
+                start: start_now,
                 ..AddRequest::default()
             };
-            self.request(Request::Add(req), Pending::BatchAdd);
+            self.request(Request::Add(req), Pending::BatchAdd(i));
         }
     }
+}
+
+/// Ask for a program to run (on its own thread; the dialog blocks).
+fn pick_program(ctx: &egui::Context) -> mpsc::Receiver<Option<PathBuf>> {
+    let (tx, rx) = mpsc::channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(rfd::FileDialog::new().set_title("Program").pick_file());
+        ctx.request_repaint();
+    });
+    rx
 }
 
 #[cfg(test)]

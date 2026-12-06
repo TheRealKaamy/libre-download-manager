@@ -70,7 +70,8 @@ pub(crate) enum Pending {
     Probe,
     Add(AddRequest),
     /// One address of a batch.
-    BatchAdd,
+    /// Index in the batch list.
+    BatchAdd(usize),
     /// The size of one address in the batch list.
     BatchProbe(String),
     /// Free space in a folder the batch saves to.
@@ -665,10 +666,15 @@ impl RdmApp {
                     self.duplicate = Some(Duplicate::new(req, existing, name, path_exists));
                 }
             },
-            (Some(Pending::BatchAdd), Ok(Reply::Added(out))) => {
-                self.batch_reply(Ok(matches!(out, AddOutcome::Added(_))));
+            (Some(Pending::BatchAdd(i)), Ok(Reply::Added(out))) => {
+                let (added, id) = match out {
+                    AddOutcome::Added(id) => (true, Some(id)),
+                    AddOutcome::Existing(id) => (false, Some(id)),
+                    AddOutcome::Duplicate { existing, .. } => (false, existing),
+                };
+                self.batch_reply(i, id, Ok(added));
             }
-            (Some(Pending::BatchAdd), Err(e)) => self.batch_reply(Err(e.message)),
+            (Some(Pending::BatchAdd(i)), Err(e)) => self.batch_reply(i, None, Err(e.message)),
             (Some(Pending::BatchProbe(url)), r) => {
                 let size = match r {
                     Ok(Reply::Probed(p)) => crate::batch::Size::Known {
