@@ -52,6 +52,7 @@ impl Client for Fake {
         let result = match &req {
             Request::List => Ok(Reply::Snapshot(Box::new((*self.snap).clone()))),
             Request::GetSetting { .. } => Ok(Reply::Value(serde_json::Value::Null)),
+            Request::FreeSpace { .. } => Ok(Reply::Value(serde_json::json!(1_000_000_000u64))),
             Request::Probe { url, .. } if url.contains("offline") => Err(ApiError {
                 code: ErrorCode::Network,
                 message: "couldn't connect to the server".into(),

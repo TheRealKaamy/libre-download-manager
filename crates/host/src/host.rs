@@ -540,6 +540,18 @@ impl Host {
             Request::Hello { .. } => Ok(Reply::Hello(self.info())),
             Request::List => Ok(Reply::Snapshot(Box::new(self.snapshot()?))),
             Request::Probe { url, referer } => self.probe(&url, referer).await.map(Reply::Probed),
+            Request::FreeSpace { dir } => {
+                let dir = if dir.trim().is_empty() {
+                    self.default_dir()
+                } else {
+                    std::path::PathBuf::from(dir.trim())
+                };
+                let free = tokio::task::spawn_blocking(move || rdm_core::storage::free_space(&dir))
+                    .await
+                    .ok()
+                    .flatten();
+                Ok(Reply::Value(serde_json::json!(free)))
+            }
             Request::Add(r) => self.add(r).map(Reply::Added),
             Request::Start { ids } => {
                 for id in ids {

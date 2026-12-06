@@ -3,8 +3,10 @@
 //! pasted text (any number of links). One review list with check boxes, then one
 //! folder and queue for all of them.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use egui::{Key, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
@@ -12,6 +14,7 @@ use rdm_ipc::api::{AddRequest, QueueId, Request};
 
 use crate::app::{Pending, RdmApp};
 use crate::dialogs::{Spec, close_requested, footer, muted, pick_folder, pressed};
+use crate::fmt;
 use crate::theme;
 use crate::widgets::controls::{self, Kind};
 use crate::widgets::form;
@@ -125,6 +128,34 @@ pub enum Source {
     Pasted,
 }
 
+/// What is known about one address's size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Size {
+    Asked,
+    Known { bytes: Option<u64>, dir: String },
+    Failed,
+}
+
+/// Sizes are looked up for at most this many addresses (one small request each).
+const MAX_PROBES: usize = 200;
+/// Lookups at the same time.
+const PROBES_AT_ONCE: usize = 4;
+/// The list must stay the same this long before sizes are looked up.
+const SETTLE: Duration = Duration::from_millis(800);
+/// Free space kept back, as the engine does (`storage::SPACE_MARGIN`).
+const SPACE_MARGIN: u64 = 512 << 20;
+
+/// The space check over the chosen addresses.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SpaceCheck {
+    /// Bytes of the chosen addresses whose size is known.
+    pub total: u64,
+    /// Chosen addresses whose size isn't known (yet).
+    pub unknown: usize,
+    /// Folders without enough room: (folder, bytes needed, bytes free).
+    pub short: Vec<(String, u64, u64)>,
+}
+
 #[derive(Debug)]
 pub struct Batch {
     pub source: Source,
@@ -150,6 +181,14 @@ pub struct Batch {
     pub failed: Vec<String>,
     picking: Option<mpsc::Receiver<Option<PathBuf>>>,
     focused: bool,
+    /// Sizes looked up so far, by address.
+    pub sizes: HashMap<String, Size>,
+    /// Free bytes per folder ("" = the default folder).
+    pub free: HashMap<String, Option<u64>>,
+    free_asked: HashSet<String>,
+    /// Size lookups not answered yet.
+    pub probing: usize,
+    changed_at: Instant,
 }
 
 impl Batch {
@@ -173,6 +212,11 @@ impl Batch {
             failed: Vec::new(),
             picking: None,
             focused: false,
+            sizes: HashMap::new(),
+            free: HashMap::new(),
+            free_asked: HashSet::new(),
+            probing: 0,
+            changed_at: Instant::now(),
         }
     }
 
@@ -200,6 +244,7 @@ impl Batch {
             return;
         }
         self.made_from = Some(key);
+        self.changed_at = Instant::now();
         let made = match self.source {
             Source::Template if self.template.trim().is_empty() => Ok(Vec::new()),
             Source::Template => expand(&self.template, &self.from, &self.to, self.step),
@@ -222,6 +267,91 @@ impl Batch {
                 self.error = Some(e.to_string());
             }
         }
+    }
+
+    /// The folder an address will be saved in ("" = the default folder).
+    fn dir_of(&self, url: &str) -> Option<String> {
+        let custom = self.dest_dir.trim();
+        if !custom.is_empty() {
+            return Some(custom.to_string());
+        }
+        match self.sizes.get(url) {
+            Some(Size::Known { dir, .. }) => Some(dir.clone()),
+            _ => None,
+        }
+    }
+
+    /// Total size of the chosen addresses and whether their folders have room.
+    pub fn space(&self) -> SpaceCheck {
+        let mut c = SpaceCheck::default();
+        let mut need: Vec<(String, u64)> = Vec::new();
+        for url in self.chosen() {
+            let bytes = match self.sizes.get(&url) {
+                Some(Size::Known { bytes: Some(b), .. }) => *b,
+                _ => {
+                    c.unknown += 1;
+                    continue;
+                }
+            };
+            c.total += bytes;
+            if let Some(dir) = self.dir_of(&url) {
+                match need.iter_mut().find(|(d, _)| *d == dir) {
+                    Some((_, n)) => *n += bytes,
+                    None => need.push((dir, bytes)),
+                }
+            }
+        }
+        for (dir, n) in need {
+            if let Some(Some(free)) = self.free.get(&dir)
+                && n.saturating_add(SPACE_MARGIN) > *free
+            {
+                c.short.push((dir, n, *free));
+            }
+        }
+        c
+    }
+
+    /// The next lookups to send: addresses without a size, and folders without a
+    /// free-space figure. Marks them as asked.
+    fn next_lookups(&mut self) -> (Vec<String>, Vec<String>) {
+        let mut urls = Vec::new();
+        if self.changed_at.elapsed() >= SETTLE {
+            let want: Vec<String> = self
+                .list
+                .iter()
+                .take(MAX_PROBES)
+                .map(|(u, _)| u.clone())
+                .filter(|u| !self.sizes.contains_key(u))
+                .take(PROBES_AT_ONCE.saturating_sub(self.probing))
+                .collect();
+            for u in want {
+                self.sizes.insert(u.clone(), Size::Asked);
+                self.probing += 1;
+                urls.push(u);
+            }
+        }
+        let mut dirs: Vec<String> = self
+            .chosen()
+            .iter()
+            .filter_map(|u| self.dir_of(u))
+            .filter(|d| !self.free_asked.contains(d))
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        for d in &dirs {
+            self.free_asked.insert(d.clone());
+        }
+        (urls, dirs)
+    }
+
+    /// Sizes are still being looked up (or will be, once the list settles).
+    fn sizing(&self) -> bool {
+        self.probing > 0
+            || self
+                .list
+                .iter()
+                .take(MAX_PROBES)
+                .any(|(u, _)| !self.sizes.contains_key(u))
     }
 
     pub fn chosen(&self) -> Vec<String> {
@@ -312,7 +442,36 @@ impl RdmApp {
         self.notify(rdm_ipc::api::NoticeLevel::Info, text);
     }
 
+    /// Send the size and free-space lookups the batch list needs.
+    fn batch_lookups(&mut self, ctx: &egui::Context) {
+        let Some(b) = self.batch.as_mut() else {
+            return;
+        };
+        let (urls, dirs) = b.next_lookups();
+        let waiting = b.sizing();
+        for url in urls {
+            self.request(
+                Request::Probe {
+                    url: url.clone(),
+                    referer: None,
+                },
+                Pending::BatchProbe(url),
+            );
+        }
+        for dir in dirs {
+            self.request(
+                Request::FreeSpace { dir: dir.clone() },
+                Pending::BatchFree(dir),
+            );
+        }
+        if waiting {
+            // Until the list settles and the answers are in (not while idle).
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
     pub(crate) fn batch_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
+        self.batch_lookups(ctx);
         let spec = Spec::new("batch", "Add many downloads", SIZE);
         let queues: Vec<(QueueId, String)> = self
             .store
@@ -419,6 +578,8 @@ impl RdmApp {
             ui.add_space(theme::SP1);
             let n = b.list.len();
             let chosen = b.list.iter().filter(|(_, on)| *on).count();
+            let space = b.space();
+            let sizing = b.sizing();
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(if n == 0 {
@@ -428,6 +589,16 @@ impl RdmApp {
                     })
                     .font(theme::font_bold(theme::BODY)),
                 );
+                if chosen > 0 && (space.total > 0 || sizing) {
+                    let t = if sizing {
+                        "Checking sizes…".to_string()
+                    } else if space.unknown > 0 {
+                        format!("{} + {} unknown", fmt::size(space.total), space.unknown)
+                    } else {
+                        fmt::size(space.total)
+                    };
+                    ui.label(RichText::new(t).color(pal.text2));
+                }
                 if n > 0 {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if controls::flat_button(ui, icon::SQUARE, "None").clicked() {
@@ -462,14 +633,53 @@ impl RdmApp {
                         .auto_shrink([false, false])
                         .max_height(LIST_H)
                         .show_rows(ui, row_h, n, |ui, rows| {
+                            let w = ui.available_width();
                             for i in rows {
+                                let size = match b.sizes.get(&b.list[i].0) {
+                                    Some(Size::Known { bytes: Some(s), .. }) => fmt::size(*s),
+                                    Some(Size::Known { bytes: None, .. }) => "?".into(),
+                                    Some(Size::Failed) => "—".into(),
+                                    _ => String::new(),
+                                };
                                 let (u, on) = &mut b.list[i];
                                 let label = u.clone();
-                                controls::checkbox(ui, on, &label);
+                                ui.horizontal(|ui| {
+                                    ui.allocate_ui(vec2(w - 90.0, row_h), |ui| {
+                                        controls::checkbox(ui, on, &label);
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(size)
+                                                    .size(theme::SMALL)
+                                                    .color(pal.text2),
+                                            );
+                                        },
+                                    );
+                                });
                             }
                         });
                 }
             });
+
+            for (dir, need, free) in &space.short {
+                let where_ = if dir.is_empty() {
+                    "the download folder"
+                } else {
+                    dir
+                };
+                controls::message(
+                    ui,
+                    icon::WARNING,
+                    &format!(
+                        "Not enough space in {where_}: needs {}, {} free.",
+                        fmt::size(*need),
+                        fmt::size(*free)
+                    ),
+                    pal.paused,
+                );
+            }
 
             // -- where ------------------------------------------------------------
             ui.add_space(theme::SP2);

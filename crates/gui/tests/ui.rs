@@ -52,6 +52,14 @@ fn harness_sized(snap: Snapshot, size: egui::Vec2) -> (Harness<'static, RdmApp>,
     (h, fake)
 }
 
+/// A few frames, for windows that ask for timed repaints (the batch list while it
+/// looks up sizes), where `run` would wait for the UI to settle.
+fn steps(h: &mut Harness<'_, RdmApp>, n: usize) {
+    for _ in 0..n {
+        h.step();
+    }
+}
+
 fn sent(f: &Fake) -> Vec<Request> {
     f.sent()
 }
@@ -549,14 +557,14 @@ fn batch_pattern_adds_each_checked_address_to_the_queue() {
     // Tall enough that the embedded window's buttons are on screen.
     let (mut h, f) = harness_sized(three(), egui::vec2(1280.0, 900.0));
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
-    h.run();
+    steps(&mut h, 3);
     h.get_by_label("Address").type_text("http://h/f.part*.rar");
-    h.run();
+    steps(&mut h, 3);
     h.get_by_label("http://h/f.part1.rar");
     h.get_by_label("http://h/f.part2.rar").click();
-    h.run();
+    steps(&mut h, 3);
     h.get_by_label("Add 9").click();
-    h.run();
+    steps(&mut h, 3);
     let adds: Vec<_> = f
         .sent()
         .into_iter()
@@ -578,8 +586,7 @@ fn pasting_several_links_opens_the_batch_list() {
     h.state_mut().act(rdm_gui::Action::AddUrl(Some(
         "http://h/a.r00\nhttp://h/a.r01 http://h/a.r00".into(),
     )));
-    h.run();
-    h.run();
+    steps(&mut h, 3);
     h.get_by_label_contains("2 of 2 addresses");
     h.get_by_label("http://h/a.r01");
 }
@@ -899,4 +906,36 @@ fn new_address_replaces_the_link_and_resumes() {
         },
     }));
     assert!(sent.contains(&Request::Start { ids: vec![2] }), "{sent:?}");
+}
+
+#[test]
+fn batch_checks_sizes_and_warns_when_the_folder_is_too_small() {
+    use std::time::Duration;
+    let (mut h, f) = harness_sized(three(), egui::vec2(1280.0, 900.0));
+    h.state_mut().act(rdm_gui::Action::Batch(Some(
+        (1..=8)
+            .map(|i| format!("https://files.example.org/movie.part{i}.rar"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )));
+    steps(&mut h, 3);
+    h.get_by_label_contains("8 of 8 addresses");
+    // Sizes are looked up once the list stops changing.
+    std::thread::sleep(Duration::from_millis(900));
+    for _ in 0..12 {
+        h.step();
+    }
+    let probes = f
+        .sent()
+        .iter()
+        .filter(|r| matches!(r, Request::Probe { .. }))
+        .count();
+    assert_eq!(probes, 8, "{:?}", f.sent());
+    assert!(
+        f.sent()
+            .iter()
+            .any(|r| matches!(r, Request::FreeSpace { .. }))
+    );
+    // 8 files of 181 MB in a folder with 1 GB free.
+    h.get_by_label_contains("Not enough space");
 }

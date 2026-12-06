@@ -268,6 +268,19 @@ fn parent_dir(p: &Path) -> PathBuf {
     }
 }
 
+/// Free bytes on the volume that holds `dir`; a folder that doesn't exist yet is
+/// measured at its nearest existing parent. `None` when it can't be read.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    let mut d = Some(dir);
+    while let Some(p) = d {
+        if p.is_dir() {
+            return fs4::available_space(p).ok();
+        }
+        d = p.parent();
+    }
+    None
+}
+
 /// Refuse early when the volume can't hold the file.
 pub fn check_space(dir: &Path, len: u64) -> io::Result<()> {
     if let Ok(avail) = fs4::available_space(dir)

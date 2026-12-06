@@ -71,6 +71,10 @@ pub(crate) enum Pending {
     Add(AddRequest),
     /// One address of a batch.
     BatchAdd,
+    /// The size of one address in the batch list.
+    BatchProbe(String),
+    /// Free space in a folder the batch saves to.
+    BatchFree(String),
     Update,
     /// The address of this download was replaced: resume it.
     NewAddress(ItemId),
@@ -665,6 +669,28 @@ impl RdmApp {
                 self.batch_reply(Ok(matches!(out, AddOutcome::Added(_))));
             }
             (Some(Pending::BatchAdd), Err(e)) => self.batch_reply(Err(e.message)),
+            (Some(Pending::BatchProbe(url)), r) => {
+                let size = match r {
+                    Ok(Reply::Probed(p)) => crate::batch::Size::Known {
+                        bytes: p.size,
+                        dir: p.dest_dir,
+                    },
+                    _ => crate::batch::Size::Failed,
+                };
+                if let Some(b) = self.batch.as_mut() {
+                    b.probing = b.probing.saturating_sub(1);
+                    b.sizes.insert(url, size);
+                }
+            }
+            (Some(Pending::BatchFree(dir)), r) => {
+                if let Some(b) = self.batch.as_mut() {
+                    let free = match r {
+                        Ok(Reply::Value(v)) => v.as_u64(),
+                        _ => None,
+                    };
+                    b.free.insert(dir, free);
+                }
+            }
             (Some(Pending::Add(_)), Err(e)) => {
                 if let Some(f) = &mut self.file_info {
                     f.error = Some(e.message);

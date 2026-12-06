@@ -393,6 +393,10 @@ pub enum Request {
     SetCategory(CategoryView),
     #[serde(rename = "settings.get")]
     GetSetting { key: String },
+    /// Free bytes where `dir` is (a missing folder: its nearest parent). Replies
+    /// `Value(number)`, or `Value(null)` when unknown.
+    #[serde(rename = "storage.free_space")]
+    FreeSpace { dir: String },
     #[serde(rename = "settings.set")]
     SetSetting {
         key: String,

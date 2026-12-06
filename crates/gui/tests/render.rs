@@ -29,6 +29,18 @@ thread_local! {
     static FAKE: std::cell::RefCell<Option<Fake>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Let the batch list settle and its size lookups come back (it asks for timed
+/// repaints meanwhile, so `run` would not settle).
+fn settle_batch(h: &mut egui_kittest::Harness<'_, rdm_gui::RdmApp>) {
+    for _ in 0..3 {
+        h.step();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    for _ in 0..40 {
+        h.step();
+    }
+}
+
 fn push(e: rdm_ipc::api::Event) {
     FAKE.with(|f| f.borrow().as_ref().unwrap().push_event(e));
 }
@@ -384,21 +396,19 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.run();
             h.get_by_label("Address")
                 .type_text("https://files.example.net/archive.part*.rar");
-            h.run();
-            h.run();
+            settle_batch(h);
         }),
         ("dlg-batch-pasted", |h| {
             h.state_mut().act(rdm_gui::Action::Batch(Some(
                 "https://mirror.example.org/set/photos-1.zip\nhttps://mirror.example.org/set/photos-2.zip\nhttps://mirror.example.org/set/photos-3.zip".into(),
             )));
-            h.run();
-            h.run();
+            settle_batch(h);
         }),
         ("dlg-countdown", |h| {
             push(rdm_ipc::api::Event::Countdown(
                 rdm_ipc::api::CountdownView {
                     action: rdm_ipc::api::WhenDone::Shutdown,
-                    reason: "All downloads finished".into(),
+                    reason: "Main queue finished".into(),
                     deadline_unix: jiff::Timestamp::now().as_second() + 47,
                 },
             ));
