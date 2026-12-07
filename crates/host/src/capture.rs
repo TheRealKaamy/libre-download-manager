@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use rdm_ipc::api::{
     AddOutcome, AddRequest, BROWSER_CAPTURE_KEY, BROWSER_SKIP_SITES_KEY, BROWSER_TYPES_DEFAULT,
-    BROWSER_TYPES_KEY, Capture, Event, Reply,
+    BROWSER_TYPES_KEY, Capture, Event, LinkBatch, Reply,
 };
 use tracing::{debug, info};
 
@@ -135,6 +135,20 @@ pub fn decide(c: &Capture, r: &Rules) -> Result<(), Skip> {
 
 /// Downloads waiting for the window, at most.
 const MAX_WAITING: usize = 64;
+/// Links in one list, at most (a page can have thousands).
+pub const MAX_LINKS: usize = 10_000;
+
+/// Keep the web addresses of `b`, each once, in page order, at most
+/// [`MAX_LINKS`].
+pub fn clean_links(b: &mut LinkBatch) {
+    let mut seen = std::collections::HashSet::new();
+    b.links.retain_mut(|l| {
+        l.url = l.url.trim().to_string();
+        url::Url::parse(&l.url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+            && seen.insert(l.url.clone())
+    });
+    b.links.truncate(MAX_LINKS);
+}
 
 impl Host {
     /// `browser.take`.
@@ -163,6 +177,49 @@ impl Host {
             .flatten()
             .unwrap_or_default();
         Rules::new(enabled, &types, &sites)
+    }
+
+    /// `browser.take_links`.
+    pub(crate) fn take_link_batches(&self) -> Vec<LinkBatch> {
+        self.link_batches
+            .lock()
+            .map(|mut q| q.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// `browser.capture_links`: links the user chose in the browser. Always taken
+    /// (the user asked for rdm); the window shows them as a list to pick from.
+    pub(crate) fn capture_links(self: &Arc<Self>, mut b: LinkBatch) -> ApiResult<Reply> {
+        clean_links(&mut b);
+        if b.links.is_empty() {
+            return Ok(Reply::Captured(false));
+        }
+        info!(links = b.links.len(), "links taken from the browser");
+        if self.cfg.interactive {
+            if let Ok(mut q) = self.link_batches.lock() {
+                q.push_back(b);
+                while q.len() > MAX_WAITING {
+                    q.pop_front();
+                }
+            }
+            self.emit(Event::Captured);
+            return Ok(Reply::Captured(true));
+        }
+        // No window: add and start each.
+        for l in b.links {
+            let req = AddRequest {
+                url: l.url,
+                referer: b.page.clone(),
+                cookies: l.cookies,
+                user_agent: b.user_agent.clone(),
+                start: true,
+                ..AddRequest::default()
+            };
+            if let Err(e) = self.add(req) {
+                debug!(%e, "a link from the browser wasn't added");
+            }
+        }
+        Ok(Reply::Captured(true))
     }
 
     /// `browser.capture`.

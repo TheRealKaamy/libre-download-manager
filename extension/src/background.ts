@@ -7,12 +7,16 @@
 // removed from its list. Not taken, or rdm can't be reached: it simply continues.
 //
 // "Download with rdm" in the menu of a link, video or audio always goes to rdm.
+// With several links selected on the page, it (and "Download selected links with
+// rdm" in the menu of a selection) sends all of them as one list: rdm shows them
+// with check boxes, a folder and a queue.
 //
 // Private-window downloads always stay in the browser (they would end up in rdm's
 // list otherwise).
 
 const HOST = "rdm_bridge";
 const MENU_ID = "rdm-download";
+const MENU_SELECTED = "rdm-download-selected";
 
 const api: WebExt = typeof browser !== "undefined" && browser ? browser : chrome;
 const isFirefox = api.runtime.getURL("").startsWith("moz-extension:");
@@ -125,23 +129,103 @@ if (!isFirefox && api.downloads.onDeterminingFilename) {
 function makeMenu(): void {
   api.contextMenus
     .removeAll()
-    .then(() =>
+    .then(() => {
       api.contextMenus.create({
         id: MENU_ID,
         title: "Download with rdm",
         contexts: ["link", "video", "audio"],
-      }),
-    )
+      });
+      api.contextMenus.create({
+        id: MENU_SELECTED,
+        title: "Download selected links with rdm",
+        contexts: ["selection"],
+      });
+    })
     .catch(() => {});
+}
+
+interface PageLink {
+  url: string;
+  text: string;
+}
+
+// Runs inside the page (serialized by `scripting.executeScript`, so it may use
+// nothing from this file): the links in the user's selection, in page order, each
+// once. Addresses written as plain text in the selection count too.
+function selectedLinks(): PageLink[] {
+  const sel = window.getSelection();
+  const out: PageLink[] = [];
+  const seen = new Set<string>();
+  const add = (url: string, text: string) => {
+    if (/^https?:\/\//i.test(url) && !seen.has(url)) {
+      seen.add(url);
+      out.push({ url, text: text.trim().replace(/\s+/g, " ").slice(0, 300) });
+    }
+  };
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return out;
+  for (const a of Array.from(document.querySelectorAll("a[href]"))) {
+    if (sel.containsNode(a, true)) add((a as HTMLAnchorElement).href, a.textContent ?? "");
+  }
+  for (const m of sel.toString().matchAll(/https?:\/\/[^\s"'<>]+/gi)) {
+    add(m[0].replace(/[).,;:!?]+$/, ""), "");
+  }
+  return out;
+}
+
+/** The selected links of the frame the menu was opened in. */
+async function linksInSelection(info: MenuClickInfo, tab?: Tab): Promise<PageLink[]> {
+  if (tab?.id === undefined) return [];
+  try {
+    const r = await api.scripting.executeScript({
+      target: { tabId: tab.id, frameIds: [info.frameId ?? 0] },
+      func: selectedLinks,
+    });
+    return r[0]?.result ?? [];
+  } catch {
+    // Pages the browser protects (its own pages, the extension store).
+    return [];
+  }
+}
+
+/** Send a list of links; cookies are read once per site. */
+async function offerLinks(links: PageLink[], page?: string): Promise<void> {
+  const perOrigin = new Map<string, Promise<string | undefined>>();
+  const withCookies = await Promise.all(
+    links.map(async (l) => {
+      const origin = new URL(l.url).origin;
+      if (!perOrigin.has(origin)) perOrigin.set(origin, cookieHeader(l.url));
+      return { url: l.url, text: l.text || undefined, cookies: await perOrigin.get(origin) };
+    }),
+  );
+  try {
+    const reply = await api.runtime.sendNativeMessage(HOST, {
+      type: "links",
+      page,
+      user_agent: navigator.userAgent,
+      links: withCookies,
+    });
+    await setProblem(typeof reply?.error === "string" ? reply.error : null);
+  } catch (e) {
+    await setProblem(e instanceof Error ? e.message : String(e));
+  }
 }
 api.runtime.onInstalled.addListener(makeMenu);
 api.runtime.onStartup.addListener(makeMenu);
 
 api.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId !== MENU_ID || tab?.incognito) return;
-  const url = info.linkUrl || info.srcUrl;
-  if (!webAddress(url)) return;
+  if (tab?.incognito) return;
+  if (info.menuItemId !== MENU_ID && info.menuItemId !== MENU_SELECTED) return;
   void (async () => {
+    // Several links selected: all of them, as one list.
+    if (info.selectionText || info.menuItemId === MENU_SELECTED) {
+      const links = await linksInSelection(info, tab);
+      if (links.length > 1 || (links.length === 1 && info.menuItemId === MENU_SELECTED)) {
+        await offerLinks(links, info.pageUrl ?? tab?.url);
+        return;
+      }
+    }
+    const url = info.linkUrl || info.srcUrl;
+    if (!webAddress(url)) return;
     await offer({
       type: "capture",
       url,

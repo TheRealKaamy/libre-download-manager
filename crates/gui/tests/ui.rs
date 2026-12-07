@@ -285,6 +285,79 @@ fn file_info_fills_in_the_servers_checksum() {
     }
 }
 
+/// Links selected in the browser open the batch window as one list:
+/// unchecked links stay out, a new queue is made first, and every link is added
+/// to it with its own cookies and the page as referrer.
+#[test]
+fn selected_links_from_the_browser_go_into_a_new_queue() {
+    use rdm_ipc::api::{BrowserLink, LinkBatch};
+    let (mut h, f) = harness(three());
+    let links: Vec<BrowserLink> = (1..=4)
+        .map(|i| BrowserLink {
+            url: format!("https://dl.example.org/files/part{i}.rar"),
+            text: Some(format!("Part {i}")),
+            cookies: Some(format!("s={i}")),
+        })
+        .collect();
+    f.s.lock().unwrap().link_batches.push(LinkBatch {
+        page: Some("https://www.example.org/downloads".into()),
+        user_agent: Some("TestBrowser/1".into()),
+        links,
+    });
+    f.push_event(rdm_ipc::api::Event::Captured);
+    // The window looks up sizes, so it keeps repainting: step frames.
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Links you selected on www.example.org")
+            .is_some()
+    );
+    h.get_by_label("https://dl.example.org/files/part2.rar")
+        .click();
+    h.run_steps(2);
+    h.query_all_by_label("Queue")
+        .find(|n| n.accesskit_node().role() != egui::accesskit::Role::Label)
+        .expect("the queue drop-down")
+        .click();
+    h.run_steps(2);
+    h.get_by_label("New queue…").click();
+    h.run_steps(3);
+    let name = h.get_by_label("Queue name");
+    assert_eq!(name.value().as_deref(), Some("example.org"));
+    h.get_by_label("Add 3").click();
+    h.run_steps(4);
+    let sent = sent(&f);
+    let made = sent
+        .iter()
+        .position(|r| matches!(r, Request::CreateQueue { name, .. } if name == "example.org"))
+        .expect("the queue was made");
+    let adds: Vec<_> = sent
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| match r {
+            Request::Add(a) => Some((i, a.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(adds.len(), 3, "the unchecked link stays out");
+    for (i, a) in &adds {
+        assert!(*i > made, "added before the queue existed");
+        assert_eq!(a.queue, Some(77));
+        assert_eq!(
+            a.referer.as_deref(),
+            Some("https://www.example.org/downloads")
+        );
+        assert_eq!(a.user_agent.as_deref(), Some("TestBrowser/1"));
+        let n = a
+            .url
+            .trim_end_matches(".rar")
+            .rsplit("part")
+            .next()
+            .unwrap();
+        assert_eq!(a.cookies.as_deref(), Some(format!("s={n}").as_str()));
+        assert!(!a.url.contains("part2"));
+    }
+}
+
 #[test]
 fn only_visible_rows_are_laid_out() {
     let items = (0..10_000)

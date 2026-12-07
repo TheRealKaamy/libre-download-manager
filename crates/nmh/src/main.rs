@@ -7,7 +7,10 @@
 //! - `{"type":"capture", url, referer, cookies, user_agent, file_name, size, mime,
 //!   forced}`, answered with `{"taken": bool}`: rdm takes the download (the browser cancels
 //!   its own) or leaves it to the browser;
-//! - `{"type":"ping"}` → `{"ok": true, "version": "..."}`.
+//! - `{"type":"links", page, user_agent, links: [{url, text, cookies}]}`,
+//!   answered with `{"taken": bool}`: several links chosen at once (a selection
+//!   on a page);
+//! - `{"type":"ping"}`, answered with `{"ok": true, "version": "..."}`.
 //!
 //! Any failure answers `{"error": "..."}`; the extension then lets the browser
 //! download the file as usual.
@@ -17,12 +20,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use rdm_ipc::api::{Capture, Reply, Request};
+use rdm_ipc::api::{Capture, LinkBatch, Reply, Request};
 use serde_json::{Value, json};
 
-/// Browsers send at most 64 MiB to a host; ours are a few KiB. Anything larger is
-/// refused rather than read into memory.
-const MAX_IN: u32 = 1 << 20;
+/// Browsers send at most 64 MiB to a host. A list of every link on a big page,
+/// with cookies, stays well under this; anything larger is refused rather than
+/// read into memory.
+const MAX_IN: u32 = 16 << 20;
 
 /// One message from the browser, `None` at the end of input.
 fn read_msg(r: &mut impl Read) -> io::Result<Option<Value>> {
@@ -118,6 +122,17 @@ fn answer(msg: &Value, call: &mut dyn FnMut(&Request) -> Result<Reply, String>) 
                 Err(e) => json!({ "error": e }),
             }
         }
+        Some("links") => {
+            let b: LinkBatch = match serde_json::from_value(msg.clone()) {
+                Ok(b) => b,
+                Err(e) => return json!({ "error": format!("bad links message: {e}") }),
+            };
+            match call(&Request::CaptureLinks(b)) {
+                Ok(Reply::Captured(taken)) => json!({ "taken": taken }),
+                Ok(other) => json!({ "error": format!("unexpected reply: {other:?}") }),
+                Err(e) => json!({ "error": e }),
+            }
+        }
         other => json!({ "error": format!("unknown message type {other:?}") }),
     }
 }
@@ -202,5 +217,32 @@ mod tests {
         );
         assert!(answer(&json!({"type": "ping"}), &mut down)["ok"] == true);
         assert!(answer(&json!({"type": "nope"}), &mut down)["error"].is_string());
+    }
+
+    #[test]
+    fn a_list_of_links_is_relayed_with_each_links_cookies() {
+        let msg = json!({
+            "type": "links", "page": "https://h/list", "user_agent": "UA",
+            "links": [
+                {"url": "https://h/a.zip", "text": "Part A", "cookies": "s=1"},
+                {"url": "https://cdn.h/b.zip"}
+            ]
+        });
+        let mut seen = None;
+        let mut fake = |r: &Request| {
+            seen = Some(r.clone());
+            Ok(Reply::Captured(true))
+        };
+        assert_eq!(answer(&msg, &mut fake), json!({"taken": true}));
+        match seen {
+            Some(Request::CaptureLinks(b)) => {
+                assert_eq!(b.page.as_deref(), Some("https://h/list"));
+                assert_eq!(b.links.len(), 2);
+                assert_eq!(b.links[0].cookies.as_deref(), Some("s=1"));
+                assert_eq!(b.links[0].text.as_deref(), Some("Part A"));
+                assert_eq!(b.links[1].cookies, None);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

@@ -70,6 +70,10 @@ pub(crate) enum Pending {
     Probe,
     /// Downloads taken from the browser.
     Captures,
+    /// Link lists from the browser.
+    LinkBatches,
+    /// The new queue a batch goes into.
+    BatchQueue,
     /// The Options window's list of browsers.
     Browsers,
     BrowserSetup,
@@ -129,6 +133,8 @@ pub struct RdmApp {
     pub(crate) add_url: Option<AddUrl>,
     /// Downloads taken from the browser, shown one at a time (File Info).
     pub(crate) captures: std::collections::VecDeque<rdm_ipc::api::Capture>,
+    /// Link lists selected in the browser, shown one at a time (batch window).
+    pub(crate) link_batches: std::collections::VecDeque<rdm_ipc::api::LinkBatch>,
     pub(crate) batch: Option<crate::batch::Batch>,
     pub(crate) file_info: Option<FileInfo>,
     pub(crate) duplicate: Option<Duplicate>,
@@ -266,6 +272,7 @@ impl RdmApp {
             list_viewport: (0.0, 0.0),
             add_url: None,
             captures: std::collections::VecDeque::new(),
+            link_batches: std::collections::VecDeque::new(),
             batch: None,
             file_info: None,
             duplicate: None,
@@ -310,6 +317,7 @@ impl RdmApp {
         };
         app.request(Request::List, Pending::List);
         app.request(Request::TakeCaptures, Pending::Captures);
+        app.request(Request::TakeLinkBatches, Pending::LinkBatches);
         for key in [
             THEME_KEY,
             DENSITY_KEY,
@@ -567,6 +575,7 @@ impl RdmApp {
                                 );
                             }
                             self.request(Request::TakeCaptures, Pending::Captures);
+                            self.request(Request::TakeLinkBatches, Pending::LinkBatches);
                         }
                         Event::Quitting => {
                             self.quit_confirmed = true;
@@ -671,6 +680,11 @@ impl RdmApp {
                 }
             }
             (Some(Pending::Captures), Ok(Reply::Captures(c))) => self.captures.extend(c),
+            (Some(Pending::LinkBatches), Ok(Reply::LinkBatches(b))) => self.link_batches.extend(b),
+            (Some(Pending::BatchQueue), Ok(Reply::QueueCreated(id))) => {
+                self.batch_queue_made(Ok(id))
+            }
+            (Some(Pending::BatchQueue), Err(e)) => self.batch_queue_made(Err(e.message)),
             (Some(Pending::Browsers), Ok(Reply::Browsers(b))) => {
                 if let Some(o) = &mut self.options_win {
                     o.browsers = b;
@@ -956,6 +970,14 @@ impl RdmApp {
     /// Start the add flow for the next download from the browser once nothing else
     /// is being added.
     fn next_capture(&mut self) {
+        // Link lists open the batch window, one at a time.
+        if self.batch.is_none()
+            && let Some(b) = self.link_batches.pop_front()
+        {
+            let queue = self.default_batch_queue();
+            self.batch = Some(crate::batch::Batch::from_browser(b, queue));
+            self.focus_dialog("batch");
+        }
         if self.add_url.is_some() || self.file_info.is_some() || self.duplicate.is_some() {
             return;
         }

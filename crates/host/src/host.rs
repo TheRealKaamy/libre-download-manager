@@ -116,6 +116,8 @@ pub struct Host {
     quitting: AtomicBool,
     /// Downloads taken from the browser that the window hasn't fetched yet.
     pub(crate) captures: Mutex<std::collections::VecDeque<rdm_ipc::api::Capture>>,
+    /// Link lists from the browser that the window hasn't fetched yet.
+    pub(crate) link_batches: Mutex<std::collections::VecDeque<rdm_ipc::api::LinkBatch>>,
 }
 
 impl std::fmt::Debug for Host {
@@ -209,6 +211,7 @@ impl Host {
             activity: watch::channel(false).0,
             quitting: AtomicBool::new(false),
             captures: Mutex::new(std::collections::VecDeque::new()),
+            link_batches: Mutex::new(std::collections::VecDeque::new()),
         });
         tokio::spawn(manager_events(host.clone()));
         tokio::spawn(progress_fan_in(host.clone()));
@@ -577,6 +580,8 @@ impl Host {
             }
             Request::Capture(c) => self.capture(c).await,
             Request::TakeCaptures => Ok(Reply::Captures(self.take_captures())),
+            Request::CaptureLinks(b) => self.capture_links(b),
+            Request::TakeLinkBatches => Ok(Reply::LinkBatches(self.take_link_batches())),
             Request::Browsers => Ok(Reply::Browsers(self.browsers())),
             Request::SetupBrowser { id } => self.setup_browser(&id).await.map(Reply::BrowserSetup),
             Request::FreeSpace { dir } => {

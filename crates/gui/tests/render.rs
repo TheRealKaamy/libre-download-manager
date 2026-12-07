@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use common::{Fake, demo};
 use egui::{Key, Modifiers, Theme};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use rdm_gui::RdmApp;
 use rdm_ipc::api::Snapshot;
 
@@ -429,6 +429,42 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.run();
             h.get_by_label_contains("Info: Queues stop").hover();
             h.run_steps(30);
+        }),
+        ("dlg-batch-browser", |h| {
+            let links = (1..=20)
+                .map(|i| rdm_ipc::api::BrowserLink {
+                    url: format!("https://dl.example.org/season-2/episode-{i:02}.mkv"),
+                    text: Some(format!("Episode {i}")),
+                    cookies: Some("session=1".into()),
+                })
+                .collect();
+            FAKE.with(|f| {
+                f.borrow()
+                    .as_ref()
+                    .unwrap()
+                    .s
+                    .lock()
+                    .unwrap()
+                    .link_batches
+                    .push(rdm_ipc::api::LinkBatch {
+                        page: Some("https://www.example.org/shows/season-2".into()),
+                        user_agent: None,
+                        links,
+                    })
+            });
+            push(rdm_ipc::api::Event::Captured);
+            h.run_steps(4);
+            h.get_by_label("https://dl.example.org/season-2/episode-03.mkv")
+                .click();
+            h.run_steps(2);
+            h.query_all_by_label("Queue")
+                .find(|n| n.accesskit_node().role() != egui::accesskit::Role::Label)
+                .unwrap()
+                .click();
+            h.run_steps(2);
+            h.get_by_label("New queue…").click();
+            h.run_steps(2);
+            settle_batch(h);
         }),
         ("dlg-batch", |h| {
             h.get_by_label("File").click();

@@ -17,6 +17,8 @@ pub struct Shared {
     pub wakes: usize,
     /// Downloads "taken from the browser", handed out by `browser.take`.
     pub captures: Vec<Capture>,
+    /// Link lists from the browser, handed out by `browser.take_links`.
+    pub link_batches: Vec<rdm_ipc::api::LinkBatch>,
 }
 
 /// Answers `List` with a fixed snapshot, settings with null, everything else `Ok`.
@@ -56,6 +58,10 @@ impl Client for Fake {
                 &mut self.s.lock().unwrap().captures,
             ))),
             Request::Browsers => Ok(Reply::Browsers(browsers())),
+            Request::TakeLinkBatches => Ok(Reply::LinkBatches(std::mem::take(
+                &mut self.s.lock().unwrap().link_batches,
+            ))),
+            Request::CreateQueue { .. } => Ok(Reply::QueueCreated(77)),
             Request::SetupBrowser { id } => {
                 let b = browsers().into_iter().find(|b| &b.id == id).unwrap();
                 Ok(Reply::BrowserSetup(BrowserSetup {

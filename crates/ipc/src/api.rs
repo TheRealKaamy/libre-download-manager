@@ -344,6 +344,29 @@ pub struct BrowserSetup {
     pub page_opened: bool,
 }
 
+/// Links chosen together in the browser (a selection on a page).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkBatch {
+    /// The page the links are on (sent as the referrer).
+    #[serde(default)]
+    pub page: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    pub links: Vec<BrowserLink>,
+}
+
+/// One link of a [`LinkBatch`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserLink {
+    pub url: String,
+    /// The link's text on the page.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// The browser's cookies for this address (`name=value; ...`).
+    #[serde(default)]
+    pub cookies: Option<String>,
+}
+
 /// A download offered by the browser extension.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capture {
@@ -449,6 +472,13 @@ pub enum Request {
     /// [`Event::Captured`], and when it opens).
     #[serde(rename = "browser.take")]
     TakeCaptures,
+    /// Several links chosen in the browser at once ("Download selected links with
+    /// rdm"): the window shows them as one list to pick from.
+    #[serde(rename = "browser.capture_links")]
+    CaptureLinks(LinkBatch),
+    /// The window takes the link lists waiting for it (after [`Event::Captured`]).
+    #[serde(rename = "browser.take_links")]
+    TakeLinkBatches,
     /// Browsers rdm can work with, and whether each is set up.
     #[serde(rename = "browser.list")]
     Browsers,
@@ -565,6 +595,8 @@ pub enum Reply {
     Captured(bool),
     /// Answer to [`Request::TakeCaptures`], oldest first.
     Captures(Vec<Capture>),
+    /// Answer to [`Request::TakeLinkBatches`], oldest first.
+    LinkBatches(Vec<LinkBatch>),
     Browsers(Vec<BrowserView>),
     BrowserSetup(BrowserSetup),
 }

@@ -1815,3 +1815,82 @@ async fn with_a_window_taken_downloads_wait_until_it_fetches_them() {
     h.shutdown().await;
     cleanup(&dir);
 }
+
+/// Links selected in the browser: with a window they wait for it as one
+/// list; without one each is added and downloads with its own cookies and the
+/// page as referrer. Duplicates and non-web links are dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn selected_links_from_the_browser_arrive_as_one_list() {
+    use rdm_ipc::api::{BrowserLink, LinkBatch};
+    let srv = TestServer::start().await.unwrap();
+    let link = |name: &str, cookie: &str| {
+        BrowserLink {
+        url: srv.url(&format!(
+            "/file/{name}?size=256KiB&require_cookie={cookie}&require_referer=https%3A%2F%2Fshop.example%2Flist"
+        )),
+        text: Some(format!("Get {name}")),
+        cookies: Some(cookie.replace("%3D", "=")),
+    }
+    };
+    let mut links = vec![link("l1.zip", "a%3D1"), link("l2.zip", "b%3D2")];
+    links.push(links[0].clone()); // the same link twice
+    links.push(BrowserLink {
+        url: "javascript:void(0)".into(),
+        ..BrowserLink::default()
+    });
+    let batch = LinkBatch {
+        page: Some("https://shop.example/list".into()),
+        user_agent: Some("TestBrowser/1".into()),
+        links,
+    };
+
+    // With a window: kept for it, cleaned up.
+    let dir = tmpdir("links-ui");
+    let c = Arc::new(Catalog::open_in_memory().unwrap());
+    let h = Host::start(
+        c,
+        HostConfig {
+            interactive: true,
+            ..HostConfig::new(dir.clone(), Policy::default())
+        },
+    );
+    let mut rx = h.subscribe();
+    assert_eq!(
+        call(&h, Request::CaptureLinks(batch.clone())).await,
+        Reply::Captured(true)
+    );
+    wait_for(&mut rx, |e| matches!(e, Event::Captured)).await;
+    let Reply::LinkBatches(got) = call(&h, Request::TakeLinkBatches).await else {
+        panic!()
+    };
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].links.len(), 2, "duplicates and javascript: dropped");
+    assert!(snapshot(&h).await.items.is_empty(), "nothing added yet");
+    h.shutdown().await;
+    cleanup(&dir);
+
+    // Without a window: added and downloaded, each with its own cookies.
+    let dir = tmpdir("links-headless");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    assert_eq!(
+        call(&h, Request::CaptureLinks(batch)).await,
+        Reply::Captured(true)
+    );
+    for _ in 0..2 {
+        wait_for(&mut rx, |e| matches!(e, Event::Finished { .. })).await;
+    }
+    for f in ["l1.zip", "l2.zip"] {
+        assert_eq!(
+            std::fs::metadata(dir.join(f)).unwrap().len(),
+            256 << 10,
+            "{f}"
+        );
+        assert!(
+            !srv.stats(f).statuses.contains_key(&403),
+            "{f} sent without its cookie"
+        );
+    }
+    h.shutdown().await;
+    cleanup(&dir);
+}

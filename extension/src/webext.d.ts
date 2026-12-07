@@ -25,10 +25,18 @@ interface MenuClickInfo {
   linkUrl?: string;
   srcUrl?: string;
   pageUrl?: string;
+  selectionText?: string;
+  frameId?: number;
 }
 
 interface Tab {
+  id?: number;
+  url?: string;
   incognito: boolean;
+}
+
+interface InjectionResult<T> {
+  result?: T;
 }
 
 interface Event<F> {
@@ -53,6 +61,12 @@ interface WebExt {
     cancel(id: number): Promise<void>;
     erase(query: { id: number }): Promise<number[]>;
     search(query: { id: number }): Promise<DownloadItem[]>;
+  };
+  scripting: {
+    executeScript<T>(d: {
+      target: { tabId: number; frameIds?: number[] };
+      func: () => T;
+    }): Promise<InjectionResult<T>[]>;
   };
   cookies: {
     getAll(details: { url: string; firstPartyDomain?: string | null }): Promise<Cookie[]>;

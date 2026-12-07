@@ -1,7 +1,9 @@
 //! Batch download: many addresses at once, either from a
-//! template with a `*` placeholder and a range (`part*.rar`, 01–16 or a–z), or from
-//! pasted text (any number of links). One review list with check boxes, then one
-//! folder and queue for all of them.
+//! template with a `*` placeholder and a range (`part*.rar`, 01-16 or a-z), from
+//! pasted text (any number of links), or from links selected in the browser
+//! (with each link's cookies and the page as referrer). One review list
+//! with check boxes, then one folder and queue (an existing one or a new one) for
+//! all of them.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -10,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use egui::{Key, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{AddRequest, GroupAction, ItemId, QueueId, Request, split_args};
+use rdm_ipc::api::{
+    AddRequest, GroupAction, ItemId, LinkBatch, QueueId, QueueKind, Request, split_args,
+};
 
 use crate::app::{Pending, RdmApp};
 use crate::dialogs::{Spec, close_requested, footer, muted, pick_folder, pressed};
@@ -126,6 +130,19 @@ pub use rdm_ipc::text::links_in;
 pub enum Source {
     Template,
     Pasted,
+    /// Links selected in the browser ([`Batch::browser`]).
+    Browser,
+}
+
+/// What the browser sent with its links.
+#[derive(Debug, Default)]
+pub struct BrowserLinks {
+    /// The page the links are on (the referrer).
+    pub page: Option<String>,
+    pub user_agent: Option<String>,
+    /// Cookies and link text, by address.
+    pub cookies: HashMap<String, String>,
+    pub texts: HashMap<String, String>,
 }
 
 /// What to do once every download of the batch has finished.
@@ -195,7 +212,11 @@ pub struct Batch {
     pub dest_dir: String,
     /// `None`: not in a queue.
     pub queue: Option<QueueId>,
+    /// "New queue…" chosen: its name (created when the list is added).
+    pub new_queue: Option<String>,
     pub start: bool,
+    /// Links from the browser: their cookies, text and page.
+    pub browser: Option<BrowserLinks>,
     /// The list as last generated, with check marks.
     pub list: Vec<(String, bool)>,
     /// Inputs the list was generated from.
@@ -239,7 +260,9 @@ impl Batch {
             pasted: String::new(),
             dest_dir: String::new(),
             queue,
+            new_queue: None,
             start: false,
+            browser: None,
             list: Vec::new(),
             made_from: None,
             error: None,
@@ -276,6 +299,49 @@ impl Batch {
         }
     }
 
+    /// Links selected in the browser, all checked.
+    pub fn from_browser(b: LinkBatch, queue: Option<QueueId>) -> Self {
+        let mut ctx = BrowserLinks {
+            page: b.page,
+            user_agent: b.user_agent,
+            ..BrowserLinks::default()
+        };
+        let mut list = Vec::with_capacity(b.links.len());
+        for l in b.links {
+            if let Some(c) = l.cookies.filter(|c| !c.is_empty()) {
+                ctx.cookies.insert(l.url.clone(), c);
+            }
+            if let Some(t) = l.text.filter(|t| !t.is_empty()) {
+                ctx.texts.insert(l.url.clone(), t);
+            }
+            list.push((l.url, true));
+        }
+        Self {
+            source: Source::Browser,
+            browser: Some(ctx),
+            list,
+            ..Self::new(queue)
+        }
+    }
+
+    /// The site the browser's links came from, for the window.
+    pub fn page_host(&self) -> Option<String> {
+        let page = self.browser.as_ref()?.page.as_deref()?;
+        url::Url::parse(page).ok()?.host_str().map(str::to_string)
+    }
+
+    /// The browser context a link is sent with: (referrer, cookies, User-Agent).
+    fn context(&self, url: &str) -> (Option<String>, Option<String>, Option<String>) {
+        match &self.browser {
+            Some(b) => (
+                b.page.clone(),
+                b.cookies.get(url).cloned(),
+                b.user_agent.clone(),
+            ),
+            None => (None, None, None),
+        }
+    }
+
     /// Opened with pasted links.
     pub fn from_links(text: &str, queue: Option<QueueId>) -> Self {
         Self {
@@ -288,6 +354,10 @@ impl Batch {
     /// Regenerate the list when an input changed; keeps check marks of addresses
     /// that are still there.
     fn refresh(&mut self) {
+        // Browser links are the list itself.
+        if self.source == Source::Browser {
+            return;
+        }
         let key = (
             self.source,
             self.template.clone(),
@@ -305,6 +375,7 @@ impl Batch {
             Source::Template if self.template.trim().is_empty() => Ok(Vec::new()),
             Source::Template => expand(&self.template, &self.from, &self.to, self.step),
             Source::Pasted => Ok(links_in(&self.pasted)),
+            Source::Browser => return,
         };
         match made {
             Ok(urls) => {
@@ -440,7 +511,7 @@ impl RdmApp {
     }
 
     /// The queue the user is looking at, else the main queue.
-    fn default_batch_queue(&self) -> Option<QueueId> {
+    pub(crate) fn default_batch_queue(&self) -> Option<QueueId> {
         match self.store.view() {
             crate::store::View::Queue(q) => Some(*q),
             _ => self
@@ -542,16 +613,21 @@ impl RdmApp {
         };
         let (urls, dirs) = b.next_lookups();
         let waiting = b.sizing();
-        for url in urls {
-            self.request(
+        let probes: Vec<Request> = urls
+            .iter()
+            .map(|url| {
+                // Links behind a login need the browser's cookies to be checked.
+                let (referer, cookies, user_agent) = b.context(url);
                 Request::Probe {
                     url: url.clone(),
-                    referer: None,
-                    cookies: None,
-                    user_agent: None,
-                },
-                Pending::BatchProbe(url),
-            );
+                    referer,
+                    cookies,
+                    user_agent,
+                }
+            })
+            .collect();
+        for (url, req) in urls.into_iter().zip(probes) {
+            self.request(req, Pending::BatchProbe(url));
         }
         for dir in dirs {
             self.request(
@@ -567,7 +643,16 @@ impl RdmApp {
 
     pub(crate) fn batch_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
         self.batch_lookups(ctx);
-        let spec = Spec::new("batch", "Add many downloads", SIZE);
+        let browser = self
+            .batch
+            .as_ref()
+            .is_some_and(|b| b.source == Source::Browser);
+        let title = if browser {
+            "Download links"
+        } else {
+            "Add many downloads"
+        };
+        let spec = Spec::new("batch", title, SIZE);
         let queues: Vec<(QueueId, String)> = self
             .store
             .queues
@@ -601,25 +686,42 @@ impl RdmApp {
             let mut cancel = close_requested(ui) && !busy;
             let mut add = false;
             ui.spacing_mut().item_spacing.y = theme::SP2;
-            let mut tab = match b.source {
-                Source::Template => 0,
-                Source::Pasted => 1,
-            };
-            if form::tabs(
-                ui,
-                "batch-tabs",
-                &mut tab,
-                &["From a pattern", "Pasted links"],
-            ) {
-                b.focused = false;
+            if b.source != Source::Browser {
+                let mut tab = match b.source {
+                    Source::Pasted => 1,
+                    _ => 0,
+                };
+                if form::tabs(
+                    ui,
+                    "batch-tabs",
+                    &mut tab,
+                    &["From a pattern", "Pasted links"],
+                ) {
+                    b.focused = false;
+                }
+                b.source = if tab == 0 {
+                    Source::Template
+                } else {
+                    Source::Pasted
+                };
+                ui.add_space(theme::SP1);
             }
-            b.source = if tab == 0 {
-                Source::Template
-            } else {
-                Source::Pasted
-            };
-            ui.add_space(theme::SP1);
             match b.source {
+                Source::Browser => {
+                    let from = b
+                        .page_host()
+                        .map_or("the browser".to_string(), |h| h.to_string());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Links you selected on {from}")).color(pal.text2),
+                        );
+                        form::info(
+                            ui,
+                            "Uncheck the links you don't want. rdm downloads each one with \
+                             your browser's login for that site, like the browser would.",
+                        );
+                    });
+                }
                 Source::Template => {
                     let r = controls::field_row(
                         ui,
@@ -731,6 +833,7 @@ impl RdmApp {
                         match b.source {
                             Source::Template => "The addresses appear here as you type.",
                             Source::Pasted => "The links you paste appear here.",
+                            Source::Browser => "The selection had no links.",
                         },
                     );
                 } else {
@@ -747,11 +850,19 @@ impl RdmApp {
                                     Some(Size::Failed) => "—".into(),
                                     _ => String::new(),
                                 };
+                                let text = b
+                                    .browser
+                                    .as_ref()
+                                    .and_then(|x| x.texts.get(&b.list[i].0))
+                                    .cloned();
                                 let (u, on) = &mut b.list[i];
                                 let label = u.clone();
                                 ui.horizontal(|ui| {
                                     ui.allocate_ui(vec2(w - 90.0, row_h), |ui| {
-                                        controls::checkbox(ui, on, &label);
+                                        let r = controls::checkbox(ui, on, &label);
+                                        if let Some(t) = &text {
+                                            r.on_hover_text(t);
+                                        }
                                     });
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -802,36 +913,62 @@ impl RdmApp {
             if browse {
                 b.picking = Some(pick_folder(&repaint, b.dest_dir.trim()));
             }
-            let current = b
-                .queue
-                .and_then(|q| queues.iter().find(|(id, _)| *id == q))
-                .map_or("No queue".to_string(), |(_, n)| n.clone());
+            let current = if b.new_queue.is_some() {
+                "New queue".to_string()
+            } else {
+                b.queue
+                    .and_then(|q| queues.iter().find(|(id, _)| *id == q))
+                    .map_or("No queue".to_string(), |(_, n)| n.clone())
+            };
+            let suggested = new_queue_name(
+                b.page_host().as_deref(),
+                queues.iter().map(|(_, n)| n.as_str()),
+            );
+            let mut name_focus = false;
             controls::row(ui, "Queue", |ui| {
                 controls::dropdown(ui, "Queue", &current, 240.0, |ui| {
-                    if menu::item(ui, Lead::Radio(b.queue.is_none()), "No queue", None, true)
-                        .clicked()
-                    {
+                    let none = b.queue.is_none() && b.new_queue.is_none();
+                    if menu::item(ui, Lead::Radio(none), "No queue", None, true).clicked() {
                         b.queue = None;
+                        b.new_queue = None;
                     }
                     for (id, name) in &queues {
-                        if menu::item(ui, Lead::Radio(b.queue == Some(*id)), name, None, true)
-                            .clicked()
-                        {
+                        let on = b.new_queue.is_none() && b.queue == Some(*id);
+                        if menu::item(ui, Lead::Radio(on), name, None, true).clicked() {
                             b.queue = Some(*id);
+                            b.new_queue = None;
                         }
+                    }
+                    menu::separator(ui);
+                    if menu::item(ui, Lead::Icon(icon::PLUS), "New queue…", None, true).clicked()
+                    {
+                        b.new_queue = Some(suggested.clone());
+                        name_focus = true;
                     }
                 });
                 ui.add_space(theme::SP3);
                 controls::checkbox(
                     ui,
                     &mut b.start,
-                    if b.queue.is_some() {
+                    if b.queue.is_some() || b.new_queue.is_some() {
                         "Start the queue"
                     } else {
                         "Start now"
                     },
                 );
             });
+            if let Some(name) = b.new_queue.as_mut() {
+                let r = controls::field_row(
+                    ui,
+                    "Queue name",
+                    egui::Id::new("batch-new-queue"),
+                    name,
+                    "Name of the new queue",
+                );
+                if name_focus {
+                    r.request_focus();
+                }
+            }
             controls::row(ui, "When done", |ui| {
                 controls::dropdown(ui, "When done", b.after.label(), 240.0, |ui| {
                     for a in After::ALL {
@@ -875,7 +1012,8 @@ impl RdmApp {
                 );
             }
             let run_ok = b.after != After::Run || !b.program.trim().is_empty();
-            let can_add = chosen > 0 && !busy && run_ok;
+            let queue_ok = b.new_queue.as_ref().is_none_or(|n| !n.trim().is_empty());
+            let can_add = chosen > 0 && !busy && run_ok && queue_ok;
             footer(ui, |ui| {
                 let label = if busy {
                     "Adding…".to_string()
@@ -904,6 +1042,19 @@ impl RdmApp {
         let Some(b) = self.batch.as_mut() else {
             return;
         };
+        // A new queue first; the downloads go in once it exists (`batch_queue_made`).
+        if let Some(name) = b.new_queue.clone() {
+            b.waiting = 1;
+            b.error = None;
+            self.request(
+                Request::CreateQueue {
+                    name: name.trim().to_string(),
+                    kind: QueueKind::Download,
+                },
+                Pending::BatchQueue,
+            );
+            return;
+        }
         let urls = b.chosen();
         b.waiting = urls.len();
         b.added = 0;
@@ -916,18 +1067,58 @@ impl RdmApp {
         // when every add is answered), so none can finish without it.
         let start_now = start && queue.is_none() && b.after == After::Nothing;
         b.start_after = start && queue.is_none() && !start_now;
-        for (i, url) in urls.into_iter().enumerate() {
-            let req = AddRequest {
-                url,
-                dest_dir: dest_dir.clone(),
-                queue,
-                // In a queue the queue starts them (in order, at its pace).
-                start: start_now,
-                ..AddRequest::default()
-            };
+        let reqs: Vec<AddRequest> = urls
+            .into_iter()
+            .map(|url| {
+                let (referer, cookies, user_agent) = b.context(&url);
+                AddRequest {
+                    url,
+                    dest_dir: dest_dir.clone(),
+                    queue,
+                    // In a queue the queue starts them (in order, at its pace).
+                    start: start_now,
+                    referer,
+                    cookies,
+                    user_agent,
+                    ..AddRequest::default()
+                }
+            })
+            .collect();
+        for (i, req) in reqs.into_iter().enumerate() {
             self.request(Request::Add(req), Pending::BatchAdd(i));
         }
     }
+
+    /// The batch's new queue exists (`Ok`) or couldn't be made: add the list to it.
+    pub(crate) fn batch_queue_made(&mut self, made: Result<QueueId, String>) {
+        let Some(b) = self.batch.as_mut() else {
+            return;
+        };
+        b.waiting = 0;
+        match made {
+            Ok(id) => {
+                b.queue = Some(id);
+                b.new_queue = None;
+                self.send_batch();
+            }
+            Err(e) => b.error = Some(format!("Couldn't make the queue: {e}")),
+        }
+    }
+}
+
+/// A name for a new queue: after the site the links came from, made unique.
+pub fn new_queue_name<'a>(site: Option<&str>, taken: impl Iterator<Item = &'a str>) -> String {
+    let taken: Vec<&str> = taken.collect();
+    let base = site.map_or("New queue".to_string(), |h| {
+        h.strip_prefix("www.").unwrap_or(h).to_string()
+    });
+    if !taken.contains(&base.as_str()) {
+        return base;
+    }
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|n| !taken.contains(&n.as_str()))
+        .unwrap_or(base)
 }
 
 /// Ask for a program to run (on its own thread; the dialog blocks).
@@ -994,6 +1185,25 @@ mod tests {
         assert_eq!(
             expand("http://h/f.zip", "1", "2", 1),
             Err(BatchError::NoPlaceholder)
+        );
+    }
+
+    #[test]
+    fn a_new_queue_is_named_after_the_site_and_never_clashes() {
+        assert_eq!(
+            new_queue_name(Some("www.example.org"), [].into_iter()),
+            "example.org"
+        );
+        assert_eq!(
+            new_queue_name(
+                Some("example.org"),
+                ["example.org", "example.org 2"].into_iter()
+            ),
+            "example.org 3"
+        );
+        assert_eq!(
+            new_queue_name(None, ["Main queue"].into_iter()),
+            "New queue"
         );
     }
 
