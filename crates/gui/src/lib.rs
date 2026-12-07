@@ -56,12 +56,23 @@ pub struct GuiOptions {
 /// wakes the discrete one; we ask for the low-power (integrated) GPU instead
 /// (`WGPU_POWER_PREF=high` still overrides). One queued frame keeps the swapchain
 /// small. The renderer is dropped whenever the window closes to the tray.
+///
+/// On Windows we use DX12 only. wgpu otherwise tries Vulkan first, and old Intel
+/// Vulkan drivers (`igvk64.dll`, e.g. 27.20.100.8190 from 2020) crash the process
+/// with an access violation inside the driver, which we cannot catch. Just
+/// enumerating Vulkan loads that driver, so Vulkan is left out entirely. DX12 is
+/// what every Windows 10/11 GPU driver ships, and it falls back to WARP (software)
+/// when no GPU is usable. `WGPU_BACKEND=vulkan` (or `gl`) still overrides.
 fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, wgpu};
     let mut o = WgpuConfiguration::default().with_surface_config(SurfaceConfig::LOW_LATENCY);
     if let WgpuSetup::CreateNew(c) = &mut o.wgpu_setup {
         c.power_preference =
             wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+        if cfg!(windows) {
+            c.instance_descriptor.backends =
+                wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12);
+        }
     }
     o
 }
