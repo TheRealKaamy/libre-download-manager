@@ -1932,3 +1932,22 @@ async fn selected_links_from_the_browser_arrive_as_one_list() {
     h.shutdown().await;
     cleanup(&dir);
 }
+
+/// The About page's numbers come from the host, and they are real ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn diagnostics_answer_with_version_and_memory() {
+    let dir = tmpdir("diag");
+    let h = host(&dir);
+    let Reply::Diagnostics(d) = call(&h, Request::Diagnostics).await else {
+        panic!("no diagnostics")
+    };
+    assert_eq!(d.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(d.os, std::env::consts::OS);
+    assert_eq!(d.buffer_budget_bytes, 256 << 20);
+    assert_eq!(d.running, 0);
+    if cfg!(any(target_os = "linux", windows)) {
+        assert!(d.resident_bytes.unwrap() > 1 << 20);
+        assert!(d.private_bytes.unwrap() > 0);
+    }
+    cleanup(&dir);
+}

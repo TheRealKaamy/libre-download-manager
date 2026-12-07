@@ -13,6 +13,7 @@ pub mod net;
 pub mod notify;
 pub mod paths;
 pub mod power;
+pub mod process;
 #[cfg(feature = "desktop")]
 pub mod tray;
 #[cfg(windows)]

@@ -80,6 +80,8 @@ pub(crate) enum Pending {
     AutostartSet(bool),
     /// The Options window's list of browsers.
     Browsers,
+    /// The About page in Options.
+    Diagnostics,
     BrowserSetup,
     Add(Box<AddRequest>),
     /// One address of a batch.
@@ -176,6 +178,8 @@ pub struct RdmApp {
     /// Draw a title bar inside every window (debugging on compositors without
     /// server-side decorations, e.g. Hyprland): `RDM_TITLEBAR` / `--titlebar`.
     pub(crate) fake_titlebar: Option<crate::chrome::TitleStyle>,
+    /// The GPU the window draws with; `None` in tests and offscreen renders.
+    pub(crate) graphics: Option<crate::about::GraphicsInfo>,
     pub(crate) actions: Vec<Action>,
     /// Deadline of the countdown whose window was last brought forward.
     pub(crate) countdown_seen: Option<i64>,
@@ -311,6 +315,7 @@ impl RdmApp {
                 .ok()
                 .as_deref()
                 .and_then(crate::chrome::TitleStyle::from_key),
+            graphics: None,
             actions: Vec::new(),
             countdown_seen: None,
             now: jiff::Zoned::now(),
@@ -392,6 +397,11 @@ impl RdmApp {
             self.pending_font = Some(f);
             self.save_setting(FONT_KEY, f.key());
         }
+    }
+
+    /// The GPU the window draws with (the About page in Options).
+    pub fn set_graphics(&mut self, g: Option<crate::about::GraphicsInfo>) {
+        self.graphics = g;
     }
 
     /// Show a title bar inside every window (see [`Self::fake_titlebar`]).
@@ -702,6 +712,11 @@ impl RdmApp {
                     o.autostart = Some(!on);
                 }
                 self.notify(NoticeLevel::Error, e.message);
+            }
+            (Some(Pending::Diagnostics), Ok(Reply::Diagnostics(d))) => {
+                if let Some(o) = &mut self.options_win {
+                    o.diagnostics = Some(d);
+                }
             }
             (Some(Pending::Browsers), Ok(Reply::Browsers(b))) => {
                 if let Some(o) = &mut self.options_win {

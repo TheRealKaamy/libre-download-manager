@@ -46,6 +46,13 @@ pub mod io_gate {
         S.get_or_init(|| Semaphore::new(BUFFER_UNITS as usize))
     }
 
+    /// Write-buffer memory reserved from the budget right now, in bytes
+    /// (diagnostics; buffers handed out without a reservation are not counted).
+    pub fn buffered_bytes() -> u64 {
+        let free = buffers().available_permits() as u64;
+        u64::from(BUFFER_UNITS).saturating_sub(free) * MIN_BUFFER as u64
+    }
+
     /// Reserve buffer memory: `want` bytes (at least [`MIN_BUFFER`]); if the budget
     /// is tight, the largest halving of that which still fits; or [`MIN_BUFFER`]
     /// without a reservation when it's exhausted. Returns the buffer size to use;
@@ -538,6 +545,8 @@ mod tests {
         // Grab most of the budget, then ask for more: we get less, never an error.
         let (held, got) = io_gate::buffer((io_gate::BUFFER_BUDGET_MIB as usize - 1) << 20);
         assert!(held.is_some() && got >= 1 << 20);
+        // Other tests may hold buffers too: at least ours is counted.
+        assert!(io_gate::buffered_bytes() >= got as u64);
         let mut extra = Vec::new();
         for _ in 0..8 {
             extra.push(io_gate::buffer(4 << 20));

@@ -58,6 +58,9 @@ pub struct HostConfig {
     pub browser: Option<crate::browsers::BrowserPaths>,
     /// Countdown before a "when done" action runs.
     pub countdown: Duration,
+    /// The state folder and the log file, shown on the About page in Options.
+    pub state_dir: Option<PathBuf>,
+    pub log_file: Option<PathBuf>,
 }
 
 impl HostConfig {
@@ -71,6 +74,8 @@ impl HostConfig {
             interactive: false,
             browser: None,
             countdown: crate::after::COUNTDOWN,
+            state_dir: None,
+            log_file: None,
         }
     }
 }
@@ -118,6 +123,7 @@ pub struct Host {
     pub(crate) captures: Mutex<std::collections::VecDeque<rdm_ipc::api::Capture>>,
     /// Link lists from the browser that the window hasn't fetched yet.
     pub(crate) link_batches: Mutex<std::collections::VecDeque<rdm_ipc::api::LinkBatch>>,
+    started: std::time::Instant,
 }
 
 impl std::fmt::Debug for Host {
@@ -212,6 +218,7 @@ impl Host {
             quitting: AtomicBool::new(false),
             captures: Mutex::new(std::collections::VecDeque::new()),
             link_batches: Mutex::new(std::collections::VecDeque::new()),
+            started: std::time::Instant::now(),
         });
         tokio::spawn(manager_events(host.clone()));
         tokio::spawn(progress_fan_in(host.clone()));
@@ -583,6 +590,7 @@ impl Host {
             Request::CaptureLinks(b) => self.capture_links(b),
             Request::TakeLinkBatches => Ok(Reply::LinkBatches(self.take_link_batches())),
             Request::Browsers => Ok(Reply::Browsers(self.browsers())),
+            Request::Diagnostics => Ok(Reply::Diagnostics(self.diagnostics())),
             Request::Autostart => {
                 let on = tokio::task::spawn_blocking(rdm_platform::autostart::enabled)
                     .await
@@ -1382,6 +1390,29 @@ impl Host {
             self.emit_queue(q);
         }
         Ok(())
+    }
+}
+
+impl Host {
+    /// For the About page in Options: version, memory and folders.
+    pub fn diagnostics(&self) -> rdm_ipc::api::DiagnosticsView {
+        use rdm_core::storage::io_gate;
+        let mem = rdm_platform::process::memory();
+        let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
+        rdm_ipc::api::DiagnosticsView {
+            version: env!("CARGO_PKG_VERSION").into(),
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            uptime_secs: self.started.elapsed().as_secs(),
+            resident_bytes: mem.map(|m| m.resident),
+            private_bytes: mem.map(|m| m.private),
+            threads: mem.and_then(|m| m.threads),
+            buffer_bytes: io_gate::buffered_bytes(),
+            buffer_budget_bytes: u64::from(io_gate::BUFFER_BUDGET_MIB) << 20,
+            running: self.manager.handles().len(),
+            state_dir: path(&self.cfg.state_dir),
+            log_file: path(&self.cfg.log_file),
+        }
     }
 }
 

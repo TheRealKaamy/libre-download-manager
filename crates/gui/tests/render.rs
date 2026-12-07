@@ -422,6 +422,57 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.run();
             h.run();
         }),
+        ("dlg-options-about", |h| {
+            h.state_mut().set_graphics(Some(rdm_gui::GraphicsInfo {
+                api: "Vulkan".into(),
+                adapter: "NVIDIA GeForce GTX 1650".into(),
+                kind: "Dedicated".into(),
+                driver: "NVIDIA 620.73.04".into(),
+            }));
+            h.get_by_label("Options").click();
+            h.run();
+            h.get_by_label("About").click();
+            h.run();
+            h.run();
+        }),
+        ("dlg-options-about-end", |h| {
+            h.state_mut().set_graphics(Some(rdm_gui::GraphicsInfo {
+                api: "DirectX 12".into(),
+                adapter: "Intel(R) UHD Graphics 620".into(),
+                kind: "Integrated".into(),
+                driver: "27.20.100.8190".into(),
+            }));
+            h.get_by_label("Options").click();
+            h.run();
+            h.get_by_label("About").click();
+            h.run();
+            h.run();
+            // Fit the dialog first (as `render_dialogs` does after the scene),
+            // then wheel over the page to its end.
+            for _ in 0..2 {
+                let size = h.state().inline_dialog_size().expect("a dialog is open");
+                h.set_size(size);
+                h.run();
+            }
+            h.get_by_label("Threads").hover();
+            h.run();
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -2000.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(40);
+            park(h);
+        }),
+        ("tip-options-about-memory", |h| {
+            h.get_by_label("Options").click();
+            h.run();
+            h.get_by_label("About").click();
+            h.run();
+            h.get_by_label_contains("Info: In RAM is").hover();
+            h.run_steps(30);
+        }),
         ("tip-options-limits", |h| {
             h.get_by_label("Options").click();
             h.run();

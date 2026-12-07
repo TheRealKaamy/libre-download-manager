@@ -106,7 +106,9 @@ fn main() -> anyhow::Result<()> {
 
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,wgpu=warn,naga=warn,eframe=warn".into());
-    match log_target(&state_dir) {
+    let log = log_target(&state_dir);
+    let log_file = log.is_some().then(|| state_dir.join("rdm.log"));
+    match log {
         Some(f) => tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_ansi(false)
@@ -140,6 +142,8 @@ fn main() -> anyhow::Result<()> {
                 browser: rdm_host::browsers::BrowserPaths::find(state_dir.join("browser")),
                 // "When this batch finishes".
                 group: (!a.headless).then(|| -> rdm_host::GroupFn { Arc::new(group_action) }),
+                state_dir: Some(state_dir.clone()),
+                log_file,
                 ..HostConfig::new(
                     rdm_platform::paths::download_dir(),
                     rdm_core::download::Policy::default(),

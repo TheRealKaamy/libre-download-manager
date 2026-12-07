@@ -5,6 +5,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod about;
 mod app;
 mod batch;
 pub mod chrome;
@@ -19,6 +20,7 @@ pub mod store;
 pub mod theme;
 pub mod widgets;
 
+pub use about::GraphicsInfo;
 pub use app::{Action, Density, RdmApp};
 pub use chrome::TitleStyle;
 use rdm_ipc::api::Client;
@@ -163,6 +165,11 @@ fn session(
                 .ok_or("the GUI client was already taken")?;
             theme::install(&cc.egui_ctx);
             let mut app = RdmApp::new(client);
+            app.set_graphics(
+                cc.wgpu_render_state
+                    .as_ref()
+                    .map(|rs| GraphicsInfo::from_wgpu(&rs.adapter.get_info())),
+            );
             app.set_fake_titlebar(fake);
             app.set_quit_on_close(quit_on_close);
             app.show_requested(add_url, batch, quit);

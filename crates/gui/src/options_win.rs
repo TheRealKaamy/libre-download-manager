@@ -1,5 +1,5 @@
 //! Options window: pages on the left
-//! (General, Downloads, Save to, Limits), the page on the right. Changes apply at
+//! (Interface, Downloads, Save to, Limits, Browsers, About), the page on the right. Changes apply at
 //! once; text fields apply when you leave them or press Enter.
 
 use std::path::PathBuf;
@@ -46,12 +46,16 @@ pub const LOADED_KEYS: [&str; 10] = [
 /// Index of the Limits page in [`PAGES`].
 pub const LIMITS_PAGE: usize = 3;
 
-const PAGES: [(&str, &str); 5] = [
+/// Index of the About page in [`PAGES`].
+pub const ABOUT_PAGE: usize = 5;
+
+const PAGES: [(&str, &str); 6] = [
     (icon::SLIDERS_HORIZONTAL, "Interface"),
     (icon::DOWNLOAD_SIMPLE, "Downloads"),
     (icon::FOLDERS, "Save to"),
     (icon::GAUGE, "Limits"),
     (icon::BROWSER, "Browsers"),
+    (icon::INFO, "About"),
 ];
 
 /// Where a folder picked with Browse goes.
@@ -98,6 +102,8 @@ pub struct OptionsWin {
     /// The last setup, with the steps left for the user.
     pub setup: Option<BrowserSetup>,
     pub setup_error: Option<String>,
+    /// The host's answer for the About page (`system.diagnostics`).
+    pub diagnostics: Option<rdm_ipc::api::DiagnosticsView>,
     /// Category edits not applied yet: (extensions, folder) per name.
     cats: Vec<(String, String, String)>,
     picking: Option<(PickFor, mpsc::Receiver<Option<PathBuf>>)>,
@@ -134,6 +140,7 @@ impl OptionsWin {
             setting_up: None,
             setup: None,
             setup_error: None,
+            diagnostics: None,
             cats: cat_rows(cats),
             picking: None,
         }
@@ -356,13 +363,18 @@ impl RdmApp {
                                 1 => app.downloads_page(ui, &repaint, &mut picked),
                                 2 => app.save_to_page(ui, &repaint, &mut picked),
                                 LIMITS_PAGE => app.limits_page(ui),
+                                ABOUT_PAGE => app.about_page(ui),
                                 _ => app.browsers_page(ui),
                             }
                         });
                 });
             });
             if let Some(o) = app.options_win.as_mut() {
+                let opened_about = page == ABOUT_PAGE && o.page != ABOUT_PAGE;
                 o.page = page;
+                if opened_about {
+                    app.refresh_diagnostics();
+                }
             }
             footer(ui, |ui| {
                 if controls::button(ui, "Close", Kind::Primary, true).clicked() {

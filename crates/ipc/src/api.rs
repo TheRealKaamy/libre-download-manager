@@ -220,6 +220,40 @@ pub struct HostInfo {
     pub default_dir: String,
 }
 
+/// The host's own state for the About page in Options (`system.diagnostics`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticsView {
+    pub version: String,
+    /// `linux`, `windows`, `macos` and so on.
+    pub os: String,
+    pub arch: String,
+    /// Seconds since the host started.
+    pub uptime_secs: u64,
+    /// In RAM now (bytes), shared library pages included; `None` if the OS won't say.
+    #[serde(default)]
+    pub resident_bytes: Option<u64>,
+    /// rdm's own memory (bytes): heap, buffers, driver allocations.
+    #[serde(default)]
+    pub private_bytes: Option<u64>,
+    #[serde(default)]
+    pub threads: Option<u32>,
+    /// Download write buffers reserved now (bytes).
+    #[serde(default)]
+    pub buffer_bytes: u64,
+    /// The cap on all write buffers together (bytes).
+    #[serde(default)]
+    pub buffer_budget_bytes: u64,
+    /// Downloads running now.
+    #[serde(default)]
+    pub running: usize,
+    /// Catalog, logs and other state.
+    #[serde(default)]
+    pub state_dir: Option<String>,
+    /// Where the log goes, when it goes to a file.
+    #[serde(default)]
+    pub log_file: Option<String>,
+}
+
 /// Everything a client needs to draw the list; events after `seq` follow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -482,6 +516,9 @@ pub enum Request {
     /// Whether rdm starts when the user signs in: `{"supported": bool, "on": bool}`.
     #[serde(rename = "system.autostart")]
     Autostart,
+    /// The host's version, memory and folders (the About page in Options).
+    #[serde(rename = "system.diagnostics")]
+    Diagnostics,
     /// Turn starting at sign-in (minimized, in the tray) on or off.
     #[serde(rename = "system.set_autostart")]
     SetAutostart { on: bool },
@@ -605,6 +642,7 @@ pub enum Reply {
     LinkBatches(Vec<LinkBatch>),
     Browsers(Vec<BrowserView>),
     BrowserSetup(BrowserSetup),
+    Diagnostics(DiagnosticsView),
 }
 
 /// A failed request. `message` is user-facing.

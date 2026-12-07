@@ -7,6 +7,7 @@
 
 pub mod net;
 pub mod power;
+pub mod process;
 #[cfg(feature = "desktop")]
 pub mod tray;
 
