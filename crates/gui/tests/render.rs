@@ -402,6 +402,14 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.get_by_label("Limit how much queues download").click();
             h.run();
         }),
+        ("tip-options-limits", |h| {
+            h.get_by_label("Options").click();
+            h.run();
+            h.get_by_label("Limits").click();
+            h.run();
+            h.get_by_label_contains("Info: Queues stop").hover();
+            h.run_steps(30);
+        }),
         ("dlg-batch", |h| {
             h.get_by_label("File").click();
             h.run();
@@ -475,7 +483,10 @@ fn render_dialogs() {
             let mut h = harness(demo(), theme, egui::vec2(1280.0, 800.0), 1.0);
             h.state_mut().set_inline_dialogs(true);
             scene(&mut h);
-            park(&mut h);
+            // `tip-` scenes show a tooltip: the pointer stays where it is.
+            if !name.starts_with("tip-") {
+                park(&mut h);
+            }
             // Twice: the first pass measures the content, the second fits it.
             for _ in 0..2 {
                 let size = h.state().inline_dialog_size().expect("a dialog is open");

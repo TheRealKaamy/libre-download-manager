@@ -399,7 +399,10 @@ impl RdmApp {
             &mut o.default_dir,
             "folder",
             !picking,
-            Some("Files are saved here, unless their category has its own folder."),
+            Some(
+                "New downloads go into this folder. If a category has its own folder \
+                 (see Save to), its files go there instead.",
+            ),
         );
         if r.lost_focus() || (r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
             apply_dir = true;
@@ -412,7 +415,12 @@ impl RdmApp {
         let conns = controls::row(ui, "Connections", |ui| {
             let c = form::spin(ui, egui::Id::new("opt-conns"), &mut n, 1..=32, false, true);
             ui.label(RichText::new("per download, at most").color(pal.text2));
-            form::info(ui, "rdm uses fewer if a server does not allow this many.");
+            form::info(
+                ui,
+                "rdm splits each file into parts and downloads the parts at the same \
+                 time. More parts is usually faster. If a server allows fewer, rdm uses \
+                 fewer.",
+            );
             c
         });
         if conns {
@@ -445,7 +453,11 @@ impl RdmApp {
                     "Keep the computer from sleeping while downloading",
                 )
                 .changed();
-                form::info(ui, "The screen can still turn off.");
+                form::info(
+                    ui,
+                    "Your computer won't go to sleep by itself while something is \
+                     downloading. The screen can still turn off.",
+                );
                 c
             })
             .inner;
@@ -456,8 +468,9 @@ impl RdmApp {
                     .changed();
                 form::info(
                     ui,
-                    "When you copy a link to a file (like .zip or .mp4), rdm opens \
-                     Add URL with it. Copying several links opens the list of downloads.",
+                    "When you copy a link to a file, like a .zip or .mp4, rdm asks if \
+                     you want to download it. If you copy many links at once, rdm shows \
+                     them in a list so you can pick.",
                 );
                 c
             })
@@ -476,7 +489,12 @@ impl RdmApp {
                     "Ask where to save before downloading",
                 )
                 .changed();
-                form::info(ui, "If this is off, downloads start right away.");
+                form::info(
+                    ui,
+                    "Before a download starts, rdm shows a window where you can change \
+                     the name and the folder. If this is off, downloads start at once \
+                     and go to the usual folder.",
+                );
                 c
             })
             .inner
@@ -500,7 +518,7 @@ impl RdmApp {
                     "Show a window when a download finishes",
                 )
                 .changed();
-                form::info(ui, "Not for downloads in a queue.");
+                form::info(ui, "Downloads that run in a queue don't show this window.");
                 c
             })
             .inner
@@ -634,8 +652,10 @@ impl RdmApp {
             controls::checkbox(ui, &mut o.quota_on, "Limit how much queues download");
             form::info(
                 ui,
-                "When a queue reaches the limit, it pauses. It continues later.\n\
-                 Downloads you start yourself do not count.",
+                "Queues stop when they have downloaded this much in the time you set. \
+                 They go on when that time has passed. Useful if your internet plan \
+                 charges for each gigabyte.\n\n\
+                 Downloads you start yourself are not counted.",
             );
         });
         let on = o.quota_on;
@@ -687,8 +707,9 @@ impl RdmApp {
             controls::checkbox(ui, &mut o.speed_on, "Limit the total download speed");
             form::info(
                 ui,
-                "One limit for all downloads together. \
-                 A download can also have its own limit in its window.",
+                "The highest speed for all downloads together, so they don't use all \
+                 of your internet.\n\n\
+                 You can also give one download its own limit in its window.",
             );
         });
         let on = o.speed_on;
@@ -723,8 +744,8 @@ impl RdmApp {
             });
             form::info(
                 ui,
-                "Outside these hours, there is no limit. \
-                 For example: limit during the day, full speed at night.",
+                "The limit is used only between these times. Example: limit the \
+                 speed during the day, and download at full speed at night.",
             );
         });
         let hours = on && o.speed_hours;

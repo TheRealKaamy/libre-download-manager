@@ -144,13 +144,14 @@ fn when(unix: i64, now: &jiff::Zoned) -> String {
 /// Tooltip for a "when done" choice: what it does, and where it is set now.
 pub(crate) fn when_done_tip(armed: Option<crate::store::Armed>, here: Holder) -> String {
     let mut t = String::from(
-        "Runs when this finishes by itself (not when you stop it).\n\
-         You get 60 seconds to cancel.\n\
-         Only one download or queue can have this.",
+        "This happens only when the download or queue finishes by itself, not when \
+         you stop it. You get 60 seconds to cancel.\n\n\
+         Only one download or queue can have this at a time.",
     );
     if let Some(a) = armed.filter(|a| a.holder != here) {
         t.push_str(&format!(
-            "\n\nNow: {} after {}. Choosing here moves it.",
+            "\n\nRight now it is set to {} after {}. If you choose something here, \
+             it moves here.",
             fmt::when_done(a.action),
             a.what
         ));
@@ -551,7 +552,8 @@ impl RdmApp {
             }
             form::info(
                 ui,
-                "Downloads pause at this time. They continue at the next start.",
+                "At this time the queue pauses its downloads. They go on the next \
+                 time the queue starts.",
             );
         });
 
@@ -579,7 +581,9 @@ impl RdmApp {
                 ui.label(RichText::new("minutes").color(pal.text2));
                 form::info(
                     ui,
-                    "Finished files are downloaded again if they changed on the server.",
+                    "rdm checks the files in this queue again and again, at this \
+                     interval. If a file changed on the website, rdm downloads the new \
+                     version.",
                 );
             });
         }
@@ -615,8 +619,9 @@ impl RdmApp {
                         muted(ui, "No files in this queue yet.");
                         form::info(
                             ui,
-                            "To add files: choose “Download later”, or right-click a \
-                             download and choose “Move to queue”.",
+                            "To put a download in a queue, choose \"Download later\" \
+                             when you add it. Or right-click a download in the list and \
+                             choose \"Move to queue\".",
                         );
                     });
                     return;
@@ -858,7 +863,9 @@ impl RdmApp {
             ui.label(RichText::new("failed tries").color(pal.text2));
             form::info(
                 ui,
-                "If this is off, a failed file goes to the end of the queue and is tried again.",
+                "rdm stops trying a file after it fails this many times. If this is \
+                 off, rdm keeps trying: the file moves to the end of the queue and is \
+                 tried again later.",
             );
         });
         ui.add_space(theme::SP2);

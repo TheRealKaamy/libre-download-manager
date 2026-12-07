@@ -499,8 +499,9 @@ pub fn checksum_hex(stored: &str) -> &str {
 }
 
 /// The info text for checksum fields.
-pub const CHECKSUM_INFO: &str = "Paste the MD5, SHA-1, SHA-256 or SHA-512 value from the \
-     download page. rdm checks the file when it is done.";
+pub const CHECKSUM_INFO: &str = "Some download pages show a code next to the file, \
+     called MD5, SHA-1 or SHA-256. Paste it here. When the download finishes, rdm uses it \
+     to make sure the file is complete and not damaged.";
 
 pub fn folder_row(
     ui: &mut Ui,

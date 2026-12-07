@@ -1035,9 +1035,10 @@ impl RdmApp {
                     .inner;
                 crate::widgets::form::info(
                     ui,
-                    "Paste a new link to the same file, for example when the old link \
-                     expired. rdm checks that it is the same file, then continues from \
-                     where it stopped.",
+                    "If the old link stopped working (for example, it expired), get a \
+                     new link to the same file from the website and paste it here. rdm \
+                     makes sure it is the same file and goes on from where it stopped. \
+                     Nothing is downloaded twice.",
                 );
                 r
             });

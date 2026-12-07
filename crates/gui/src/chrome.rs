@@ -848,8 +848,9 @@ impl RdmApp {
                         ));
                         crate::widgets::form::info(
                             ui,
-                            "The network is gone, so downloads are paused. \
-                             They continue by themselves when it is back.",
+                            "Your internet connection is down, so rdm paused the \
+                             downloads. They start again by themselves when the \
+                             connection is back.",
                         );
                     }
                     if let Some(armed) = self.store.armed() {

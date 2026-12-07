@@ -651,9 +651,12 @@ impl RdmApp {
                         );
                         form::info(
                             ui,
-                            "Put a * in the address. It is replaced by each number or letter.\n\
-                             Use numbers (1 to 16) or letters (a to z).\n\
-                             Write 01 to 16 to get two digits: 01, 02, … 16.",
+                            "Write * in the address where the number goes. rdm adds one \
+                             download for each number from the first to the last.\n\n\
+                             Example: file.part*.rar from 1 to 3 gives file.part1.rar, \
+                             file.part2.rar and file.part3.rar.\n\n\
+                             Letters work too (a to z). To get 01, 02, 03, write 01 as \
+                             the first number.",
                         );
                     });
                 }
@@ -839,8 +842,9 @@ impl RdmApp {
                 });
                 form::info(
                     ui,
-                    "Runs once, when every download in this list has finished. \
-                     The first file is the first one in the list (like part 1 of an archive).",
+                    "rdm does this one time, after all the files in this list are \
+                     downloaded.\n\n\"The first file\" is the top file in the list. For a \
+                     split archive, that is part 1.",
                 );
             });
             if b.after == After::Run {
@@ -862,9 +866,10 @@ impl RdmApp {
                     egui::Id::new("batch-args"),
                     &mut b.args,
                     "[File]",
-                    "[File] is replaced by the first file.\n\
-                     Example for 7-Zip: x [File]\n\
-                     Use quotes for an argument with spaces.",
+                    "What rdm passes to the program. rdm puts the path of the first \
+                     file where you write [File].\n\n\
+                     Example, to unpack with 7-Zip: x [File]\n\n\
+                     If a part has spaces in it, put it in quotes.",
                 );
             }
             let run_ok = b.after != After::Run || !b.program.trim().is_empty();
