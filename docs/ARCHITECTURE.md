@@ -1,0 +1,172 @@
+# How rdm works
+
+This page gives you the big picture: which programs there are, what each crate
+does, and how a download moves from a link to a finished file. The code
+comments have the details.
+
+## Programs
+
+- **`rdm`** is the app. Only one copy runs at a time. It holds the download
+  engine, the download list, the scheduler, the tray icon and the window.
+  Closing the window keeps it running in the tray. `rdm --headless` runs it
+  without a window.
+- **`rdm-cli`** is the command line tool. Today it runs downloads and queues
+  by itself, without the app.
+- **`rdm-nmh`** is a small helper that the browser starts. It passes messages
+  between the browser add-on and the app (this is called native messaging).
+- **`extension/`** is the browser add-on, written in TypeScript.
+
+The app listens on a local socket (a named pipe on Windows). Clients send
+JSON-RPC 2.0 messages, each one prefixed with its length. The message types
+live in `crates/ipc`. When a second copy of `rdm` starts, it finds the first
+one through this socket and hands over to it.
+
+## Crates
+
+| Crate | What it does |
+|-------|--------------|
+| `core` | The download engine: checking a link, splitting the file, connections, writing to disk, resume, speed limits. Pure Rust with no UI or database, so it can run on Android later. |
+| `catalog` | The download list, queues, categories, settings and the engine's journal, all in one SQLite file. |
+| `sched` | Schedules, queues, download limits over time, and "when done" actions. |
+| `platform` | Everything that differs between Linux, Windows and macOS: tray, notifications, sleep and shut down, network state, browser setup. |
+| `ipc` | The messages between the app and its clients. |
+| `host` | The `rdm` program itself. `HostCore` ties the engine, catalog and scheduler together. |
+| `gui` | The window, built with egui. It only talks to `HostCore` through the `ipc` types. |
+| `cli` | `rdm-cli`. |
+| `nmh` | `rdm-nmh`, the browser helper. |
+| `testsrv` | A local test server for HTTP, HTTPS and FTP that can act like a bad server on purpose. |
+| `xtask` | Tools: the crash test, the benchmark and icon drawing. |
+
+## A download, step by step
+
+### 1. Checking the link
+
+rdm first asks the server about the file: its size, its name, whether it
+supports range requests (asking for one piece of the file), and anything that
+identifies this exact version of the file, like the ETag and Last-Modified
+headers. This identity is saved. Later, resume uses it to tell whether the
+file changed.
+
+### 2. Splitting the file
+
+`core/src/alloc.rs` keeps a table of parts (called segments). Each connection
+works on one part. When a connection is free, it gets work in this order:
+
+1. a piece left over by a connection that failed, next to where it already is
+2. the biggest left-over piece
+3. half of a part that someone else is still downloading, split so that both
+   connections should finish at about the same time
+4. near the end, a copy of the slowest part, to race it
+5. nothing, and the connection closes
+
+A connection only writes bytes it has claimed in the table, and each byte can
+be claimed once. So two connections never write the same place, even while
+racing.
+
+rdm starts with the most connections allowed (16 by default, up to 32). If the
+server pushes back (HTTP 429 or 503, or refused connections), rdm lowers the
+number and remembers it for that server for a week. While things go well, it
+tries a few more now and then, and keeps them if the speed goes up.
+
+### 3. Connections
+
+rdm talks HTTP/1.1 through hyper, with rustls for TLS. Each connection is its
+own TCP socket, so rdm decides when to reuse a connection, drain it or close
+it. After a part is done, the same connection asks for the next part instead of
+opening a new one.
+
+Every range request carries `If-Range` with the file's ETag. If the file on the
+server changed, the server sends the whole new file instead of a piece, and rdm
+notices.
+
+### 4. Writing to disk
+
+While downloading, the file is called `name.rdm-part` and sits next to where
+the final file goes. rdm checks for free space first and makes the file its full
+size up front (as a sparse file, so it doesn't fill the disk with zeros).
+
+Each connection collects data in a buffer and writes it out in large blocks.
+All buffers together share one memory budget, and only a few writes run at a
+time. When the disk is slow, connections simply wait, and TCP slows the server
+down.
+
+When everything is saved, rdm checks the size, checks the checksum if there is
+one, and renames the file to its final name. It never replaces a file that is
+already there.
+
+### 5. The journal: surviving a crash
+
+Every few seconds, rdm writes down which bytes are safely on disk. The order
+matters:
+
+1. Take a copy of the parts table.
+2. Flush the file to disk (fsync).
+3. Save the table in SQLite, in one transaction.
+
+Because the flush happens before the journal is saved, the journal never claims
+more than what is really on disk. After a crash, a power cut or `kill -9`, rdm
+reads the journal and downloads only what was not saved yet. A new download
+writes its journal entry before it creates the `.rdm-part` file, so there is
+never a temp file that rdm doesn't know about.
+
+`just crash` tests this: it kills downloads at random moments, resumes them and
+compares the result byte by byte.
+
+### 6. Resume
+
+Before resuming, rdm asks the server for a small piece of the file that it
+already has (64 KiB). One request tells it two things: whether the identity
+still matches, and whether those bytes are still the same. If the file
+changed, rdm says so and doesn't mix old and new bytes.
+
+If a link expired, you can give rdm a new address for the same download. rdm
+checks that the new address gives the same file (size, identity and a sample of
+bytes) before using it.
+
+### 7. Problems along the way
+
+- A connection that fails or stalls gives its unfinished piece back to the
+  table, and another connection picks it up.
+- Failed downloads are retried with growing waits.
+- When the network goes away, downloads pause without using up retries, and go
+  on when it comes back.
+- When the disk is full, the download pauses and goes on once there is space.
+
+## The window
+
+The GUI uses egui (through eframe and wgpu). There is one set of shared widgets
+in `crates/gui/src/widgets`, and all colors and sizes come from
+`crates/gui/src/theme.rs`. The window doesn't redraw while nothing changes, so
+an idle rdm uses no CPU.
+
+`just renders` draws the screens into PNG files without opening a window. This
+is how we check GUI changes.
+
+## Tests
+
+| What | Where |
+|------|-------|
+| Small pure pieces (allocator, limiter, schedules, rules) | unit tests in each module |
+| Rules the allocator must always keep | `crates/core/tests/alloc_prop.rs` (proptest) |
+| The engine against a misbehaving server | `crates/core/tests/download.rs` and others |
+| Queues with real downloads | `crates/sched/tests/service.rs` |
+| The GUI | `crates/gui/tests/ui.rs`, and pictures from `render.rs` |
+| Crash safety | `just crash` |
+| Random fault mixes | `just fuzz` |
+| Speed | `just bench` |
+
+Every test starts its own testsrv on free local ports, so tests run in
+parallel and never touch the internet. testsrv makes up file contents from a
+seed, so any byte can be checked without storing big files.
+
+You control testsrv with query parameters, for example:
+
+```
+/file/x.bin?size=64MiB&rate=1MB             64 MiB at 1 MB/s per connection
+/file/x.bin?size=8MiB&drop_after=1MiB       cut each response off after 1 MiB
+/file/x.bin?size=8MiB&max_conns=4           allow only 4 connections
+/file/x.bin?size=8MiB&version_after=3       the file changes on the 3rd request
+/file/x.bin?size=8MiB&no_range=1            the server ignores range requests
+```
+
+`crates/testsrv/src/faults.rs` lists all of them.

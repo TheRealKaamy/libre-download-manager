@@ -6,3 +6,5 @@
 /extension/node_modules/
 /extension/dist/
 
+# Personal rules for AI agents, kept on this machine only.
+/CLAUDE.local.md

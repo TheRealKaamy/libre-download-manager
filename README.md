@@ -1,46 +1,91 @@
 # rdm
 
-A cross-platform download accelerator written in Rust (working name). It runs on
-Linux, Windows, and macOS, with an Android core later.
+rdm is a download manager for Linux and Windows, written in Rust.
 
-The focus is raw speed (dynamic segmentation, connection reuse, adaptive connection
-count, multiple IPs and sources) and resume that never fails (crash-safe journal,
-identity validation, URL swap with overlap verification, refresh-address from the
-browser).
+It does two things well:
 
-> Status: early work. The engine and `rdm-cli get` come first. The UI comes later.
+- **It is fast.** A file is split into parts that download at the same time over
+  several connections. When one part finishes, its connection helps with the
+  slowest part that is left, so a slow connection can't hold up the whole file.
+- **It can always resume.** rdm writes down what it has saved in a way that
+  survives crashes and power loss. When you resume, it checks that the file on
+  the server is still the same one. If a download link expires, you can give rdm
+  a new link and it carries on where it stopped.
 
-## Layout
+rdm is a hobby project and still early. It works well for daily use, but
+expect rough edges.
 
-| Path | What |
-|------|------|
-| `crates/core` | Engine: probe, allocator, workers, writer, journal trait, limiter, transports |
-| `crates/catalog` | SQLite catalog and journal |
-| `crates/sched` | Queues, scheduler, quotas |
-| `crates/platform` | OS integration |
-| `crates/ipc` | Protocol between the host and its clients |
-| `crates/gui` | egui UI |
-| `crates/host` | `rdm` host binary |
-| `crates/cli` | `rdm-cli` |
-| `crates/nmh` | Native-messaging host for the browser extension |
-| `crates/testsrv` | Fault-injecting HTTP/HTTPS/FTP test server |
-| `extension/` | MV3 browser extension (later) |
-| `xtask/` | Bench, crash harness, packaging helpers |
+## Features
 
-## Develop
+- Downloads in parts over up to 32 connections, and finds the best number of
+  connections for each server on its own.
+- Resumes after a pause, a crash, a reboot or a lost network. Pauses when the
+  network goes away and goes on when it comes back.
+- Resume from a new address when the old link stops working.
+- Takes over downloads from your browser (Chrome, Edge, Brave, Vivaldi,
+  Chromium, Firefox, LibreWolf), including the site's login, so they can resume.
+- Queues with start and stop times, and sync queues that check for new versions
+  of files.
+- Speed limits per download and for everything, and a download limit per number
+  of hours.
+- Checks MD5, SHA-1, SHA-256 and SHA-512 checksums, from you or from the server.
+- Batch downloads from a list of links or a numbered pattern.
+- Watches the clipboard for copied download links.
+- "When done" actions: quit, sleep, hibernate or shut down, with a countdown.
+- Tray icon, notifications, and keeps the computer awake while downloading.
+- Light and dark themes, and full keyboard use.
+- A command line tool, `rdm-cli`.
+
+## Install
+
+Download a package from the releases page.
+
+**Linux:** unpack the `.tar.gz` and run `./install.sh`. It installs for your
+user only, into `~/.local`, and needs no root. Add `--autostart` to start rdm in
+the tray when you log in. `./uninstall.sh` removes it again.
+
+**Windows:** unpack the `.zip` and double-click `Install rdm.cmd`. No admin
+rights are needed. Windows may warn that the app comes from an unknown
+publisher, because it isn't signed yet.
+
+macOS builds, but nobody tests it yet and some parts (tray, notifications) are
+missing there.
+
+## Use
+
+- Paste a link with Ctrl+V, or click Add URL.
+- To connect your browser, open Options > Browsers and click Set up next to
+  your browser.
+- Closing the window keeps rdm running in the tray. Quit with Ctrl+Q.
+
+Your settings and download list live in `~/.local/share/rdm` on Linux and in
+`%LOCALAPPDATA%\rdm` on Windows. While a file downloads, rdm saves it next to
+the final file as `name.rdm-part`.
+
+From the command line:
 
 ```sh
-cargo build --workspace
-cargo nextest run --workspace          # cargo install cargo-nextest
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all
-cargo deny check                       # cargo install cargo-deny
-cargo run -p rdm-testsrv -- --help
-cargo run -p rdm-cli -- get <URL>
-cargo xtask bench
+rdm-cli get https://example.com/file.iso
+rdm-cli get --help
 ```
 
-## Clean room
+Running the same `get` again resumes the download. Ctrl+C pauses it safely.
 
-This project is an independent implementation. Behavior parity is derived only from
-public documentation and normal use. No vendor code, text, or assets are used.
+## Build from source
+
+You need Rust (the version is pinned in `rust-toolchain.toml`) and
+[just](https://github.com/casey/just).
+
+```sh
+just build     # release binaries in target/release/
+just run       # start rdm from this folder
+just test      # run the tests
+just --list    # everything else
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to help out, and
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the code fits together.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
