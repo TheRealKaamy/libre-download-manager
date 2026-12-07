@@ -583,6 +583,28 @@ impl Host {
             Request::CaptureLinks(b) => self.capture_links(b),
             Request::TakeLinkBatches => Ok(Reply::LinkBatches(self.take_link_batches())),
             Request::Browsers => Ok(Reply::Browsers(self.browsers())),
+            Request::Autostart => {
+                let on = tokio::task::spawn_blocking(rdm_platform::autostart::enabled)
+                    .await
+                    .map_err(internal)?;
+                Ok(Reply::Value(serde_json::json!({
+                    "supported": rdm_platform::autostart::supported(),
+                    "on": on,
+                })))
+            }
+            Request::SetAutostart { on } => {
+                let exe = std::env::current_exe().map_err(internal)?;
+                tokio::task::spawn_blocking(move || rdm_platform::autostart::set(on, &exe))
+                    .await
+                    .map_err(internal)?
+                    .map_err(|e| {
+                        err(
+                            ErrorCode::Internal,
+                            format!("couldn't change starting at sign-in: {e}"),
+                        )
+                    })?;
+                Ok(Reply::Ok)
+            }
             Request::SetupBrowser { id } => self.setup_browser(&id).await.map(Reply::BrowserSetup),
             Request::FreeSpace { dir } => {
                 let dir = if dir.trim().is_empty() {

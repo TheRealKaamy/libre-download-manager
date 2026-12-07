@@ -77,6 +77,9 @@ pub struct OptionsWin {
     pub clipboard: bool,
     /// Look for a checksum file next to each download (off by default).
     pub checksum_files: bool,
+    /// Start rdm when the user signs in; `None` until the host answers, or when
+    /// this system can't.
+    pub autostart: Option<bool>,
     /// The global speed limit: amount in `speed_unit`s (0 is KB/s, 1 is MB/s).
     pub speed_on: bool,
     pub speed_amount: u32,
@@ -114,6 +117,7 @@ impl OptionsWin {
             keep_awake: true,
             clipboard: true,
             checksum_files: false,
+            autostart: None,
             speed_on: false,
             speed_amount: 1,
             speed_unit: 1,
@@ -280,6 +284,7 @@ impl RdmApp {
             .unwrap_or_default();
         self.options_win = Some(OptionsWin::new(dir, &self.store.categories));
         self.request(Request::Browsers, Pending::Browsers);
+        self.request(Request::Autostart, Pending::Autostart);
         for key in LOADED_KEYS {
             self.request(
                 Request::GetSetting { key: key.into() },
@@ -428,6 +433,30 @@ impl RdmApp {
                 self.set_font(f);
             }
         });
+        let mut autostart = self.options_win.as_ref().and_then(|o| o.autostart);
+        if let Some(on) = autostart.as_mut() {
+            ui.add_space(theme::SP3);
+            form::group(ui, "Startup");
+            let changed = ui
+                .horizontal(|ui| {
+                    let c = controls::checkbox(ui, on, "Start rdm when I sign in").changed();
+                    form::info(
+                        ui,
+                        "rdm starts in the background when you sign in to your computer \
+                         and waits in the tray, near the clock. It can then take downloads \
+                         from your browser and run your scheduled queues. No window opens.",
+                    );
+                    c
+                })
+                .inner;
+            if changed {
+                let on = *on;
+                if let Some(o) = self.options_win.as_mut() {
+                    o.autostart = Some(on);
+                }
+                self.request(Request::SetAutostart { on }, Pending::AutostartSet(on));
+            }
+        }
     }
 
     fn downloads_page(

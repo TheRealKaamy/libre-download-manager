@@ -20,6 +20,9 @@ foreach ($b in 'chromium', 'firefox') {
     Remove-Item -ErrorAction SilentlyContinue $e
 }
 Remove-Item -ErrorAction SilentlyContinue (Join-Path $dst 'extension')
+# Starting at sign-in (Options > Interface, or install.ps1 -Autostart).
+Remove-ItemProperty -ErrorAction SilentlyContinue -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'rdm'
+Remove-ItemProperty -ErrorAction SilentlyContinue -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run' -Name 'rdm'
 # What Options > Browsers registered with each browser.
 foreach ($k in 'Google\Chrome', 'Microsoft\Edge', 'BraveSoftware\Brave-Browser', 'Vivaldi', 'Chromium', 'Mozilla', 'LibreWolf') {
     Remove-Item -Force -ErrorAction SilentlyContinue "HKCU:\Software\$k\NativeMessagingHosts\rdm_bridge"

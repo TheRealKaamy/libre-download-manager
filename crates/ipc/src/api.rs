@@ -479,6 +479,12 @@ pub enum Request {
     /// The window takes the link lists waiting for it (after [`Event::Captured`]).
     #[serde(rename = "browser.take_links")]
     TakeLinkBatches,
+    /// Whether rdm starts when the user signs in: `{"supported": bool, "on": bool}`.
+    #[serde(rename = "system.autostart")]
+    Autostart,
+    /// Turn starting at sign-in (minimized, in the tray) on or off.
+    #[serde(rename = "system.set_autostart")]
+    SetAutostart { on: bool },
     /// Browsers rdm can work with, and whether each is set up.
     #[serde(rename = "browser.list")]
     Browsers,

@@ -359,6 +359,21 @@ fn selected_links_from_the_browser_go_into_a_new_queue() {
 }
 
 #[test]
+fn starting_at_sign_in_is_an_option() {
+    let (mut h, f) = harness(three());
+    h.get_by_label("Options").click();
+    h.run();
+    let cb = h.get_by_label("Start rdm when I sign in");
+    cb.click();
+    h.run();
+    assert!(
+        sent(&f)
+            .iter()
+            .any(|r| matches!(r, Request::SetAutostart { on: true }))
+    );
+}
+
+#[test]
 fn only_visible_rows_are_laid_out() {
     let items = (0..10_000)
         .map(|i| item(i + 1, &format!("file-{i:05}.bin"), ItemStatus::Paused, i))

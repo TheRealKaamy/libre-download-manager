@@ -3537,6 +3537,7 @@ version = "0.4.0"
 dependencies = [
  "arboard",
  "ksni",
+ "rdm-core",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

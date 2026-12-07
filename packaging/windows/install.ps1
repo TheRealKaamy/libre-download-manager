@@ -32,6 +32,13 @@ function Add-Shortcut($path, $arguments) {
 $programs = [Environment]::GetFolderPath('Programs')
 Add-Shortcut (Join-Path $programs 'rdm.lnk') ''
 if ($Desktop) { Add-Shortcut (Join-Path ([Environment]::GetFolderPath('Desktop')) 'rdm.lnk') '' }
-if ($Autostart) { Add-Shortcut (Join-Path ([Environment]::GetFolderPath('Startup')) 'rdm.lnk') '--minimized' }
+# Starting at sign-in uses the same per-user Run entry as Options > Interface >
+# "Start rdm when I sign in" (one entry, never two). Older versions used a
+# Startup-folder shortcut: it is replaced.
+Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path ([Environment]::GetFolderPath('Startup')) 'rdm.lnk')
+if ($Autostart) {
+    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    New-ItemProperty -Force -Path $run -Name 'rdm' -PropertyType String -Value ('"' + (Join-Path $dst 'rdm.exe') + '" --minimized') | Out-Null
+}
 
 Write-Host "rdm is installed in $dst. Find it in the Start menu."

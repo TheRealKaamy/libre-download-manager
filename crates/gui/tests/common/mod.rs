@@ -62,6 +62,9 @@ impl Client for Fake {
                 &mut self.s.lock().unwrap().link_batches,
             ))),
             Request::CreateQueue { .. } => Ok(Reply::QueueCreated(77)),
+            Request::Autostart => Ok(Reply::Value(
+                serde_json::json!({"supported": true, "on": false}),
+            )),
             Request::SetupBrowser { id } => {
                 let b = browsers().into_iter().find(|b| &b.id == id).unwrap();
                 Ok(Reply::BrowserSetup(BrowserSetup {

@@ -1,5 +1,6 @@
 //! Smoke check of the Windows integration, meant for Wine or a real
-//! Windows: the network check, a keep-awake hold, and the tray icon with a
+//! Windows: the network check, a keep-awake hold, starting at sign-in (the Run
+//! entry, also after Task Manager switched it off), and the tray icon with a
 //! balloon. Prints what happened; exits non-zero on a hard failure.
 //! `cargo build --release --target x86_64-pc-windows-gnu -p rdm-platform
 //! --features desktop --example win_smoke`
@@ -10,6 +11,7 @@ async fn main() {
     let hold = rdm_platform::power::AwakeHold::acquire("smoke test");
     println!("keep-awake held: {}", hold.held());
     drop(hold);
+    autostart();
     let on: rdm_platform::tray::OnCmd = std::sync::Arc::new(|c| println!("tray command: {c:?}"));
     match rdm_platform::tray::spawn(rdm_platform::tray::TrayState::default(), on).await {
         Ok(t) => {
@@ -25,4 +27,50 @@ async fn main() {
         }
         Err(e) => println!("tray: {e}"),
     }
+}
+
+fn autostart() {
+    use rdm_platform::autostart;
+    let exe = std::path::Path::new(r"C:\Program Files\rdm test\rdm.exe");
+    let step = |what: &str, ok: bool| {
+        println!("autostart {what}: {}", if ok { "ok" } else { "FAILED" });
+        if !ok {
+            std::process::exit(1);
+        }
+    };
+    step("off at first", !autostart::enabled());
+    step(
+        "turn on",
+        autostart::set(true, exe).is_ok() && autostart::enabled(),
+    );
+    // Task Manager switches it off without removing it.
+    let approved = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    let marked = std::process::Command::new("reg.exe")
+        .args([
+            "add",
+            approved,
+            "/v",
+            "rdm",
+            "/t",
+            "REG_BINARY",
+            "/d",
+            "030000000000000000000000",
+            "/f",
+        ])
+        .status()
+        .is_ok_and(|s| s.success());
+    step("Task Manager mark set", marked);
+    step(
+        "switched off by Task Manager counts as off",
+        !autostart::enabled(),
+    );
+    step(
+        "turning on again clears it",
+        autostart::set(true, exe).is_ok() && autostart::enabled(),
+    );
+    step(
+        "turn off",
+        autostart::set(false, exe).is_ok() && !autostart::enabled(),
+    );
+    step("turn off twice", autostart::set(false, exe).is_ok());
 }

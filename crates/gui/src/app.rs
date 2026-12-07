@@ -74,6 +74,10 @@ pub(crate) enum Pending {
     LinkBatches,
     /// The new queue a batch goes into.
     BatchQueue,
+    /// Whether rdm starts at sign-in (Options).
+    Autostart,
+    /// Starting at sign-in was switched to this.
+    AutostartSet(bool),
     /// The Options window's list of browsers.
     Browsers,
     BrowserSetup,
@@ -685,6 +689,20 @@ impl RdmApp {
                 self.batch_queue_made(Ok(id))
             }
             (Some(Pending::BatchQueue), Err(e)) => self.batch_queue_made(Err(e.message)),
+            (Some(Pending::Autostart), Ok(Reply::Value(v))) => {
+                if let Some(o) = &mut self.options_win {
+                    let supported = v.get("supported").and_then(|x| x.as_bool()) == Some(true);
+                    o.autostart =
+                        supported.then(|| v.get("on").and_then(|x| x.as_bool()).unwrap_or(false));
+                }
+            }
+            (Some(Pending::AutostartSet(on)), Err(e)) => {
+                // It didn't change: show what is true, and why.
+                if let Some(o) = &mut self.options_win {
+                    o.autostart = Some(!on);
+                }
+                self.notify(NoticeLevel::Error, e.message);
+            }
             (Some(Pending::Browsers), Ok(Reply::Browsers(b))) => {
                 if let Some(o) = &mut self.options_win {
                     o.browsers = b;

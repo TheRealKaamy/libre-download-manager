@@ -157,6 +157,14 @@ fn main() -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
     }
 
+    // Starting at sign-in keeps pointing at this program if rdm moved or updated.
+    if let Ok(exe) = std::env::current_exe() {
+        rt.spawn_blocking(move || {
+            if let Err(e) = rdm_platform::autostart::refresh(&exe) {
+                tracing::warn!(%e, "couldn't update starting at sign-in");
+            }
+        });
+    }
     // An earlier browser setup gets this version's extension and rdm-nmh path.
     if let Some(p) = rdm_host::browsers::BrowserPaths::find(state_dir.join("browser")) {
         rt.spawn_blocking(move || rdm_host::browsers::refresh(&p));
@@ -285,6 +293,11 @@ fn forward(a: &Args, state_dir: &std::path::Path) -> anyhow::Result<()> {
     }
     if a.headless {
         eprintln!("rdm is already running");
+        return Ok(());
+    }
+    // Started minimized (at sign-in, or by the browser bridge) while rdm already
+    // runs: nothing to show, nothing to do.
+    if a.minimized && a.url.is_none() {
         return Ok(());
     }
     call(Request::ShowUi {
