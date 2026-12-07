@@ -154,6 +154,31 @@ pub fn remove_tree_within(path: &Path, root: &Path, prefix: &str) -> io::Result<
     }
 }
 
+/// Test knob (feature `test-hooks`, for slow disk tests): every positional
+/// write of a part file takes this much longer, like an HDD, USB stick or NAS.
+#[cfg(feature = "test-hooks")]
+pub mod slow_disk {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    static WRITE_DELAY_US: AtomicU64 = AtomicU64::new(0);
+
+    /// Set the extra time per write (zero: off). Process-wide.
+    pub fn set_write_delay(d: Duration) {
+        WRITE_DELAY_US.store(
+            u64::try_from(d.as_micros()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
+    pub(crate) fn wait() {
+        let us = WRITE_DELAY_US.load(Ordering::Relaxed);
+        if us > 0 {
+            std::thread::sleep(Duration::from_micros(us));
+        }
+    }
+}
+
 /// A preallocated file written with positional writes.
 #[derive(Debug)]
 pub struct PartFile {
@@ -222,6 +247,8 @@ impl PartFile {
 
     /// Positional write of all of `buf` at `off`.
     pub fn write_at(&self, off: u64, buf: &[u8]) -> io::Result<()> {
+        #[cfg(feature = "test-hooks")]
+        slow_disk::wait();
         write_all_at(&self.file, off, buf)
     }
 

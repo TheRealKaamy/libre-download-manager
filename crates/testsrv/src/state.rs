@@ -206,6 +206,11 @@ impl State {
     }
 
     /// Clear stats, scripts, versions and tokens (edge configs are kept).
+    /// Drop everything about one key (stats, request log, script, version).
+    pub fn forget(&self, key: &str) {
+        self.lock().keys.remove(key);
+    }
+
     pub fn reset(&self) {
         let mut g = self.lock();
         g.keys.clear();

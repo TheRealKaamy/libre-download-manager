@@ -248,6 +248,12 @@ impl TestServer {
         self.state.set_script(key, script);
     }
 
+    /// Drop a key's stats, request log, script and version (long runs, e.g. the
+    /// soak test, forget files they are done with).
+    pub fn forget(&self, key: &str) {
+        self.state.forget(key);
+    }
+
     /// Bump a key's content version (changes ETag, Last-Modified and bytes).
     pub fn bump(&self, key: &str) -> u64 {
         self.state.bump(key)

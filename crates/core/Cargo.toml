@@ -29,9 +29,15 @@ url.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }
 
+[features]
+# Test-only knobs (like a slow disk). Only rdm-core's own tests turn
+# it on (the dev-dependency on itself below); release builds never have it.
+test-hooks = []
+
 [dev-dependencies]
 proptest.workspace = true
 rdm-testsrv.workspace = true
+rdm-core = { path = ".", features = ["test-hooks"] }
 
 [lints]
 workspace = true

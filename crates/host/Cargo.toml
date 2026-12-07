@@ -36,3 +36,5 @@ url.workspace = true
 
 [dev-dependencies]
 rdm-testsrv.workspace = true
+# The soak test checks every finished file byte for byte.
+sha2.workspace = true

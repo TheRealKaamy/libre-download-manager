@@ -178,6 +178,11 @@ pub enum DownloadError {
         "the destination filesystem can't hold a file this large (FAT32, for example, is limited to 4 GiB): {0}"
     )]
     FileTooLarge(String),
+    /// The folder is read-only or the user may not write there.
+    #[error(
+        "can't save in {dir}: the folder is read-only or you don't have permission to write there; choose another folder"
+    )]
+    NotWritable { dir: String },
 }
 
 impl DownloadError {
@@ -366,10 +371,15 @@ async fn wait_for_space(
     }
 }
 
-fn map_create_error(e: io::Error) -> DownloadError {
+fn map_create_error(e: io::Error, dir: &Path) -> DownloadError {
     match e.kind() {
         io::ErrorKind::StorageFull => DownloadError::NotEnoughSpace(e.to_string()),
         io::ErrorKind::FileTooLarge => DownloadError::FileTooLarge(e.to_string()),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            DownloadError::NotWritable {
+                dir: dir.display().to_string(),
+            }
+        }
         _ => DownloadError::Io(e),
     }
 }
@@ -756,7 +766,7 @@ async fn fresh(
         .as_deref()
         .map(proto::sanitize_filename)
         .unwrap_or_else(|| suggested_name(&identity, &opened.final_url));
-    std::fs::create_dir_all(&req.dest_dir)?;
+    std::fs::create_dir_all(&req.dest_dir).map_err(|e| map_create_error(e, &req.dest_dir))?;
     let dest = if policy.overwrite {
         req.dest_dir.join(&name)
     } else {
@@ -809,7 +819,7 @@ async fn fresh(
         Ok(p) => p,
         Err(e) => {
             journal_remove(journal, &req.key).await?;
-            return Err(map_create_error(e));
+            return Err(map_create_error(e, &req.dest_dir));
         }
     };
 

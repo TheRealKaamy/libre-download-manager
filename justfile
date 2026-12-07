@@ -71,6 +71,11 @@ prop CASES="20000":
 crash ITER="16" SIZE="64MiB" RATE="1MB":
     {{low}} cargo xtask crash --iterations {{ITER}} --size {{SIZE}} --rate {{RATE}}
 
+# Soak test: the whole host against testsrv with faults and chaos for SECS seconds
+# (loopback only; plain cargo test, as nextest's profile stops tests after 120 s). RDM_SOAK_DIR=/path picks the disk; RDM_SOAK_SEED repeats a run.
+soak SECS="600":
+    RDM_SOAK_SECS={{SECS}} {{low}} cargo test --release -p rdm-host --test soak -- --ignored --nocapture
+
 # Loopback benchmark vs curl/aria2c (see `cargo xtask bench --help`).
 bench *ARGS:
     {{low}} cargo xtask bench {{ARGS}}
