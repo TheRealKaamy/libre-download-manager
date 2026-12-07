@@ -7,7 +7,10 @@ use std::sync::mpsc;
 
 use egui::{Key, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{CategoryView, Request};
+use rdm_ipc::api::{
+    BROWSER_CAPTURE_KEY, BROWSER_SKIP_SITES_KEY, BROWSER_TYPES_DEFAULT, BROWSER_TYPES_KEY,
+    BrowserSetup, BrowserView, CategoryView, Request,
+};
 
 use crate::app::{
     Density, Pending, RdmApp, SHOW_COMPLETE_KEY, SHOW_FILE_INFO_KEY, SHOW_PROGRESS_KEY,
@@ -27,7 +30,10 @@ pub const QUOTA_KEY: &str = "quota";
 pub const KEEP_AWAKE_KEY: &str = "downloads.keep_awake";
 
 /// Keys the window reads when it opens.
-pub const LOADED_KEYS: [&str; 6] = [
+pub const LOADED_KEYS: [&str; 9] = [
+    BROWSER_CAPTURE_KEY,
+    BROWSER_TYPES_KEY,
+    BROWSER_SKIP_SITES_KEY,
     rdm_ipc::api::CLIPBOARD_WATCH_KEY,
     rdm_ipc::api::GLOBAL_LIMIT_KEY,
     MAX_TOTAL_KEY,
@@ -39,11 +45,12 @@ pub const LOADED_KEYS: [&str; 6] = [
 /// Index of the Limits page in [`PAGES`].
 pub const LIMITS_PAGE: usize = 3;
 
-const PAGES: [(&str, &str); 4] = [
+const PAGES: [(&str, &str); 5] = [
     (icon::SLIDERS_HORIZONTAL, "Interface"),
     (icon::DOWNLOAD_SIMPLE, "Downloads"),
     (icon::FOLDERS, "Save to"),
     (icon::GAUGE, "Limits"),
+    (icon::BROWSER, "Browsers"),
 ];
 
 /// Where a folder picked with Browse goes.
@@ -74,6 +81,17 @@ pub struct OptionsWin {
     pub speed_hours: bool,
     pub speed_from: (u32, u32),
     pub speed_to: (u32, u32),
+    /// Take downloads from the browser.
+    pub capture: bool,
+    pub capture_types: String,
+    pub skip_sites: String,
+    /// Browsers rdm can set up (`browser.list`); empty until the host answers.
+    pub browsers: Vec<BrowserView>,
+    /// The browser being set up now.
+    pub setting_up: Option<String>,
+    /// The last setup, with the steps left for the user.
+    pub setup: Option<BrowserSetup>,
+    pub setup_error: Option<String>,
     /// Category edits not applied yet: (extensions, folder) per name.
     cats: Vec<(String, String, String)>,
     picking: Option<(PickFor, mpsc::Receiver<Option<PathBuf>>)>,
@@ -98,6 +116,16 @@ impl OptionsWin {
             speed_hours: false,
             speed_from: (8, 0),
             speed_to: (23, 0),
+            capture: true,
+            capture_types: BROWSER_TYPES_DEFAULT
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+            skip_sites: String::new(),
+            browsers: Vec::new(),
+            setting_up: None,
+            setup: None,
+            setup_error: None,
             cats: cat_rows(cats),
             picking: None,
         }
@@ -124,6 +152,21 @@ impl OptionsWin {
             KEEP_AWAKE_KEY => {
                 if let Some(b) = v.as_bool() {
                     self.keep_awake = b;
+                }
+            }
+            BROWSER_CAPTURE_KEY => {
+                if let Some(b) = v.as_bool() {
+                    self.capture = b;
+                }
+            }
+            BROWSER_TYPES_KEY => {
+                if let Some(t) = v.as_str() {
+                    self.capture_types = t.to_string();
+                }
+            }
+            BROWSER_SKIP_SITES_KEY => {
+                if let Some(t) = v.as_str() {
+                    self.skip_sites = t.to_string();
                 }
             }
             rdm_ipc::api::GLOBAL_LIMIT_KEY => {
@@ -227,6 +270,7 @@ impl RdmApp {
             .map(|i| i.default_dir.clone())
             .unwrap_or_default();
         self.options_win = Some(OptionsWin::new(dir, &self.store.categories));
+        self.request(Request::Browsers, Pending::Browsers);
         for key in LOADED_KEYS {
             self.request(
                 Request::GetSetting { key: key.into() },
@@ -297,7 +341,8 @@ impl RdmApp {
                                 0 => app.general_page(ui),
                                 1 => app.downloads_page(ui, &repaint, &mut picked),
                                 2 => app.save_to_page(ui, &repaint, &mut picked),
-                                _ => app.limits_page(ui),
+                                LIMITS_PAGE => app.limits_page(ui),
+                                _ => app.browsers_page(ui),
                             }
                         });
                 });
@@ -641,6 +686,115 @@ impl RdmApp {
         }
     }
 
+    fn browsers_page(&mut self, ui: &mut Ui) {
+        let pal = theme::palette(ui.ctx());
+        let Some(o) = self.options_win.as_mut() else {
+            return;
+        };
+        let mut save: Vec<(&'static str, serde_json::Value)> = Vec::new();
+        let capture_changed = ui
+            .horizontal(|ui| {
+                let c = controls::checkbox(ui, &mut o.capture, "Take downloads from the browser")
+                    .changed();
+                form::info(
+                    ui,
+                    "When you download one of these file types in your browser, rdm \
+                     downloads it instead of the browser.\n\n\
+                     For any other link, right-click it in the browser and choose \
+                     \"Download with rdm\".",
+                );
+                c
+            })
+            .inner;
+        if capture_changed {
+            save.push((BROWSER_CAPTURE_KEY, serde_json::json!(o.capture)));
+        }
+        let on = o.capture;
+        let types = text_row(
+            ui,
+            "File types",
+            egui::Id::new("opt-br-types"),
+            &mut o.capture_types,
+            on,
+            "The file types rdm takes from the browser: the ending of the file \
+             name, with spaces between them. Example: zip exe mp4",
+        );
+        if types {
+            let t = o.capture_types.trim().to_string();
+            save.push((BROWSER_TYPES_KEY, serde_json::json!(t)));
+        }
+        let sites = text_row(
+            ui,
+            "Skip sites",
+            egui::Id::new("opt-br-sites"),
+            &mut o.skip_sites,
+            on,
+            "Downloads from these sites stay in the browser. Put spaces between the \
+             sites.\n\n\
+             Use * for any part of a name: *.example.com means every site that ends \
+             in .example.com.",
+        );
+        if sites {
+            let t = o.skip_sites.trim().to_string();
+            save.push((BROWSER_SKIP_SITES_KEY, serde_json::json!(t)));
+        }
+
+        ui.add_space(theme::SP3);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Connect a browser")
+                    .font(theme::font_bold(theme::BODY))
+                    .color(pal.text),
+            );
+            form::info(
+                ui,
+                "Your browser needs a small add-on to send downloads to rdm. It isn't \
+                 in the Chrome or Firefox add-on store yet, so you add it yourself. \
+                 Click Set up, and rdm shows you what to do.",
+            );
+        });
+        let shown: Vec<BrowserView> = if o.browsers.iter().any(|b| b.installed) {
+            o.browsers.iter().filter(|b| b.installed).cloned().collect()
+        } else {
+            o.browsers.clone()
+        };
+        let mut setup = None;
+        for b in &shown {
+            let busy = o.setting_up.as_deref() == Some(b.id.as_str());
+            controls::row(ui, &b.name, |ui| {
+                let label = if b.registered {
+                    "Set up again"
+                } else {
+                    "Set up"
+                };
+                if controls::button(ui, label, Kind::Secondary, o.setting_up.is_none()).clicked() {
+                    setup = Some(b.id.clone());
+                }
+                if busy {
+                    ui.add(egui::Spinner::new().size(theme::ICON_SM));
+                } else if b.registered {
+                    controls::message(ui, icon::CHECK_CIRCLE, "Connected", pal.done);
+                }
+            });
+        }
+        if let Some(e) = &o.setup_error {
+            form::problem(ui, controls::FACT_LABEL_W, e);
+        }
+        let copy = o.setup.as_ref().and_then(|s| setup_steps(ui, s));
+        if let Some(t) = copy {
+            ui.ctx().copy_text(t);
+        }
+        if let Some(id) = setup {
+            o.setting_up = Some(id.clone());
+            o.setup_error = None;
+            o.setup = None;
+            self.request(Request::SetupBrowser { id }, Pending::BrowserSetup);
+        }
+        for (k, v) in save {
+            self.set(k, v);
+        }
+    }
+
     fn limits_page(&mut self, ui: &mut Ui) {
         let pal = theme::palette(ui.ctx());
         let Some(o) = self.options_win.as_mut() else {
@@ -772,6 +926,98 @@ impl RdmApp {
             self.set(rdm_ipc::api::GLOBAL_LIMIT_KEY, after);
         }
     }
+}
+
+/// A text field with a caption and an info icon; true when it should be saved
+/// (focus left it, or Enter).
+fn text_row(
+    ui: &mut Ui,
+    label: &str,
+    id: egui::Id,
+    text: &mut String,
+    on: bool,
+    info: &str,
+) -> bool {
+    controls::row(ui, label, |ui| {
+        let w = (ui.available_width() - theme::ICON_SM - theme::SP3).max(120.0);
+        let r = ui
+            .add_enabled_ui(on, |ui| {
+                ui.allocate_ui(vec2(w, theme::CONTROL_H + 4.0), |ui| {
+                    controls::field(ui, id, text, "")
+                })
+                .inner
+            })
+            .inner;
+        form::info(ui, info);
+        r.lost_focus() || (r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+    })
+}
+
+/// What to do in the browser after Set up; returns text to copy when a Copy
+/// button was clicked.
+fn setup_steps(ui: &mut Ui, s: &BrowserSetup) -> Option<String> {
+    let pal = theme::palette(ui.ctx());
+    let mut copy = None;
+    ui.add_space(theme::SP3);
+    form::group(ui, &format!("Finish in {}", s.browser.name));
+    let name = &s.browser.name;
+    let mut steps: Vec<String> = Vec::new();
+    let open = if s.page_opened {
+        format!("{name} opened its extensions page.")
+    } else {
+        format!("Open {name} and go to {}", s.page)
+    };
+    let with_copy_page = !s.page_opened;
+    if s.xpi.is_some() {
+        steps.push(format!("{name} asks to add rdm. Click Add."));
+    } else if s.browser.firefox {
+        steps.push(open);
+        steps.push("Click \"Load Temporary Add-on…\".".into());
+        steps.push("Choose the file manifest.json in this folder:".into());
+    } else {
+        steps.push(open);
+        steps.push("Turn on \"Developer mode\" (top right).".into());
+        steps.push("Click \"Load unpacked\" and choose this folder:".into());
+    }
+    let last = steps.len();
+    for (i, t) in steps.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{}.", i + 1)).color(pal.text2));
+            ui.label(t);
+            if i == 0
+                && with_copy_page
+                && s.xpi.is_none()
+                && controls::flat_button(ui, icon::COPY, "Copy").clicked()
+            {
+                copy = Some(s.page.clone());
+            }
+            if s.browser.firefox && s.xpi.is_none() && i == 0 {
+                form::info(
+                    ui,
+                    "Firefox removes an add-on added this way when you close Firefox. \
+                     Each time you start Firefox, click Set up again.",
+                );
+            }
+        });
+        if i + 1 == last && s.xpi.is_none() {
+            ui.horizontal(|ui| {
+                ui.add_space(theme::SP4);
+                ui.label(
+                    RichText::new(&s.extension_dir)
+                        .font(egui::FontId::monospace(theme::BODY))
+                        .color(pal.text),
+                );
+                if controls::flat_button(ui, icon::COPY, "Copy").clicked() {
+                    copy = Some(s.extension_dir.clone());
+                }
+            });
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{}.", last + 1)).color(pal.text2));
+        ui.label(format!("Done. Downloads from {name} now come to rdm."));
+    });
+    copy
 }
 
 #[cfg(test)]

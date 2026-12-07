@@ -136,6 +136,8 @@ fn main() -> anyhow::Result<()> {
                 // A headless host has nobody to cancel a countdown: no power actions.
                 power: (!a.headless)
                     .then(|| -> rdm_host::PowerFn { Arc::new(move |w| aw.around(|| power(w))) }),
+                interactive: !a.headless,
+                browser: rdm_host::browsers::BrowserPaths::find(state_dir.join("browser")),
                 // "When this batch finishes".
                 group: (!a.headless).then(|| -> rdm_host::GroupFn { Arc::new(group_action) }),
                 ..HostConfig::new(
@@ -155,6 +157,10 @@ fn main() -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
     }
 
+    // An earlier browser setup gets this version's extension and rdm-nmh path.
+    if let Some(p) = rdm_host::browsers::BrowserPaths::find(state_dir.join("browser")) {
+        rt.spawn_blocking(move || rdm_host::browsers::refresh(&p));
+    }
     rt.spawn(keep_awake(host.clone(), awake));
     // Pause when the network goes away, resume when it is back.
     rt.spawn(rdm_host::net::watch(host.clone()));

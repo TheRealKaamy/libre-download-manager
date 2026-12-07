@@ -6,6 +6,8 @@
 )]
 
 pub mod after;
+pub mod browsers;
+pub mod capture;
 pub mod checksum;
 pub mod clip;
 pub mod desktop;

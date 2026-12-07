@@ -24,7 +24,7 @@ jiff.workspace = true
 rdm-catalog.workspace = true
 rdm-core.workspace = true
 rdm-gui.workspace = true
-rdm-ipc.workspace = true
+rdm-ipc = { workspace = true, features = ["client"] }
 rdm-platform = { workspace = true, features = ["desktop"] }
 open.workspace = true
 rdm-sched.workspace = true

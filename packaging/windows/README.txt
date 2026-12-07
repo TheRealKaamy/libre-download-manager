@@ -17,6 +17,16 @@ Use
   Paste an address with Ctrl+V, or click Add URL.
   Add many downloads at once: File > Add many downloads (Ctrl+Shift+N).
 
+Your browser
+  rdm can take over downloads from Chrome, Edge, Brave, Vivaldi, Chromium,
+  Firefox and LibreWolf, with the site's login (cookies), so they download
+  faster and can resume. Open rdm, go to Options > Browsers, click Set up next
+  to your browser and follow the steps. In Chrome and the others you turn on
+  Developer mode once and choose a folder. Firefox forgets the add-on when it
+  closes (for now), so click Set up again after you start Firefox.
+  Right-click a link in the browser and choose "Download with rdm" to send
+  any link to rdm.
+
 Where things go
   Downloads:   your Downloads folder (change it in Options > Downloads)
   rdm's data:  %LOCALAPPDATA%\rdm   (download list, settings)
@@ -31,6 +41,7 @@ Uninstall
 
 rdm-cli.exe is the command-line version: rdm-cli get <address>
 
-Not in this build yet: the tray icon on Windows (closing the window quits rdm),
-the browser extension.
+New in this build, please tell us how they work for you: the tray icon
+(closing the window keeps rdm running there), keeping the computer awake while
+downloading, pausing when the network is gone, and the browser add-on.
 Windows may warn that the app is from an unknown publisher (it isn't signed).

@@ -547,6 +547,8 @@ impl RdmApp {
                 Request::Probe {
                     url: url.clone(),
                     referer: None,
+                    cookies: None,
+                    user_agent: None,
                 },
                 Pending::BatchProbe(url),
             );

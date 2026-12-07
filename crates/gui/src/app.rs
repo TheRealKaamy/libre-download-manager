@@ -68,7 +68,12 @@ pub(crate) enum Pending {
     List,
     Setting(&'static str),
     Probe,
-    Add(AddRequest),
+    /// Downloads taken from the browser.
+    Captures,
+    /// The Options window's list of browsers.
+    Browsers,
+    BrowserSetup,
+    Add(Box<AddRequest>),
     /// One address of a batch.
     /// Index in the batch list.
     BatchAdd(usize),
@@ -122,6 +127,8 @@ pub struct RdmApp {
     pub(crate) list_viewport: (f32, f32),
     // dialogs and feedback
     pub(crate) add_url: Option<AddUrl>,
+    /// Downloads taken from the browser, shown one at a time (File Info).
+    pub(crate) captures: std::collections::VecDeque<rdm_ipc::api::Capture>,
     pub(crate) batch: Option<crate::batch::Batch>,
     pub(crate) file_info: Option<FileInfo>,
     pub(crate) duplicate: Option<Duplicate>,
@@ -258,6 +265,7 @@ impl RdmApp {
             focus_filter: false,
             list_viewport: (0.0, 0.0),
             add_url: None,
+            captures: std::collections::VecDeque::new(),
             batch: None,
             file_info: None,
             duplicate: None,
@@ -301,6 +309,7 @@ impl RdmApp {
             installed: false,
         };
         app.request(Request::List, Pending::List);
+        app.request(Request::TakeCaptures, Pending::Captures);
         for key in [
             THEME_KEY,
             DENSITY_KEY,
@@ -550,6 +559,15 @@ impl RdmApp {
                         // The watched download stopped: watch again to get its
                         // saved map instead of live detail.
                         Event::Idle(id) if self.watched == Some(*id) => self.watched = None,
+                        Event::Captured => {
+                            if let Some(ctx) = &self.ctx {
+                                ctx.send_viewport_cmd_to(
+                                    egui::ViewportId::ROOT,
+                                    egui::ViewportCommand::Focus,
+                                );
+                            }
+                            self.request(Request::TakeCaptures, Pending::Captures);
+                        }
                         Event::Quitting => {
                             self.quit_confirmed = true;
                             self.act(Action::CloseWindow);
@@ -652,6 +670,27 @@ impl RdmApp {
                     self.open_file_info(Some(p));
                 }
             }
+            (Some(Pending::Captures), Ok(Reply::Captures(c))) => self.captures.extend(c),
+            (Some(Pending::Browsers), Ok(Reply::Browsers(b))) => {
+                if let Some(o) = &mut self.options_win {
+                    o.browsers = b;
+                }
+            }
+            (Some(Pending::BrowserSetup), r) => {
+                if let Some(o) = &mut self.options_win {
+                    o.setting_up = None;
+                    match r {
+                        Ok(Reply::BrowserSetup(s)) => {
+                            if let Some(b) = o.browsers.iter_mut().find(|b| b.id == s.browser.id) {
+                                *b = s.browser.clone();
+                            }
+                            o.setup = Some(s);
+                        }
+                        Ok(_) => {}
+                        Err(e) => o.setup_error = Some(e.message),
+                    }
+                }
+            }
             (Some(Pending::Probe), Err(e)) => {
                 if let Some(a) = &mut self.add_url {
                     a.probing = false;
@@ -700,7 +739,7 @@ impl RdmApp {
                     let name = existing
                         .and_then(|id| self.store.items.get(&id))
                         .map(|i| i.name.clone());
-                    self.duplicate = Some(Duplicate::new(req, existing, name, path_exists));
+                    self.duplicate = Some(Duplicate::new(*req, existing, name, path_exists));
                 }
             },
             (Some(Pending::BatchAdd(i)), Ok(Reply::Added(out))) => {
@@ -914,6 +953,26 @@ impl RdmApp {
 
     /// Something outside the window asked for it (tray, second launch): open Add
     /// URL (`Some("")`: blank) or the batch window.
+    /// Start the add flow for the next download from the browser once nothing else
+    /// is being added.
+    fn next_capture(&mut self) {
+        if self.add_url.is_some() || self.file_info.is_some() || self.duplicate.is_some() {
+            return;
+        }
+        let Some(c) = self.captures.pop_front() else {
+            return;
+        };
+        let mut a = AddUrl::new(c.url, None);
+        a.referer = c.referer.unwrap_or_default();
+        a.browser = Some(crate::dialogs::BrowserContext {
+            cookies: c.cookies,
+            user_agent: c.user_agent,
+            file_name: c.file_name,
+        });
+        self.add_url = Some(a);
+        self.probe_add_url();
+    }
+
     pub fn show_requested(&mut self, add_url: Option<String>, batch: bool, quit: bool) {
         if quit {
             self.act(Action::Quit);
@@ -1084,7 +1143,7 @@ impl RdmApp {
     }
 
     pub(crate) fn send_add(&mut self, req: AddRequest) {
-        self.request(Request::Add(req.clone()), Pending::Add(req));
+        self.request(Request::Add(req.clone()), Pending::Add(Box::new(req)));
     }
 
     pub(crate) fn resolve_duplicate(&mut self, choice: Option<DuplicateChoice>) {
@@ -1271,6 +1330,7 @@ impl RdmApp {
             return;
         }
         self.intake();
+        self.next_capture();
         // Style changes apply to the next pass: this pass's root Ui already copied the
         // old style, and drawing it would mix themes until the next repaint.
         if let Some(t) = self.pending_theme.take() {

@@ -292,6 +292,71 @@ pub struct AddRequest {
     /// SHA-512 in hex; surrounding text such as a file name is ignored).
     #[serde(default)]
     pub checksum: Option<String>,
+    /// Browser cookies for the address (`name=value; ...`), sent with every request.
+    #[serde(default)]
+    pub cookies: Option<String>,
+    /// The browser's User-Agent, for servers that answer browsers only.
+    #[serde(default)]
+    pub user_agent: Option<String>,
+}
+
+/// A browser rdm can work with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserView {
+    /// `chrome`, `edge`, `brave`, `vivaldi`, `chromium`, `firefox`, `librewolf`.
+    pub id: String,
+    pub name: String,
+    /// Firefox family (else Chromium family): the steps differ.
+    #[serde(default)]
+    pub firefox: bool,
+    /// It seems to be used on this computer.
+    #[serde(default)]
+    pub installed: bool,
+    /// rdm is registered with it (the extension may still need adding).
+    #[serde(default)]
+    pub registered: bool,
+}
+
+/// Result of [`Request::SetupBrowser`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserSetup {
+    pub browser: BrowserView,
+    /// The extension's folder (load it as an unpacked extension).
+    pub extension_dir: String,
+    /// A signed Firefox package, when this build has one (open it in Firefox to
+    /// install for good).
+    #[serde(default)]
+    pub xpi: Option<String>,
+    /// The browser's extensions page (shown to copy when it couldn't be opened).
+    pub page: String,
+    /// rdm opened that page in the browser.
+    #[serde(default)]
+    pub page_opened: bool,
+}
+
+/// A download offered by the browser extension.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capture {
+    pub url: String,
+    /// The page the download came from.
+    #[serde(default)]
+    pub referer: Option<String>,
+    /// The browser's cookies for the address (`name=value; ...`).
+    #[serde(default)]
+    pub cookies: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    /// The name the browser chose.
+    #[serde(default)]
+    pub file_name: Option<String>,
+    /// Bytes, when the browser knows.
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub mime: Option<String>,
+    /// From "Download with rdm" in a link's menu: taken whatever the file type.
+    #[serde(default)]
+    pub forced: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -358,7 +423,29 @@ pub enum Request {
         url: String,
         #[serde(default)]
         referer: Option<String>,
+        /// The browser's cookies for the address (`name=value; ...`), when the
+        /// download came from the browser.
+        #[serde(default)]
+        cookies: Option<String>,
+        #[serde(default)]
+        user_agent: Option<String>,
     },
+    /// The browser extension offers a download the browser started, or one
+    /// picked from a link's menu. The host decides whether to take it (Options >
+    /// Browsers); when it does, the browser cancels its own download.
+    #[serde(rename = "browser.capture")]
+    Capture(Capture),
+    /// The window takes the downloads rdm accepted from the browser (after
+    /// [`Event::Captured`], and when it opens).
+    #[serde(rename = "browser.take")]
+    TakeCaptures,
+    /// Browsers rdm can work with, and whether each is set up.
+    #[serde(rename = "browser.list")]
+    Browsers,
+    /// Set up one browser (Options > Browsers): register `rdm-nmh` with it, put the
+    /// extension in rdm's folder and open the browser's extensions page.
+    #[serde(rename = "browser.setup")]
+    SetupBrowser { id: String },
     #[serde(rename = "items.add")]
     Add(AddRequest),
     #[serde(rename = "items.start")]
@@ -463,6 +550,13 @@ pub enum Reply {
     Probed(ProbeView),
     QueueCreated(QueueId),
     Value(serde_json::Value),
+    /// Answer to [`Request::Capture`]: true when rdm takes the download (the
+    /// browser then cancels its own).
+    Captured(bool),
+    /// Answer to [`Request::TakeCaptures`], oldest first.
+    Captures(Vec<Capture>),
+    Browsers(Vec<BrowserView>),
+    BrowserSetup(BrowserSetup),
 }
 
 /// A failed request. `message` is user-facing.
@@ -541,6 +635,9 @@ pub enum Event {
         #[serde(default)]
         quit: bool,
     },
+    /// rdm took a download from the browser: the window fetches it with
+    /// [`Request::TakeCaptures`], checks it and shows File Info.
+    Captured,
     /// A download finished; the GUI decides whether to show the completion dialog.
     Finished {
         id: ItemId,
@@ -651,6 +748,22 @@ pub fn split_args(line: &str) -> Vec<String> {
 
 /// Settings key: watch the clipboard for download links (bool, default on).
 pub const CLIPBOARD_WATCH_KEY: &str = "clipboard.watch";
+
+/// Settings key: take over downloads the browser starts (bool, default on).
+pub const BROWSER_CAPTURE_KEY: &str = "browser.capture";
+/// Settings key: file types taken from the browser (extensions separated by
+/// spaces; default [`BROWSER_TYPES_DEFAULT`]).
+pub const BROWSER_TYPES_KEY: &str = "browser.types";
+/// Settings key: sites whose downloads stay in the browser (host names separated by
+/// spaces, `*` matches any part).
+pub const BROWSER_SKIP_SITES_KEY: &str = "browser.skip_sites";
+/// Default file types taken from the browser: archives, disk images, programs,
+/// audio, video and documents people usually want managed.
+pub const BROWSER_TYPES_DEFAULT: &str = "zip rar 7z gz bz2 xz zst tar tgz iso img bin \
+    exe msi deb rpm appimage dmg pkg apk flatpak \
+    mp3 flac wav ogg m4a aac opus wma \
+    mp4 mkv avi mov webm m4v wmv flv mpg mpeg ts 3gp \
+    pdf epub";
 
 /// Settings key of the global speed limit; the value is a [`GlobalLimit`].
 pub const GLOBAL_LIMIT_KEY: &str = "speed.global";

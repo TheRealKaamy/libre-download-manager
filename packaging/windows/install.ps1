@@ -10,9 +10,13 @@ New-Item -ItemType Directory -Force -Path $dst | Out-Null
 Get-Process rdm -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dst\*" } |
     ForEach-Object { $_.CloseMainWindow() | Out-Null; Start-Sleep -Seconds 2; if (!$_.HasExited) { $_.Kill() } }
 
-foreach ($f in 'rdm.exe', 'rdm-cli.exe', 'README.txt', 'uninstall.ps1', 'Uninstall rdm.cmd') {
+foreach ($f in 'rdm.exe', 'rdm-cli.exe', 'rdm-nmh.exe', 'README.txt', 'uninstall.ps1', 'Uninstall rdm.cmd') {
     Copy-Item -Force (Join-Path $src $f) $dst
 }
+# The browser add-on (Options > Browsers in rdm sets it up).
+$ext = Join-Path $dst 'extension'
+New-Item -ItemType Directory -Force -Path $ext | Out-Null
+Copy-Item -Recurse -Force (Join-Path $src 'extension\*') $ext
 New-Item -ItemType Directory -Force -Path (Join-Path $dst 'licenses') | Out-Null
 Copy-Item -Force (Join-Path $src 'licenses\*') (Join-Path $dst 'licenses')
 

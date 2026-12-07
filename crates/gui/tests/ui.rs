@@ -201,6 +201,52 @@ fn add_url_probes_then_file_info_starts_the_download() {
 }
 
 #[test]
+fn a_download_from_the_browser_opens_file_info_and_keeps_its_cookies() {
+    let (mut h, f) = harness(three());
+    f.s.lock().unwrap().captures.push(rdm_ipc::api::Capture {
+        url: "https://example.invalid/members/talk.mp4".into(),
+        referer: Some("https://example.invalid/videos".into()),
+        cookies: Some("session=abc".into()),
+        user_agent: Some("TestBrowser/1".into()),
+        file_name: Some("/home/user/Downloads/talk.mp4".into()),
+        ..Default::default()
+    });
+    f.push_event(rdm_ipc::api::Event::Captured);
+    // A focused field blinks its cursor: step frames instead of waiting for idle.
+    h.run_steps(6);
+    let probe = sent(&f).into_iter().find_map(|r| match r {
+        Request::Probe {
+            url,
+            referer,
+            cookies,
+            user_agent,
+        } => Some((url, referer, cookies, user_agent)),
+        _ => None,
+    });
+    let (url, referer, cookies, ua) = probe.expect("the address was checked");
+    assert_eq!(url, "https://example.invalid/members/talk.mp4");
+    assert_eq!(referer.as_deref(), Some("https://example.invalid/videos"));
+    assert_eq!(cookies.as_deref(), Some("session=abc"));
+    assert_eq!(ua.as_deref(), Some("TestBrowser/1"));
+    h.get_by_label("Start download").click();
+    h.run_steps(3);
+    let add = sent(&f)
+        .into_iter()
+        .find_map(|r| match r {
+            Request::Add(a) => Some(a),
+            _ => None,
+        })
+        .expect("an Add request");
+    assert_eq!(add.cookies.as_deref(), Some("session=abc"));
+    assert_eq!(add.user_agent.as_deref(), Some("TestBrowser/1"));
+    assert_eq!(
+        add.referer.as_deref(),
+        Some("https://example.invalid/videos")
+    );
+    assert!(add.start);
+}
+
+#[test]
 fn only_visible_rows_are_laid_out() {
     let items = (0..10_000)
         .map(|i| item(i + 1, &format!("file-{i:05}.bin"), ItemStatus::Paused, i))

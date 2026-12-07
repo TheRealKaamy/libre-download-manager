@@ -45,7 +45,17 @@ pub struct AddUrl {
     pub error: Option<String>,
     pub probing: bool,
     pub show_history: bool,
+    /// From the browser: its cookies, User-Agent and file name (not shown).
+    pub browser: Option<BrowserContext>,
     focused: bool,
+}
+
+/// What the browser knew about a download it handed over.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrowserContext {
+    pub cookies: Option<String>,
+    pub user_agent: Option<String>,
+    pub file_name: Option<String>,
 }
 
 /// Recent addresses listed under the Add URL field.
@@ -80,6 +90,7 @@ pub struct FileInfo {
     pub checksum: String,
     pub remember_folder: bool,
     pub queue: Option<QueueId>,
+    pub browser: Option<BrowserContext>,
     pub busy: bool,
     pub error: Option<String>,
     picking: Option<mpsc::Receiver<Option<PathBuf>>>,
@@ -88,9 +99,18 @@ pub struct FileInfo {
 
 impl FileInfo {
     pub fn new(a: &AddUrl, probe: Option<ProbeView>, default_dir: &str) -> Self {
+        let browser_name = a
+            .browser
+            .as_ref()
+            .and_then(|b| b.file_name.as_deref())
+            .map(|n| {
+                // Browsers give a full path; keep the name.
+                n.rsplit(['/', '\\']).next().unwrap_or(n).to_string()
+            });
         let name = probe
             .as_ref()
             .map(|p| p.file_name.clone())
+            .or(browser_name.filter(|n| !n.is_empty()))
             .or_else(|| {
                 url::Url::parse(a.url.trim()).ok().and_then(|u| {
                     u.path_segments()
@@ -102,6 +122,7 @@ impl FileInfo {
         Self {
             source: a.url.trim().to_string(),
             referer: Some(a.referer.trim().to_string()).filter(|r| !r.is_empty()),
+            browser: a.browser.clone(),
             category: probe.as_ref().and_then(|p| p.category.clone()),
             dest_dir: probe
                 .as_ref()
@@ -132,6 +153,8 @@ impl FileInfo {
             start,
             on_duplicate: None,
             checksum: Some(self.checksum.trim().to_string()).filter(|c| !c.is_empty()),
+            cookies: self.browser.as_ref().and_then(|b| b.cookies.clone()),
+            user_agent: self.browser.as_ref().and_then(|b| b.user_agent.clone()),
         }
     }
 }
@@ -603,7 +626,7 @@ impl RdmApp {
         });
     }
 
-    fn probe_add_url(&mut self) {
+    pub(crate) fn probe_add_url(&mut self) {
         let file_info = self.flow.file_info;
         let Some(a) = self.add_url.as_mut() else {
             return;
@@ -612,13 +635,27 @@ impl RdmApp {
         a.error = None;
         let url = a.url.trim().to_string();
         let referer = Some(a.referer.trim().to_string()).filter(|r| !r.is_empty());
+        let b = a.browser.clone().unwrap_or_default();
         if file_info {
-            self.request(Request::Probe { url, referer }, Pending::Probe);
+            self.request(
+                Request::Probe {
+                    url,
+                    referer,
+                    cookies: b.cookies,
+                    user_agent: b.user_agent,
+                },
+                Pending::Probe,
+            );
         } else {
             // File Info switched off: add and start with the defaults.
             self.send_add(AddRequest {
                 url,
                 referer,
+                file_name: b
+                    .file_name
+                    .map(|n| n.rsplit(['/', '\\']).next().unwrap_or(&n).to_string()),
+                cookies: b.cookies,
+                user_agent: b.user_agent,
                 start: true,
                 ..AddRequest::default()
             });

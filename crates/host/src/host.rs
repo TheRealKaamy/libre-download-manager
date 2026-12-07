@@ -51,6 +51,11 @@ pub struct HostConfig {
     pub power: Option<PowerFn>,
     /// Runs "when this batch finishes" actions; `None` (headless) skips them.
     pub group: Option<crate::after::GroupFn>,
+    /// A window can be shown (not `--headless`): downloads taken from the browser
+    /// open File Info instead of starting at once.
+    pub interactive: bool,
+    /// Browser setup (Options > Browsers); `None` means not offered.
+    pub browser: Option<crate::browsers::BrowserPaths>,
     /// Countdown before a "when done" action runs.
     pub countdown: Duration,
 }
@@ -63,6 +68,8 @@ impl HostConfig {
             policy,
             power: None,
             group: None,
+            interactive: false,
+            browser: None,
             countdown: crate::after::COUNTDOWN,
         }
     }
@@ -107,6 +114,8 @@ pub struct Host {
     /// True while any download runs (sleep inhibitor, tray icon).
     activity: watch::Sender<bool>,
     quitting: AtomicBool,
+    /// Downloads taken from the browser that the window hasn't fetched yet.
+    pub(crate) captures: Mutex<std::collections::VecDeque<rdm_ipc::api::Capture>>,
 }
 
 impl std::fmt::Debug for Host {
@@ -199,6 +208,7 @@ impl Host {
             net: Mutex::new(crate::net::Net::default()),
             activity: watch::channel(false).0,
             quitting: AtomicBool::new(false),
+            captures: Mutex::new(std::collections::VecDeque::new()),
         });
         tokio::spawn(manager_events(host.clone()));
         tokio::spawn(progress_fan_in(host.clone()));
@@ -546,7 +556,23 @@ impl Host {
         match req {
             Request::Hello { .. } => Ok(Reply::Hello(self.info())),
             Request::List => Ok(Reply::Snapshot(Box::new(self.snapshot()?))),
-            Request::Probe { url, referer } => self.probe(&url, referer).await.map(Reply::Probed),
+            Request::Probe {
+                url,
+                referer,
+                cookies,
+                user_agent,
+            } => {
+                let headers = crate::capture::browser_headers(
+                    referer.as_deref(),
+                    cookies.as_deref(),
+                    user_agent.as_deref(),
+                );
+                self.probe(&url, headers).await.map(Reply::Probed)
+            }
+            Request::Capture(c) => self.capture(c).await,
+            Request::TakeCaptures => Ok(Reply::Captures(self.take_captures())),
+            Request::Browsers => Ok(Reply::Browsers(self.browsers())),
+            Request::SetupBrowser { id } => self.setup_browser(&id).await.map(Reply::BrowserSetup),
             Request::FreeSpace { dir } => {
                 let dir = if dir.trim().is_empty() {
                     self.default_dir()
@@ -799,13 +825,8 @@ impl Host {
         format!("host|{t:x}-{n}")
     }
 
-    async fn probe(&self, url: &str, referer: Option<String>) -> ApiResult<ProbeView> {
+    async fn probe(&self, url: &str, headers: Vec<(String, String)>) -> ApiResult<ProbeView> {
         let url = parse_url(url)?;
-        let headers: Vec<(String, String)> = referer
-            .map(|r| r.trim().to_string())
-            .filter(|r| !r.is_empty())
-            .map(|r| vec![("Referer".to_string(), r)])
-            .unwrap_or_default();
         let p = rdm_core::download::probe(&url, &headers, &self.policy())
             .await
             .map_err(|e| err(ErrorCode::Network, e.to_string()))?;
@@ -832,7 +853,7 @@ impl Host {
         })
     }
 
-    fn add(self: &Arc<Self>, r: AddRequest) -> ApiResult<AddOutcome> {
+    pub(crate) fn add(self: &Arc<Self>, r: AddRequest) -> ApiResult<AddOutcome> {
         let url = parse_url(&r.url)?;
         let file_name = r
             .file_name
@@ -897,15 +918,11 @@ impl Host {
         };
 
         let checksum = crate::checksum::checksum_arg(r.checksum.as_deref().unwrap_or(""))?;
-        let mut headers = Vec::new();
-        if let Some(rf) = r
-            .referer
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            headers.push(("Referer".to_string(), rf.to_string()));
-        }
+        let headers = crate::capture::browser_headers(
+            r.referer.as_deref(),
+            r.cookies.as_deref(),
+            r.user_agent.as_deref(),
+        );
         let id = self
             .catalog
             .add_item(

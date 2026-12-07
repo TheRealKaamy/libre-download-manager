@@ -107,6 +107,19 @@ windows_target := "x86_64-pc-windows-gnu"
 # Linux and Windows packages.
 dist: package-linux package-windows
 
+# Browser extension into target/extension/{chromium,firefox} (bun, offline; no type
+# check: no TypeScript compiler is installed).
+extension:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for b in chromium firefox; do
+      out=target/extension/$b
+      mkdir -p "$out/icons"
+      bun build extension/src/background.ts --outfile "$out/background.js" --target browser
+      sed "s/@VERSION@/{{version}}/" "extension/manifest.$b.json" > "$out/manifest.json"
+      for s in 16 32 48 128; do cp "packaging/icons/rdm-$s.png" "$out/icons/$s.png"; done
+    done
+
 # Container for portable Linux builds (docker or podman; RDM_CONTAINER overrides)
 # and its image (RDM_BUILD_IMAGE overrides; any Debian 12 image with gcc, libc6-dev,
 # pkg-config and a writable /cargo works).
@@ -135,15 +148,15 @@ build-linux-portable:
       -v "$PWD":/src -w /src -v "$toolchain":/rust:ro -v "$registry":/cargo/registry \
       -e CARGO_HOME=/cargo -e HOME=/tmp -e CARGO_TARGET_DIR=/src/target/debian12 \
       -e PATH=/rust/bin:/usr/local/bin:/usr/bin:/bin \
-      {{build_image}} nice -n 10 cargo build --offline --locked -p rdm-host -p rdm-cli --profile dist
+      {{build_image}} nice -n 10 cargo build --offline --locked -p rdm-host -p rdm-cli -p rdm-nmh --profile dist
 
 # `native` builds on this machine instead (needs this machine's glibc or newer).
 # Linux package dist/rdm-<version>-linux-x86_64.tar.gz, built in Debian 12.
-package-linux MODE="portable":
+package-linux MODE="portable": extension
     #!/usr/bin/env bash
     set -euo pipefail
     if [ "{{MODE}}" = native ]; then
-      {{low}} cargo build -p rdm-host -p rdm-cli --profile dist
+      {{low}} cargo build -p rdm-host -p rdm-cli -p rdm-nmh --profile dist
       bin=target/dist
     else
       just build-linux-portable
@@ -152,7 +165,9 @@ package-linux MODE="portable":
     name=rdm-{{version}}-linux-x86_64
     out=dist/$name
     mkdir -p "$out/bin" "$out/icons" "$out/licenses"
-    cp "$bin/rdm" "$bin/rdm-cli" "$out/bin/"
+    cp "$bin/rdm" "$bin/rdm-cli" "$bin/rdm-nmh" "$out/bin/"
+    mkdir -p "$out/extension"
+    cp -r target/extension/chromium target/extension/firefox "$out/extension/"
     cp packaging/icons/rdm-*.png "$out/icons/"
     cp packaging/linux/rdm.desktop packaging/linux/install.sh packaging/linux/uninstall.sh "$out/"
     cp LICENSE "$out/licenses/LICENSE-rdm.txt"
@@ -173,23 +188,25 @@ uninstall:
 
 # Release binaries for Windows, cross-compiled with MinGW (see `just setup`).
 build-windows:
-    {{low}} cargo build -p rdm-host -p rdm-cli --profile dist --target {{windows_target}}
+    {{low}} cargo build -p rdm-host -p rdm-cli -p rdm-nmh --profile dist --target {{windows_target}}
 
 # Fails if an exe needs a runtime DLL that Windows doesn't ship.
 # Windows package: dist/rdm-<version>-windows-x86_64.zip (installer script, exe with icon).
-package-windows: build-windows
+package-windows: build-windows extension
     #!/usr/bin/env bash
     set -euo pipefail
     name=rdm-{{version}}-windows-x86_64
     out=dist/$name
     mkdir -p "$out/licenses"
-    cp target/{{windows_target}}/dist/rdm.exe target/{{windows_target}}/dist/rdm-cli.exe "$out/"
+    cp target/{{windows_target}}/dist/rdm.exe target/{{windows_target}}/dist/rdm-cli.exe target/{{windows_target}}/dist/rdm-nmh.exe "$out/"
+    mkdir -p "$out/extension"
+    cp -r target/extension/chromium target/extension/firefox "$out/extension/"
     cp packaging/windows/install.ps1 packaging/windows/uninstall.ps1 "$out/"
     cp "packaging/windows/Install rdm.cmd" "packaging/windows/Uninstall rdm.cmd" "$out/"
     cp LICENSE "$out/licenses/LICENSE-rdm.txt"
     cp crates/gui/assets/fonts/OFL-Inter.txt crates/gui/assets/fonts/OFL-FiraSans.txt "$out/licenses/"
     sed 's/@VERSION@/{{version}}/; s/$/\r/' packaging/windows/README.txt > "$out/README.txt"
-    for exe in rdm.exe rdm-cli.exe; do
+    for exe in rdm.exe rdm-cli.exe rdm-nmh.exe; do
         deps=$(x86_64-w64-mingw32-objdump -p "$out/$exe" | sed -n 's/.*DLL Name: //p' | tr 'A-Z' 'a-z' | sort -u | tr '\n' ' ')
         echo "$exe imports: $deps"
         if echo "$deps" | grep -qE 'libgcc|libstdc|libwinpthread|vcruntime|msvcp'; then

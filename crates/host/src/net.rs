@@ -175,22 +175,6 @@ pub async fn after_wake(host: &Arc<Host>, probe: fn() -> Option<bool>) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_long_gap_between_ticks_means_the_computer_slept() {
-        let t = Duration::from_secs(2);
-        assert!(!slept(t, Duration::from_secs(2)));
-        assert!(
-            !slept(t, Duration::from_secs(15)),
-            "a slow tick is not sleep"
-        );
-        assert!(slept(t, Duration::from_secs(600)));
-    }
-}
-
 /// Poll the platform every 2 s. Offline needs two misses in a row (a short Wi-Fi
 /// gap is not worth stopping for); online counts at once.
 pub async fn watch(host: Arc<Host>) {
@@ -210,5 +194,21 @@ pub async fn watch(host: Arc<Host>) {
             }
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_gap_between_ticks_means_the_computer_slept() {
+        let t = Duration::from_secs(2);
+        assert!(!slept(t, Duration::from_secs(2)));
+        assert!(
+            !slept(t, Duration::from_secs(15)),
+            "a slow tick is not sleep"
+        );
+        assert!(slept(t, Duration::from_secs(600)));
     }
 }

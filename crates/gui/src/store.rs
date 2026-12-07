@@ -310,6 +310,7 @@ impl Store {
             | Event::ShowUi { .. }
             | Event::Finished { .. }
             | Event::Notice { .. }
+            | Event::Captured
             | Event::Quitting => {}
         }
         false

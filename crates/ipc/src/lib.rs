@@ -7,6 +7,8 @@
 use serde::{Deserialize, Serialize};
 
 pub mod api;
+#[cfg(feature = "client")]
+pub mod local;
 pub mod text;
 
 /// Bumped on any incompatible change to method names, params, or results.

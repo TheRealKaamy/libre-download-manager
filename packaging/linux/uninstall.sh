@@ -3,7 +3,22 @@
 # (~/.local/share/rdm) stay.
 set -eu
 prefix=${PREFIX:-$HOME/.local}
-rm -f "$prefix/bin/rdm" "$prefix/bin/rdm-cli" "$prefix/share/applications/rdm.desktop"
+rm -f "$prefix/bin/rdm" "$prefix/bin/rdm-cli" "$prefix/bin/rdm-nmh" "$prefix/share/applications/rdm.desktop"
+for b in chromium firefox; do
+    for f in manifest.json background.js icons/16.png icons/32.png icons/48.png icons/128.png; do
+        rm -f "$prefix/share/rdm/extension/$b/$f"
+    done
+    rmdir "$prefix/share/rdm/extension/$b/icons" "$prefix/share/rdm/extension/$b" 2>/dev/null || true
+done
+rmdir "$prefix/share/rdm/extension" "$prefix/share/rdm" 2>/dev/null || true
+# What Options > Browsers registered with each browser.
+config=${XDG_CONFIG_HOME:-$HOME/.config}
+for d in "$config/google-chrome" "$config/microsoft-edge" "$config/BraveSoftware/Brave-Browser" \
+         "$config/vivaldi" "$config/chromium"; do
+    rm -f "$d/NativeMessagingHosts/rdm_bridge.json"
+done
+rm -f "$HOME/.mozilla/native-messaging-hosts/rdm_bridge.json" \
+      "$HOME/.librewolf/native-messaging-hosts/rdm_bridge.json"
 for s in 16 24 32 48 64 128 256 512; do
     rm -f "$prefix/share/icons/hicolor/${s}x${s}/apps/rdm.png"
 done

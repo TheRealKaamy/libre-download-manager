@@ -402,6 +402,15 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.get_by_label("Limit how much queues download").click();
             h.run();
         }),
+        ("dlg-options-browsers", |h| {
+            h.get_by_label("Options").click();
+            h.run();
+            h.get_by_label("Browsers").click();
+            h.run();
+            h.get_by_label("Set up").click();
+            h.run();
+            h.run();
+        }),
         ("tip-options-limits", |h| {
             h.get_by_label("Options").click();
             h.run();

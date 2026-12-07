@@ -15,5 +15,7 @@ name = "rdm-nmh"
 path = "src/main.rs"
 
 [dependencies]
-anyhow.workspace = true
-rdm-ipc.workspace = true
+rdm-ipc = { workspace = true, features = ["client"] }
+# Only `paths::data_dir` (no desktop feature): the same state folder as the host.
+rdm-platform.workspace = true
+serde_json.workspace = true

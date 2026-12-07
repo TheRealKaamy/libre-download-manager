@@ -11,6 +11,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+interprocess = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[features]
+# The blocking local-socket client (`local`): a second launch, rdm-nmh, rdm-cli.
+client = ["dep:interprocess"]

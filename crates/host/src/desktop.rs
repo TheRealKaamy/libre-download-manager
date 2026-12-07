@@ -61,6 +61,14 @@ pub async fn relay(host: Arc<Host>, gui_open: Arc<AtomicBool>, tx: mpsc::Sender<
                     quit,
                 });
             }
+            // A download taken from the browser opens the window (File Info).
+            Event::Captured if !open => {
+                let _ = tx.send(UiMsg::Show {
+                    add_url: None,
+                    batch: false,
+                    quit: false,
+                });
+            }
             Event::Countdown(c) => {
                 if !open {
                     // The countdown window must be seen: it is how to cancel.

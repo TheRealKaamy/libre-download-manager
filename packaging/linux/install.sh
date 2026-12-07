@@ -16,6 +16,13 @@ done
 
 install -Dm755 "$here/bin/rdm" "$prefix/bin/rdm"
 install -Dm755 "$here/bin/rdm-cli" "$prefix/bin/rdm-cli"
+# The browser add-on and the small program browsers start to reach rdm.
+install -Dm755 "$here/bin/rdm-nmh" "$prefix/bin/rdm-nmh"
+for b in chromium firefox; do
+    for f in manifest.json background.js icons/16.png icons/32.png icons/48.png icons/128.png; do
+        install -Dm644 "$here/extension/$b/$f" "$prefix/share/rdm/extension/$b/$f"
+    done
+done
 for s in 16 24 32 48 64 128 256 512; do
     install -Dm644 "$here/icons/rdm-$s.png" "$prefix/share/icons/hicolor/${s}x${s}/apps/rdm.png"
 done

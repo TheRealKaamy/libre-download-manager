@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rdm_ipc::api::{
-    AddOutcome, ApiError, CategoryView, Client, ErrorCode, Event, EventMsg, HostInfo, Incoming,
-    ItemStatus, ItemView, Phase, ProbeView, ProgressView, QueueKind, QueueView, Reply, Request,
-    Snapshot, Span,
+    AddOutcome, ApiError, BrowserSetup, BrowserView, Capture, CategoryView, Client, ErrorCode,
+    Event, EventMsg, HostInfo, Incoming, ItemStatus, ItemView, Phase, ProbeView, ProgressView,
+    QueueKind, QueueView, Reply, Request, Snapshot, Span,
 };
 
 #[derive(Default)]
@@ -15,6 +15,8 @@ pub struct Shared {
     pub sent: Vec<Request>,
     pub inbox: Vec<Incoming>,
     pub wakes: usize,
+    /// Downloads "taken from the browser", handed out by `browser.take`.
+    pub captures: Vec<Capture>,
 }
 
 /// Answers `List` with a fixed snapshot, settings with null, everything else `Ok`.
@@ -50,6 +52,23 @@ impl Fake {
 impl Client for Fake {
     fn send(&self, tag: u64, req: Request) {
         let result = match &req {
+            Request::TakeCaptures => Ok(Reply::Captures(std::mem::take(
+                &mut self.s.lock().unwrap().captures,
+            ))),
+            Request::Browsers => Ok(Reply::Browsers(browsers())),
+            Request::SetupBrowser { id } => {
+                let b = browsers().into_iter().find(|b| &b.id == id).unwrap();
+                Ok(Reply::BrowserSetup(BrowserSetup {
+                    browser: BrowserView {
+                        registered: true,
+                        ..b
+                    },
+                    extension_dir: "/home/sam/.local/share/rdm/browser/chromium".into(),
+                    xpi: None,
+                    page: "chrome://extensions/".into(),
+                    page_opened: true,
+                }))
+            }
             Request::List => Ok(Reply::Snapshot(Box::new((*self.snap).clone()))),
             Request::GetSetting { .. } => Ok(Reply::Value(serde_json::Value::Null)),
             Request::FreeSpace { .. } => Ok(Reply::Value(serde_json::json!(1_000_000_000u64))),
@@ -95,6 +114,22 @@ impl Client for Fake {
         self.wakes.fetch_add(1, Ordering::SeqCst);
         self.s.lock().unwrap().wakes += 1;
     }
+}
+
+/// Browsers on the fake computer: Chrome set up, Firefox not, Edge not installed.
+pub fn browsers() -> Vec<BrowserView> {
+    let b = |id: &str, name: &str, firefox, installed, registered| BrowserView {
+        id: id.into(),
+        name: name.into(),
+        firefox,
+        installed,
+        registered,
+    };
+    vec![
+        b("chrome", "Google Chrome", false, true, false),
+        b("edge", "Microsoft Edge", false, false, false),
+        b("firefox", "Firefox", true, true, true),
+    ]
 }
 
 pub fn item(id: i64, name: &str, status: ItemStatus, added: i64) -> ItemView {

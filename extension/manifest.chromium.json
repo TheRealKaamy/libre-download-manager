@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "rdm browser integration",
+  "short_name": "rdm",
+  "description": "Sends your downloads to the rdm download manager, with the site's cookies, so they download faster and can resume.",
+  "version": "@VERSION@",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAthaB5R52JOxQ/N/Uo6si2y+7zxIVClOTDUTwrToHWXXVOpLmFNXXUQJoNWxP/qnVtbcT5egA4h3CoLm3MogPlmWaz+lDjy1GwSzUYZK825pFgs9UdMHh6gq+w39BpvuJkBSw1DV8ng8oAQq/pSAqkh20la/eebnqUXSUvi6VUbkJCm1dxritMKA5p/vtqZvXzjFxEaBk6VAtYbx5jk1GI+KZXbCSouWf/hM+J+4eygnDmnm9sENuHjfwN9/Gu5GIvOx+XLrV0+45NazNfr0fnzzQS8EY7Arl4ppJQodY+eEiUzZYTZHgkP2ithRS2jadL17zeUqdEuoof8fTQ9oqVQIDAQAB",
+  "background": { "service_worker": "background.js" },
+  "permissions": ["downloads", "cookies", "nativeMessaging", "contextMenus"],
+  "host_permissions": ["<all_urls>"],
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "action": { "default_title": "rdm", "default_icon": { "16": "icons/16.png", "32": "icons/32.png" } }
+}

@@ -327,6 +327,8 @@ async fn probe_suggests_name_size_and_category_folder() {
         Request::Probe {
             url: srv.url("/file/x?size=2MiB&cd=talk.mp4"),
             referer: None,
+            cookies: None,
+            user_agent: None,
         },
     )
     .await
@@ -342,10 +344,25 @@ async fn probe_suggests_name_size_and_category_folder() {
         .handle(Request::Probe {
             url: srv.url("/file/y.bin?status=404"),
             referer: None,
+            cookies: None,
+            user_agent: None,
         })
         .await
         .unwrap_err();
     assert_eq!(e.code, rdm_ipc::api::ErrorCode::Network);
+    // A download from the browser is checked with the browser's cookies.
+    let gated = srv.url("/file/members.zip?size=1KiB&require_cookie=s%3D1");
+    let probe = |cookies: Option<&str>| Request::Probe {
+        url: gated.clone(),
+        referer: None,
+        cookies: cookies.map(Into::into),
+        user_agent: Some("TestBrowser/1".into()),
+    };
+    assert!(h.handle(probe(None)).await.is_err());
+    assert!(matches!(
+        call(&h, probe(Some("a=2; s=1"))).await,
+        Reply::Probed(p) if p.size == Some(1024)
+    ));
     let Reply::Snapshot(s) = call(&h, Request::List).await else {
         panic!()
     };
@@ -1679,5 +1696,122 @@ async fn waking_from_sleep_restarts_what_ran_once_there_is_a_network() {
         .unwrap();
     assert_ne!(it.status, rdm_ipc::api::ItemStatus::Completed);
     assert!(snapshot(&h).await.online);
+    cleanup(&dir);
+}
+
+/// A download from the browser: a headless host adds and starts it, and
+/// the server sees the browser's cookies and referrer on every request; downloads
+/// the settings leave to the browser are refused without being added.
+#[tokio::test(flavor = "multi_thread")]
+async fn browser_downloads_are_taken_with_their_cookies_or_left_to_the_browser() {
+    use rdm_ipc::api::{BROWSER_SKIP_SITES_KEY, Capture};
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("capture");
+    let h = host(&dir);
+    let mut rx = h.subscribe();
+    let url = srv.url(
+        "/file/game.zip?size=1MiB&require_cookie=session%3Dabc&require_referer=https%3A%2F%2Fshop.example%2Fp",
+    );
+    let cap = Capture {
+        url: url.clone(),
+        referer: Some("https://shop.example/p".into()),
+        cookies: Some("theme=dark; session=abc".into()),
+        user_agent: Some("TestBrowser/1".into()),
+        file_name: Some("/home/u/Downloads/game.zip".into()),
+        ..Capture::default()
+    };
+    assert_eq!(
+        call(&h, Request::Capture(cap.clone())).await,
+        Reply::Captured(true)
+    );
+    let id = match wait_for(&mut rx, |e| matches!(e, Event::Finished { .. })).await {
+        Event::Finished { id, .. } => id,
+        _ => unreachable!(),
+    };
+    assert_eq!(status(&h, id).await, ItemStatus::Completed);
+    assert_eq!(
+        std::fs::metadata(dir.join("game.zip")).unwrap().len(),
+        1 << 20
+    );
+    // Every request carried them (a 403 would have failed the download).
+    assert!(!srv.stats("game.zip").statuses.contains_key(&403));
+
+    // A web page, a blob, and a site on the "leave to the browser" list.
+    for url in [
+        srv.url("/file/page.html?size=10"),
+        "blob:https://h/1".to_string(),
+    ] {
+        let c = Capture {
+            url,
+            ..Capture::default()
+        };
+        assert_eq!(call(&h, Request::Capture(c)).await, Reply::Captured(false));
+    }
+    call(
+        &h,
+        Request::SetSetting {
+            key: BROWSER_SKIP_SITES_KEY.into(),
+            value: serde_json::json!("127.0.0.1"),
+        },
+    )
+    .await;
+    let skipped = Capture {
+        url: srv.url("/file/other.zip?size=10"),
+        ..Capture::default()
+    };
+    assert_eq!(
+        call(&h, Request::Capture(skipped.clone())).await,
+        Reply::Captured(false)
+    );
+    // "Download with rdm" from a link's menu ignores the lists.
+    let forced = Capture {
+        forced: true,
+        ..skipped
+    };
+    assert_eq!(
+        call(&h, Request::Capture(forced)).await,
+        Reply::Captured(true)
+    );
+    assert_eq!(snapshot(&h).await.items.len(), 2);
+    h.shutdown().await;
+    cleanup(&dir);
+}
+
+/// With a window, a taken download waits in the host until the window fetches it
+/// (it may be closed at the moment), and the window is told.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_a_window_taken_downloads_wait_until_it_fetches_them() {
+    use rdm_ipc::api::Capture;
+    let dir = tmpdir("capture-ui");
+    let c = Arc::new(Catalog::open_in_memory().unwrap());
+    let h = Host::start(
+        c,
+        HostConfig {
+            interactive: true,
+            ..HostConfig::new(dir.clone(), Policy::default())
+        },
+    );
+    let mut rx = h.subscribe();
+    let cap = Capture {
+        url: "https://dl.example/big.iso".into(),
+        cookies: Some("a=1".into()),
+        ..Capture::default()
+    };
+    assert_eq!(
+        call(&h, Request::Capture(cap.clone())).await,
+        Reply::Captured(true)
+    );
+    wait_for(&mut rx, |e| matches!(e, Event::Captured)).await;
+    // Not added yet: the window shows File Info first.
+    assert!(snapshot(&h).await.items.is_empty());
+    assert_eq!(
+        call(&h, Request::TakeCaptures).await,
+        Reply::Captures(vec![cap])
+    );
+    assert_eq!(
+        call(&h, Request::TakeCaptures).await,
+        Reply::Captures(vec![])
+    );
+    h.shutdown().await;
     cleanup(&dir);
 }
