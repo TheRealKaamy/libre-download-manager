@@ -1539,6 +1539,8 @@ struct Shared {
     stop: watch::Receiver<bool>,
     limiter: Limiter,
     primary: SocketAddr,
+    /// A write landed on disk: the hash frontier can move on.
+    written: tokio::sync::Notify,
 }
 
 impl Shared {
@@ -1901,6 +1903,7 @@ async fn engine(
         stop: stop_rx,
         limiter: policy.limiter.clone(),
         primary,
+        written: tokio::sync::Notify::new(),
     });
     let mut endpoints: Vec<Endpoint> = ctx
         .addrs
@@ -2335,7 +2338,10 @@ async fn hash_frontier(sh: Arc<Shared>, algo: DigestAlgo) -> Option<HashState> {
         if upto >= sh.total {
             return Some((h, upto));
         }
-        sleep(Duration::from_millis(500)).await;
+        // Wake on the next write. It used to poll every 500 ms, which kept the
+        // hash behind the download and made `finish` wait up to half a second for
+        // the last step. The timeout is only a fallback.
+        let _ = timeout(Duration::from_millis(500), sh.written.notified()).await;
     }
 }
 
@@ -2481,6 +2487,7 @@ async fn flush(sh: &Shared, buf: &mut Buffer) -> Result<(), WorkerEnd> {
     match r {
         Ok(Ok(mut data)) => {
             sh.table().write_done(off, len);
+            sh.written.notify_one();
             data.clear();
             buf.data = data;
             buf.since = None;
