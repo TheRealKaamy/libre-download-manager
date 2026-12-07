@@ -1,7 +1,7 @@
 //! HTTP protocol helpers: Content-Range, Content-Disposition (RFC 6266/8187), entity
 //! tags, digest headers (RFC 9530), and the download identity.
 
-use http::{HeaderMap, StatusCode, header};
+use http::{HeaderMap, HeaderValue, StatusCode, header};
 
 /// Parsed `Content-Range: bytes a-b/total`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +196,22 @@ impl DigestAlgo {
             .find(|a| a.name().eq_ignore_ascii_case(s))
     }
 
+    /// Also the spellings tools print: `SHA256`, `sha256`, `SHA-256`, `SHA1`, `MD5`.
+    pub fn parse_loose(s: &str) -> Option<Self> {
+        let t: String = s
+            .chars()
+            .filter(|c| *c != '-')
+            .collect::<String>()
+            .to_ascii_lowercase();
+        match t.as_str() {
+            "sha256" => Some(Self::Sha256),
+            "sha512" => Some(Self::Sha512),
+            "sha1" | "sha" => Some(Self::Sha1),
+            "md5" => Some(Self::Md5),
+            _ => None,
+        }
+    }
+
     /// Digest length in bytes.
     pub fn bytes(self) -> usize {
         match self {
@@ -308,22 +324,214 @@ pub struct ExpectedDigest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigestOrigin {
     User,
+    /// `Repr-Digest` (RFC 9530): the whole file.
     ReprDigest,
+    /// `Content-Digest` (RFC 9530) on a full response.
     ContentDigest,
+    /// `Digest` (RFC 3230, older; distro mirrors send it when asked).
+    Digest,
+    /// `x-goog-hash` (Google Cloud Storage).
+    GoogHash,
+    /// `Content-MD5` (RFC 1864) on a full response.
+    ContentMd5,
+    /// A checksum file next to the download (`name.sha256`, `SHA256SUMS`).
+    Sidecar,
+}
+
+impl DigestOrigin {
+    /// Came from the server (in any form), not from the user.
+    pub fn is_server(self) -> bool {
+        self != Self::User
+    }
+}
+
+/// The strongest of several `(algorithm, bytes)` candidates (SHA-512, then
+/// SHA-256, SHA-1, MD5), keeping only values of the right length.
+fn strongest(c: impl IntoIterator<Item = (DigestAlgo, Vec<u8>)>) -> Option<(DigestAlgo, Vec<u8>)> {
+    let rank = |a: DigestAlgo| match a {
+        DigestAlgo::Sha512 => 4,
+        DigestAlgo::Sha256 => 3,
+        DigestAlgo::Sha1 => 2,
+        DigestAlgo::Md5 => 1,
+    };
+    c.into_iter()
+        .filter(|(a, v)| v.len() == a.bytes())
+        .max_by_key(|(a, _)| rank(*a))
 }
 
 /// `Repr-Digest` / `Content-Digest` (RFC 9530 structured dictionary):
-/// `sha-256=:BASE64:, sha-512=:...:`. Only sha-256 is used for now.
-pub fn parse_digest_field(v: &str) -> Option<Vec<u8>> {
-    for member in v.split(',') {
+/// `sha-256=:BASE64:, sha-512=:...:`. Only the secure algorithms (SHA-256,
+/// SHA-512) are used, the strongest one present.
+pub fn parse_digest_field(v: &str) -> Option<(DigestAlgo, Vec<u8>)> {
+    strongest(v.split(',').filter_map(|member| {
         let (k, val) = member.trim().split_once('=')?;
-        if k.trim().eq_ignore_ascii_case("sha-256") {
-            let val = val.trim().strip_prefix(':')?.strip_suffix(':')?;
-            let bytes = base64_decode(val)?;
-            return (bytes.len() == 32).then_some(bytes);
+        let algo = match k.trim().to_ascii_lowercase().as_str() {
+            "sha-256" => DigestAlgo::Sha256,
+            "sha-512" => DigestAlgo::Sha512,
+            _ => return None,
+        };
+        let val = val.trim().strip_prefix(':')?.strip_suffix(':')?;
+        Some((algo, base64_decode(val)?))
+    }))
+}
+
+/// `Digest` (RFC 3230): `SHA-256=BASE64, MD5=BASE64` (algorithm names in any case;
+/// `SHA` is SHA-1).
+pub fn parse_legacy_digest(v: &str) -> Option<(DigestAlgo, Vec<u8>)> {
+    strongest(v.split(',').filter_map(|member| {
+        let (k, val) = member.trim().split_once('=')?;
+        let algo = match k.trim().to_ascii_uppercase().as_str() {
+            "SHA-512" => DigestAlgo::Sha512,
+            "SHA-256" => DigestAlgo::Sha256,
+            "SHA" => DigestAlgo::Sha1,
+            "MD5" => DigestAlgo::Md5,
+            _ => return None,
+        };
+        Some((algo, base64_decode(val.trim())?))
+    }))
+}
+
+/// `x-goog-hash: crc32c=BASE64,md5=BASE64` (one header or several): the MD5.
+pub fn parse_goog_hash<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+) -> Option<(DigestAlgo, Vec<u8>)> {
+    strongest(
+        values
+            .into_iter()
+            .flat_map(|v| v.split(','))
+            .filter_map(|member| {
+                let (k, val) = member.trim().split_once('=')?;
+                k.trim()
+                    .eq_ignore_ascii_case("md5")
+                    .then(|| Some((DigestAlgo::Md5, base64_decode(val.trim())?)))?
+            }),
+    )
+}
+
+/// The checksum the server sends for the whole file, from any of the header forms
+/// servers use, the most trustworthy first: `Repr-Digest`, `Digest`, `x-goog-hash`;
+/// and when the response is the whole file (`full`), `Content-Digest` and
+/// `Content-MD5` (they describe the response body only).
+pub fn server_digest(h: &HeaderMap, full: bool) -> Option<ExpectedDigest> {
+    let one = |n: &str| h.get(n).and_then(|v| v.to_str().ok());
+    let found = one("repr-digest")
+        .and_then(parse_digest_field)
+        .map(|d| (d, DigestOrigin::ReprDigest))
+        .or_else(|| {
+            one("digest")
+                .and_then(parse_legacy_digest)
+                .map(|d| (d, DigestOrigin::Digest))
+        })
+        .or_else(|| {
+            parse_goog_hash(
+                h.get_all("x-goog-hash")
+                    .iter()
+                    .filter_map(|v| v.to_str().ok()),
+            )
+            .map(|d| (d, DigestOrigin::GoogHash))
+        })
+        .or_else(|| {
+            full.then(|| one("content-digest").and_then(parse_digest_field))
+                .flatten()
+                .map(|d| (d, DigestOrigin::ContentDigest))
+        })
+        .or_else(|| {
+            full.then(|| {
+                one("content-md5")
+                    .and_then(base64_decode)
+                    .map(|v| (DigestAlgo::Md5, v))
+                    .filter(|(a, v)| v.len() == a.bytes())
+            })
+            .flatten()
+            .map(|d| (d, DigestOrigin::ContentMd5))
+        })?;
+    let ((algo, value), origin) = found;
+    Some(ExpectedDigest {
+        algo,
+        value,
+        origin,
+    })
+}
+
+/// Ask the server to include a checksum (RFC 9530 `Want-Repr-Digest`, RFC 3230
+/// `Want-Digest`); servers that don't know these headers ignore them.
+pub fn want_digest_headers(h: &mut HeaderMap) {
+    h.insert(
+        header::HeaderName::from_static("want-repr-digest"),
+        HeaderValue::from_static("sha-512=9, sha-256=10"),
+    );
+    h.insert(
+        header::HeaderName::from_static("want-digest"),
+        HeaderValue::from_static("sha-512;q=0.9, sha-256;q=1, md5;q=0.1"),
+    );
+}
+
+/// The checksum for `name` in the text of a checksum file. Understands GNU
+/// (`HEX  name`, `HEX *name`), BSD (`SHA256 (name) = HEX`), Windows PowerShell
+/// `Get-FileHash` tables (`SHA256  HEX  C:\\dir\\name`), CRLF line ends, a UTF-8
+/// BOM, upper-case hex and `/` or `\\` paths; names match exactly, else ignoring
+/// case (Windows servers do). A lone `HEX` counts only when `single` (a file named
+/// after the download, such as `name.sha256`).
+pub fn find_in_checksum_file(
+    text: &str,
+    name: &str,
+    single: bool,
+) -> Option<(DigestAlgo, Vec<u8>)> {
+    let algo_of = |hex: &str| {
+        DigestAlgo::for_len(hex.len() / 2)
+            .filter(|_| hex.len().is_multiple_of(2) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let base = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).trim().to_string();
+    let text = text.trim_start_matches('\u{feff}');
+    // (algorithm, hex, name as written); `None` name = a lone checksum.
+    let mut entries: Vec<(DigestAlgo, String, Option<String>)> = Vec::new();
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        // BSD: ALGO (name) = HEX
+        if let Some((left, hex)) = line.rsplit_once(" = ")
+            && let Some(n) = left.split_once(" (").and_then(|(_, r)| r.strip_suffix(')'))
+        {
+            if let Some(a) = algo_of(hex.trim()) {
+                entries.push((a, hex.trim().to_string(), Some(base(n))));
+            }
+            continue;
         }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        // PowerShell: ALGO HEX PATH (the path may hold spaces)
+        if words.len() >= 3
+            && DigestAlgo::parse_loose(words[0]).is_some()
+            && let Some(a) = algo_of(words[1])
+        {
+            let path = line
+                .split_once(words[1])
+                .map_or("", |(_, rest)| rest.trim());
+            entries.push((a, words[1].to_string(), Some(base(path))));
+            continue;
+        }
+        // GNU: HEX  name / HEX *name / HEX
+        let Some(&hex) = words.first() else { continue };
+        let Some(a) = algo_of(hex) else { continue };
+        let rest = line[hex.len()..].trim().trim_start_matches('*');
+        entries.push((a, hex.to_string(), (!rest.is_empty()).then(|| base(rest))));
     }
-    None
+    let pick = |e: &(DigestAlgo, String, Option<String>)| hex_decode(&e.1).map(|v| (e.0, v));
+    entries
+        .iter()
+        .find(|e| e.2.as_deref() == Some(name))
+        .or_else(|| {
+            entries
+                .iter()
+                .find(|e| e.2.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        })
+        .or_else(|| {
+            single
+                .then(|| entries.iter().find(|e| e.2.is_none()))
+                .flatten()
+        })
+        .and_then(pick)
 }
 
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
@@ -520,6 +728,123 @@ pub fn filename_from_url(url: &url::Url) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    fn b64(v: &[u8]) -> String {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for c in v.chunks(3) {
+            let n = (u32::from(c[0]) << 16)
+                | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*c.get(2).unwrap_or(&0));
+            for k in 0..4 {
+                if k <= c.len() {
+                    out.push(A[((n >> (18 - 6 * k)) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn server_checksums_in_every_header_form() {
+        let s256 = [7u8; 32];
+        let s512 = [9u8; 64];
+        let md5 = [3u8; 16];
+        let mut h = HeaderMap::new();
+        // RFC 9530: the strongest secure one; md5 is ignored there.
+        h.insert(
+            "repr-digest",
+            format!(
+                "md5=:{}:, sha-256=:{}:, sha-512=:{}:",
+                b64(&md5),
+                b64(&s256),
+                b64(&s512)
+            )
+            .parse()
+            .unwrap(),
+        );
+        let d = server_digest(&h, false).unwrap();
+        assert_eq!(
+            (d.algo, d.origin),
+            (DigestAlgo::Sha512, DigestOrigin::ReprDigest)
+        );
+        assert_eq!(d.value, s512);
+        // RFC 3230 Digest, any case.
+        let mut h = HeaderMap::new();
+        h.insert(
+            "digest",
+            format!("md5={}, sha-256={}", b64(&md5), b64(&s256))
+                .parse()
+                .unwrap(),
+        );
+        let d = server_digest(&h, false).unwrap();
+        assert_eq!(
+            (d.algo, d.origin),
+            (DigestAlgo::Sha256, DigestOrigin::Digest)
+        );
+        // Google Cloud Storage: two headers, the MD5.
+        let mut h = HeaderMap::new();
+        h.append("x-goog-hash", "crc32c=n03x6A==".parse().unwrap());
+        h.append("x-goog-hash", format!("md5={}", b64(&md5)).parse().unwrap());
+        let d = server_digest(&h, false).unwrap();
+        assert_eq!(
+            (d.algo, d.origin, d.value),
+            (DigestAlgo::Md5, DigestOrigin::GoogHash, md5.to_vec())
+        );
+        // Body checksums count only for a full response.
+        let mut h = HeaderMap::new();
+        h.insert("content-md5", b64(&md5).parse().unwrap());
+        assert!(server_digest(&h, false).is_none());
+        assert_eq!(
+            server_digest(&h, true).unwrap().origin,
+            DigestOrigin::ContentMd5
+        );
+        // A value of the wrong length is not a checksum.
+        let mut h = HeaderMap::new();
+        h.insert("digest", format!("SHA-256={}", b64(&md5)).parse().unwrap());
+        assert!(server_digest(&h, true).is_none());
+    }
+
+    #[test]
+    fn checksum_files_from_linux_bsd_and_windows_tools() {
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let want = |hex: &str| Some((DigestAlgo::Sha256, hex_decode(hex).unwrap()));
+        // GNU sha256sum, binary-mode star, matched by name.
+        let gnu = format!("{a}  other.iso\n{b} *x.iso\n");
+        assert_eq!(find_in_checksum_file(&gnu, "x.iso", false), want(&b));
+        assert_eq!(find_in_checksum_file(&gnu, "none.iso", false), None);
+        // BSD / macOS shasum --tag.
+        let bsd = format!("SHA256 (other.iso) = {a}\nSHA256 (x.iso) = {b}\n");
+        assert_eq!(find_in_checksum_file(&bsd, "x.iso", false), want(&b));
+        // Windows: BOM, CRLF, upper case, backslash paths, case-insensitive names.
+        let win = format!(
+            "\u{feff}{} *dist\\other.iso\r\n{} *dist\\X.ISO\r\n",
+            a.to_uppercase(),
+            b.to_uppercase()
+        );
+        assert_eq!(find_in_checksum_file(&win, "x.iso", false), want(&b));
+        // PowerShell Get-FileHash table, a path with spaces.
+        let ps = format!(
+            "\r\nAlgorithm       Hash  Path\r\n---------       ----  ----\r\n\
+             SHA256          {}  C:\\Users\\me\\My Downloads\\x.iso\r\n",
+            b.to_uppercase()
+        );
+        assert_eq!(find_in_checksum_file(&ps, "x.iso", false), want(&b));
+        // A lone checksum counts only in a file named after the download.
+        let lone = format!("{b}\n");
+        assert_eq!(find_in_checksum_file(&lone, "x.iso", true), want(&b));
+        assert_eq!(find_in_checksum_file(&lone, "x.iso", false), None);
+        // MD5 and SHA-512 by length.
+        let m = "c".repeat(32);
+        assert_eq!(
+            find_in_checksum_file(&format!("{m}  x.iso"), "x.iso", false).map(|x| x.0),
+            Some(DigestAlgo::Md5)
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -666,8 +991,9 @@ mod tests {
         let d = [7u8; 32];
         let b64 = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
         assert_eq!(
+            // A SHA-512 of the wrong length is skipped; the SHA-256 is used.
             parse_digest_field(&format!("sha-512=:AA==:, sha-256=:{b64}:")),
-            Some(d.to_vec())
+            Some((DigestAlgo::Sha256, d.to_vec()))
         );
         assert_eq!(hex_decode(&hex_encode(&d)), Some(d.to_vec()));
         assert_eq!(hex_decode("zz"), None);

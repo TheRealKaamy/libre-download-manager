@@ -289,6 +289,17 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.key_press(Key::Enter);
             h.run();
         }),
+        ("tip-file-info-checksum", |h| {
+            type_url(
+                h,
+                "https://mirror.example.org/withsum/distro-24.04-desktop-amd64.iso",
+            );
+            h.key_press(Key::Enter);
+            h.run();
+            h.get_by_label_contains("Info: The server sent this checksum")
+                .hover();
+            h.run_steps(30);
+        }),
         ("dlg-duplicate", |h| {
             type_url(h, "https://example.org/dup.bin");
             h.key_press(Key::Enter);

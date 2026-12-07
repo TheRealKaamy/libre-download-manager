@@ -31,6 +31,8 @@ httpdate.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# MD5 checksums for the checksum headers and files (already in the workspace).
+md-5.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 # binary only

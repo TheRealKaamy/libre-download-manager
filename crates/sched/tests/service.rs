@@ -348,3 +348,53 @@ async fn resumed_bytes_are_not_counted_against_the_limit_again() {
     assert_eq!(status(&c, id), ItemStatus::Completed);
     remove_tree_within(&dir, &std::env::temp_dir(), "rdm-sched-").unwrap();
 }
+
+/// A checksum the server sent is recorded (with where it came from) once the file
+/// matched it. When the file changes on the server, a sync downloads it again and
+/// checks it against the server's *new* checksum: the stored one is only a record,
+/// never used as if the user had typed it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_servers_checksum_is_recorded_and_a_changed_file_is_checked_against_the_new_one() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("sync-sum");
+    let c = Arc::new(Catalog::open_in_memory().unwrap());
+    let id = add(
+        &c,
+        "sync",
+        srv.url("/file/ss.bin?size=512KiB&seed=4&digest=1"),
+        &dir,
+    );
+    let s = run(&c, "sync", RunOptions::default(), None).await;
+    assert_eq!(s.completed, vec![id]);
+    let it = c.item(id).unwrap().unwrap();
+    let v0 = rdm_core::proto::stored_checksum(
+        rdm_core::proto::DigestAlgo::Sha256,
+        &rdm_testsrv::content::sha256(512 << 10, 4, 0),
+    );
+    assert_eq!(it.checksum.as_deref(), Some(v0.as_str()));
+    assert_eq!(it.checksum_source.as_deref(), Some("server"));
+    assert_eq!(it.verified, Some(true));
+
+    srv.bump("ss.bin");
+    let s = run(&c, "sync", RunOptions::default(), None).await;
+    assert_eq!(s.completed, vec![id], "{s:?}");
+    let it = c.item(id).unwrap().unwrap();
+    let v1 = rdm_core::proto::stored_checksum(
+        rdm_core::proto::DigestAlgo::Sha256,
+        &rdm_testsrv::content::sha256(512 << 10, 4, 1),
+    );
+    assert_eq!(
+        it.checksum.as_deref(),
+        Some(v1.as_str()),
+        "the new checksum"
+    );
+    assert_eq!(it.verified, Some(true));
+
+    // A checksum the user sets is theirs: a later server checksum doesn't replace it.
+    c.set_item_checksum(id, Some(&v1)).unwrap();
+    c.set_item_server_checksum(id, &v0, "server").unwrap();
+    let it = c.item(id).unwrap().unwrap();
+    assert_eq!(it.checksum.as_deref(), Some(v1.as_str()));
+    assert_eq!(it.checksum_source, None);
+    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-sched-").unwrap();
+}

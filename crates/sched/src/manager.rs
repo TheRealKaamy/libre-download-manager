@@ -23,6 +23,7 @@ use rdm_core::download::{
 };
 use rdm_core::journal::{Journal, JournalError, RecordState};
 use rdm_core::limit::Limiter;
+use rdm_core::proto::DigestOrigin;
 use tokio::sync::{Semaphore, broadcast, watch};
 use tracing::{debug, info, warn};
 use url::Url;
@@ -331,8 +332,9 @@ impl Manager {
 
         let me = self.clone();
         let id = it.id;
-        // The checksum this run checks the file against.
-        let checked = it.checksum.clone();
+        // The user's checksum this run checks the file against (a stored server
+        // checksum is only a record of an earlier check).
+        let checked = it.checksum.clone().filter(|_| it.checksum_source.is_none());
         let _ = self.events.send(ManagerEvent::Started { id, origin });
         tokio::spawn(async move {
             // One run per item at a time: wait until the run we replace has ended
@@ -396,7 +398,16 @@ impl Manager {
             warn!(item = it.id, %e, "could not record download start");
         }
         let _ = self.events.send(ManagerEvent::Active { id: it.id });
-        let done = run_item(it, kind, policy, self.journal.clone(), progress, stop).await;
+        let done = run_item(
+            it,
+            kind,
+            policy,
+            self.journal.clone(),
+            self.catalog.clone(),
+            progress,
+            stop,
+        )
+        .await;
         drop(permit);
         done
     }
@@ -491,14 +502,17 @@ pub fn classify(e: &DownloadError) -> ItemOutcome {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_item(
     it: Item,
     kind: QueueKind,
     mut policy: Policy,
     journal: Arc<dyn Journal>,
+    catalog: Arc<Catalog>,
     progress: watch::Sender<DownloadView>,
     stop: watch::Receiver<bool>,
 ) -> Done {
+    let id = it.id;
     let url = match Url::parse(&it.url) {
         Ok(u) => u,
         Err(e) => return Done::Finished(ItemOutcome::Permanent, Some(format!("invalid URL: {e}"))),
@@ -539,13 +553,29 @@ async fn run_item(
         dest_dir: PathBuf::from(&it.dest_dir),
         file_name,
         headers: it.headers.clone(),
+        // Only the user's own checksum: one the server gave last time is found
+        // again from the server (the file may have changed since, e.g. a sync).
         expected_digest: it
             .checksum
             .as_deref()
+            .filter(|_| it.checksum_source.is_none())
             .and_then(rdm_core::proto::parse_stored_checksum),
     };
     match download::run(req, policy, journal, progress, stop).await {
-        Ok(Outcome::Completed(_)) => Done::Finished(ItemOutcome::Completed, None),
+        Ok(Outcome::Completed(c)) => {
+            // The file matched a checksum the server offered: keep it on record.
+            if let Some(d) = c.digest.filter(|d| d.origin.is_server()) {
+                let source = match d.origin {
+                    DigestOrigin::Sidecar => "checksum-file",
+                    _ => "server",
+                };
+                let stored = rdm_core::proto::stored_checksum(d.algo, &d.value);
+                if let Err(e) = catalog.set_item_server_checksum(id, &stored, source) {
+                    warn!(item = id, %e, "could not record the server's checksum");
+                }
+            }
+            Done::Finished(ItemOutcome::Completed, None)
+        }
         Ok(Outcome::Paused { .. }) => Done::Finished(ItemOutcome::Paused, None),
         Err(e) => {
             debug!(item = it.id, %e, "download failed");

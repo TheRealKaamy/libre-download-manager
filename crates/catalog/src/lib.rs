@@ -20,7 +20,7 @@ pub mod queues;
 pub mod rules;
 
 /// Current schema version (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 const MIGRATIONS: &[&str] = &[
     // v1
@@ -156,6 +156,12 @@ const MIGRATIONS: &[&str] = &[
     ) WITHOUT ROWID;
     CREATE INDEX batch_items_item ON batch_items(item_id);
     "#,
+    // v7 (additive): where an item's checksum came from. NULL: the user typed or
+    // pasted it; "server": the server's headers; "checksum-file": a checksum file
+    // next to the download. Server checksums are stored once the file matched them.
+    r#"
+    ALTER TABLE items ADD COLUMN checksum_source TEXT;
+    "#,
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -236,6 +242,10 @@ fn origin_str(o: DigestOrigin) -> &'static str {
         DigestOrigin::User => "user",
         DigestOrigin::ReprDigest => "repr-digest",
         DigestOrigin::ContentDigest => "content-digest",
+        DigestOrigin::Digest => "digest",
+        DigestOrigin::GoogHash => "x-goog-hash",
+        DigestOrigin::ContentMd5 => "content-md5",
+        DigestOrigin::Sidecar => "checksum-file",
     }
 }
 
@@ -243,6 +253,10 @@ fn parse_origin(s: &str) -> DigestOrigin {
     match s {
         "repr-digest" => DigestOrigin::ReprDigest,
         "content-digest" => DigestOrigin::ContentDigest,
+        "digest" => DigestOrigin::Digest,
+        "x-goog-hash" => DigestOrigin::GoogHash,
+        "content-md5" => DigestOrigin::ContentMd5,
+        "checksum-file" => DigestOrigin::Sidecar,
         _ => DigestOrigin::User,
     }
 }

@@ -30,7 +30,8 @@ pub const QUOTA_KEY: &str = "quota";
 pub const KEEP_AWAKE_KEY: &str = "downloads.keep_awake";
 
 /// Keys the window reads when it opens.
-pub const LOADED_KEYS: [&str; 9] = [
+pub const LOADED_KEYS: [&str; 10] = [
+    rdm_ipc::api::CHECKSUM_FILES_KEY,
     BROWSER_CAPTURE_KEY,
     BROWSER_TYPES_KEY,
     BROWSER_SKIP_SITES_KEY,
@@ -74,6 +75,8 @@ pub struct OptionsWin {
     pub quota_hours: u32,
     pub keep_awake: bool,
     pub clipboard: bool,
+    /// Look for a checksum file next to each download (off by default).
+    pub checksum_files: bool,
     /// The global speed limit: amount in `speed_unit`s (0 is KB/s, 1 is MB/s).
     pub speed_on: bool,
     pub speed_amount: u32,
@@ -110,6 +113,7 @@ impl OptionsWin {
             quota_hours: 24,
             keep_awake: true,
             clipboard: true,
+            checksum_files: false,
             speed_on: false,
             speed_amount: 1,
             speed_unit: 1,
@@ -152,6 +156,11 @@ impl OptionsWin {
             KEEP_AWAKE_KEY => {
                 if let Some(b) = v.as_bool() {
                     self.keep_awake = b;
+                }
+            }
+            rdm_ipc::api::CHECKSUM_FILES_KEY => {
+                if let Some(b) = v.as_bool() {
+                    self.checksum_files = b;
                 }
             }
             BROWSER_CAPTURE_KEY => {
@@ -521,6 +530,26 @@ impl RdmApp {
             })
             .inner;
         let clipboard = o.clipboard;
+        let sums_changed = ui
+            .horizontal(|ui| {
+                let c = controls::checkbox(
+                    ui,
+                    &mut o.checksum_files,
+                    "Look for a checksum file next to each download",
+                )
+                .changed();
+                form::info(
+                    ui,
+                    "Many sites put a small file with the checksum next to a download, \
+                     like file.iso.sha256 or SHA256SUMS. When the server doesn't send a \
+                     checksum itself, rdm looks for such a file and uses it to check \
+                     that the download is complete and not damaged.\n\n\
+                     This makes a few small extra requests for each download.",
+                );
+                c
+            })
+            .inner;
+        let checksum_files = o.checksum_files;
         let dir = o.default_dir.trim().to_string();
         ui.add_space(theme::SP3);
         form::group(ui, "Windows");
@@ -582,6 +611,12 @@ impl RdmApp {
         }
         if awake_changed {
             self.set(KEEP_AWAKE_KEY, serde_json::json!(keep_awake));
+        }
+        if sums_changed {
+            self.set(
+                rdm_ipc::api::CHECKSUM_FILES_KEY,
+                serde_json::json!(checksum_files),
+            );
         }
         if clip_changed {
             self.set(

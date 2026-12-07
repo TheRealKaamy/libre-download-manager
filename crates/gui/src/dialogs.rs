@@ -88,6 +88,9 @@ pub struct FileInfo {
     pub dest_dir: String,
     pub description: String,
     pub checksum: String,
+    /// The checksum the server offered (hex) and from where, filled into
+    /// `checksum`; left unchanged, the engine finds it again itself.
+    pub server_checksum: Option<(String, String)>,
     pub remember_folder: bool,
     pub queue: Option<QueueId>,
     pub browser: Option<BrowserContext>,
@@ -119,6 +122,13 @@ impl FileInfo {
                 })
             })
             .unwrap_or_else(|| "download".into());
+        let server_checksum = probe.as_ref().and_then(|p| {
+            let c = p.checksum.as_deref()?;
+            Some((
+                form::checksum_hex(c).to_string(),
+                p.checksum_source.clone().unwrap_or_else(|| "server".into()),
+            ))
+        });
         Self {
             source: a.url.trim().to_string(),
             referer: Some(a.referer.trim().to_string()).filter(|r| !r.is_empty()),
@@ -131,7 +141,11 @@ impl FileInfo {
             probe,
             name,
             description: String::new(),
-            checksum: String::new(),
+            checksum: server_checksum
+                .as_ref()
+                .map(|(h, _)| h.clone())
+                .unwrap_or_default(),
+            server_checksum,
             remember_folder: false,
             queue: a.queue,
             busy: false,
@@ -139,6 +153,13 @@ impl FileInfo {
             picking: None,
             focused: false,
         }
+    }
+
+    /// The checksum field still holds the server's checksum.
+    fn is_server_checksum(&self) -> bool {
+        self.server_checksum
+            .as_ref()
+            .is_some_and(|(h, _)| self.checksum.trim().eq_ignore_ascii_case(h))
     }
 
     fn request(&self, start: bool) -> AddRequest {
@@ -152,7 +173,10 @@ impl FileInfo {
             queue: if start { None } else { self.queue },
             start,
             on_duplicate: None,
-            checksum: Some(self.checksum.trim().to_string()).filter(|c| !c.is_empty()),
+            // The server's own checksum, unchanged, isn't sent as the user's: the
+            // engine reads it from the server again and records where it came from.
+            checksum: Some(self.checksum.trim().to_string())
+                .filter(|c| !c.is_empty() && !self.is_server_checksum()),
             cookies: self.browser.as_ref().and_then(|b| b.cookies.clone()),
             user_agent: self.browser.as_ref().and_then(|b| b.user_agent.clone()),
         }
@@ -807,13 +831,20 @@ impl RdmApp {
                 &mut f.description,
                 "optional",
             );
+            let sum_info = f
+                .server_checksum
+                .as_ref()
+                .filter(|_| f.is_server_checksum())
+                .map_or(form::CHECKSUM_INFO, |(_, src)| {
+                    form::server_checksum_info(src)
+                });
             form::field_info_row(
                 ui,
                 "Checksum",
                 egui::Id::new("fi-sum"),
                 &mut f.checksum,
                 "optional",
-                form::CHECKSUM_INFO,
+                sum_info,
             );
             controls::row(ui, "Later into", |ui| {
                 let cur = f
@@ -1337,13 +1368,23 @@ impl RdmApp {
                 &mut pr.description,
                 "optional",
             );
+            let pr_info = it
+                .checksum_source
+                .as_deref()
+                .filter(|_| {
+                    it.checksum
+                        .as_deref()
+                        .map(form::checksum_hex)
+                        .is_some_and(|h| pr.checksum.trim().eq_ignore_ascii_case(h))
+                })
+                .map_or(form::CHECKSUM_INFO, form::server_checksum_info);
             form::field_info_row(
                 ui,
                 "Checksum",
                 egui::Id::new("pr-sum"),
                 &mut pr.checksum,
                 "optional",
-                form::CHECKSUM_INFO,
+                pr_info,
             );
             controls::row(ui, "Category", |ui| {
                 let cur = pr.category.clone().unwrap_or_else(|| "None".into());

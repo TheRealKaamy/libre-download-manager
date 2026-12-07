@@ -84,6 +84,11 @@ impl Client for Fake {
                 content_type: Some("video/mp4".into()),
                 category: Some("Video".into()),
                 dest_dir: "/home/user/Videos".into(),
+                // Addresses with "withsum" come with the server's SHA-256.
+                checksum: url
+                    .contains("withsum")
+                    .then(|| format!("sha-256:{}", "ab".repeat(32))),
+                checksum_source: url.contains("withsum").then(|| "server".into()),
             })),
             Request::Add(a) if a.url.contains("dup") && a.on_duplicate.is_none() => {
                 Ok(Reply::Added(AddOutcome::Duplicate {
@@ -158,6 +163,7 @@ pub fn item(id: i64, name: &str, status: ItemStatus, added: i64) -> ItemView {
         when_done: None,
         checksum: None,
         verified: None,
+        checksum_source: None,
     }
 }
 

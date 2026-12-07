@@ -61,6 +61,10 @@ pub struct ItemView {
     /// Whether the finished file matched `checksum`; `None`: not checked (yet).
     #[serde(default)]
     pub verified: Option<bool>,
+    /// Where `checksum` came from: `None` = the user; "server" (the server's
+    /// headers) or "checksum-file" (a file next to the download).
+    #[serde(default)]
+    pub checksum_source: Option<String>,
     #[serde(default)]
     pub category: Option<String>,
     #[serde(default)]
@@ -252,6 +256,12 @@ pub struct ProbeView {
     pub category: Option<String>,
     /// Folder the download would go to (category folder or the default).
     pub dest_dir: String,
+    /// A checksum the server offers ("algo:hex"), and from where ("server" or
+    /// "checksum-file").
+    #[serde(default)]
+    pub checksum: Option<String>,
+    #[serde(default)]
+    pub checksum_source: Option<String>,
 }
 
 /// What to do when an added download matches an existing one.
@@ -745,6 +755,10 @@ pub fn split_args(line: &str) -> Vec<String> {
     }
     out
 }
+
+/// Settings key: look for a checksum file next to each download (bool, default
+/// off; `Policy::checksum_files`).
+pub const CHECKSUM_FILES_KEY: &str = "downloads.checksum_files";
 
 /// Settings key: watch the clipboard for download links (bool, default on).
 pub const CLIPBOARD_WATCH_KEY: &str = "clipboard.watch";

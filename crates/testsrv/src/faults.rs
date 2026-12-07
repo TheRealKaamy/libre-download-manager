@@ -196,6 +196,22 @@ faults! {
     keepalive: bool,
     /// `Repr-Digest` header.
     digest: DigestMode,
+    /// How `digest` is sent: `repr` (Repr-Digest sha-256, default), `repr512`
+    /// (sha-256 and sha-512), `legacy` (RFC 3230 `Digest: SHA-256=..., MD5=...`),
+    /// `want` (legacy, only when the request has `Want-Digest`), `goog`
+    /// (`x-goog-hash` md5 + crc32c), `content` (Content-Digest, full responses
+    /// only), `md5` (Content-MD5, full responses only).
+    digest_as: String,
+    /// Serve checksum files for this resource: `own` (`name.sha256`,
+    /// `name.sha512`, `name.md5`), `folder` (`SHA256SUMS`, `SHA512SUMS` next to
+    /// it), `both`. Checksum-file names are 404 otherwise.
+    sums: String,
+    /// The file name listed in `SHA256SUMS` (default: `id`, else `download.bin`).
+    sums_name: String,
+    /// Checksum file layout: `gnu` (default), `bsd`, `lone` (just the hex),
+    /// `ps` (PowerShell Get-FileHash table), `win` (UTF-8 BOM, CRLF, upper-case
+    /// hex, `*` and a backslash path).
+    sums_style: String,
     /// Redirect status for `/redirect/...` (default 302).
     rstatus: u16,
     /// Absolute `Location` for redirects.

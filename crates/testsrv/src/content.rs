@@ -88,6 +88,27 @@ pub fn base64(input: &[u8]) -> String {
     out
 }
 
+/// A digest of the synthetic content: `sha-256`, `sha-512` or `md5`.
+pub fn digest_of(algo: &str, size: u64, seed: u64, version: u64) -> Vec<u8> {
+    fn run<D: sha2::Digest>(size: u64, seed: u64, version: u64) -> Vec<u8> {
+        let mut h = D::new();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut off = 0u64;
+        while off < size {
+            let n = ((size - off) as usize).min(buf.len());
+            fill(seed, version, off, &mut buf[..n]);
+            h.update(&buf[..n]);
+            off += n as u64;
+        }
+        h.finalize().to_vec()
+    }
+    match algo {
+        "sha-512" => run::<sha2::Sha512>(size, seed, version),
+        "md5" => run::<md5::Md5>(size, seed, version),
+        _ => run::<sha2::Sha256>(size, seed, version),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

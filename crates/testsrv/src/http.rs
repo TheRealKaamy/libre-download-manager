@@ -128,7 +128,11 @@ async fn route(req: Request<Incoming>, ctx: ConnCtx, st: Arc<State>) -> Response
         Err(e) => return text(StatusCode::BAD_REQUEST, &e),
     };
     if let Some(name) = path.strip_prefix("/file/") {
-        return serve(&req, ctx, &st, percent_decode(name), faults).await;
+        let name = percent_decode(name);
+        if let Some(r) = checksum_file(&st, &name, &faults) {
+            return r;
+        }
+        return serve(&req, ctx, &st, name, faults).await;
     }
     if let Some(rest) = path.strip_prefix("/redirect/") {
         return redirect(&req, ctx, rest, &query, &faults);
@@ -397,12 +401,50 @@ async fn build(
     if f.keepalive == Some(false) {
         b = b.header(header::CONNECTION, "close");
     }
-    if let Some(mode) = f.digest {
-        let d = match mode {
-            DigestMode::Good => st.digest(size, seed, version),
-            DigestMode::Bad => [0u8; 32],
-        };
-        b = b.header("repr-digest", format!("sha-256=:{}:", content::base64(&d)));
+    // The checksum headers that describe the whole file (see `digest_as`).
+    let digest_as = f.digest_as.as_deref().unwrap_or("repr");
+    let dig = |algo: &str| -> Vec<u8> {
+        match f.digest {
+            Some(DigestMode::Good) if algo == "sha-256" => st.digest(size, seed, version).to_vec(),
+            Some(DigestMode::Good) => content::digest_of(algo, size, seed, version),
+            _ => vec![
+                0u8;
+                if algo == "md5" {
+                    16
+                } else if algo == "sha-512" {
+                    64
+                } else {
+                    32
+                }
+            ],
+        }
+    };
+    if f.digest.is_some() {
+        let b64 = |a: &str| content::base64(&dig(a));
+        match digest_as {
+            "repr" => b = b.header("repr-digest", format!("sha-256=:{}:", b64("sha-256"))),
+            "repr512" => {
+                b = b.header(
+                    "repr-digest",
+                    format!("sha-256=:{}:, sha-512=:{}:", b64("sha-256"), b64("sha-512")),
+                );
+            }
+            "legacy" => {
+                b = b.header(
+                    "digest",
+                    format!("SHA-256={},MD5={}", b64("sha-256"), b64("md5")),
+                );
+            }
+            "want" if get(header::HeaderName::from_static("want-digest")).is_some() => {
+                b = b.header("digest", format!("SHA-256={}", b64("sha-256")));
+            }
+            "goog" => {
+                b = b
+                    .header("x-goog-hash", "crc32c=AAAAAA==")
+                    .header("x-goog-hash", format!("md5={}", b64("md5")));
+            }
+            _ => {}
+        }
     }
 
     // Conditional GET (RFC 9110, section 13): If-None-Match (weak comparison) takes precedence
@@ -513,9 +555,103 @@ async fn build(
         rx,
         len: (!chunked).then_some(len),
     };
+    // Body checksums: only for a full response.
+    if f.digest.is_some() && code == StatusCode::OK {
+        match digest_as {
+            "content" => {
+                b = b.header(
+                    "content-digest",
+                    format!("sha-256=:{}:", content::base64(&dig("sha-256"))),
+                );
+            }
+            "md5" => b = b.header("content-md5", content::base64(&dig("md5"))),
+            _ => {}
+        }
+    }
     b.status(code)
         .body(body.boxed())
         .unwrap_or_else(|_| internal())
+}
+
+/// A checksum file for a resource (`name.sha256`, `SHA256SUMS` and so on), when `name` is
+/// one: the text if the resource's `sums` asks for it, else 404.
+fn checksum_file(st: &State, name: &str, f: &Faults) -> Option<Response<RespBody>> {
+    let (algo, base, own) = if let Some(b) = name.strip_suffix(".sha256") {
+        ("sha-256", b, true)
+    } else if let Some(b) = name.strip_suffix(".sha512") {
+        ("sha-512", b, true)
+    } else if let Some(b) = name.strip_suffix(".md5") {
+        ("md5", b, true)
+    } else if name == "SHA256SUMS" {
+        ("sha-256", "", false)
+    } else if name == "SHA512SUMS" {
+        ("sha-512", "", false)
+    } else {
+        return None;
+    };
+    // Counted under "sums:<name>", so tests can see that nobody asked.
+    st.lock()
+        .keys
+        .entry(format!("sums:{name}"))
+        .or_default()
+        .requests += 1;
+    let wanted = match f.sums.as_deref() {
+        Some("both") => true,
+        Some("own") => own,
+        Some("folder") => !own,
+        _ => false,
+    };
+    if !wanted {
+        return Some(text(StatusCode::NOT_FOUND, "no such checksum file"));
+    }
+    let listed = if own {
+        base.to_string()
+    } else {
+        f.sums_name
+            .clone()
+            .or_else(|| f.id.clone())
+            .unwrap_or_else(|| "download.bin".into())
+    };
+    let key = f.id.clone().unwrap_or_else(|| listed.clone());
+    let (size, seed) = (f.size.unwrap_or(1 << 20), f.seed.unwrap_or(0));
+    let hex = content::hex(&content::digest_of(algo, size, seed, st.version(&key)));
+    // Another file's line first, so a reader must match by name.
+    let decoy = content::hex(&content::digest_of(algo, 1000, seed + 1, 0));
+    let tag = match algo {
+        "sha-512" => "SHA512",
+        "md5" => "MD5",
+        _ => "SHA256",
+    };
+    let body = match f.sums_style.as_deref().unwrap_or("gnu") {
+        "bsd" => format!("{tag} (other.bin) = {decoy}\n{tag} ({listed}) = {hex}\n"),
+        "lone" => format!("{hex}\n"),
+        "ps" => format!(
+            "\u{feff}\r\nAlgorithm       Hash        Path\r\n---------       ----        ----\r\n\
+             {tag}          {}  C:\\Users\\me\\Downloads\\other.bin\r\n\
+             {tag}          {}  C:\\Users\\me\\My Downloads\\{listed}\r\n",
+            decoy.to_uppercase(),
+            hex.to_uppercase()
+        ),
+        "win" => format!(
+            "\u{feff}{} *dist\\other.bin\r\n{} *dist\\{listed}\r\n",
+            decoy.to_uppercase(),
+            hex.to_uppercase()
+        ),
+        _ => format!("{decoy}  other.bin\n{hex}  {listed}\n"),
+    };
+    let body = if own && f.sums_style.as_deref() == Some("lone") {
+        format!("{hex}\n")
+    } else {
+        body
+    };
+    Some(
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CONTENT_LENGTH, body.len())
+            .body(full(Bytes::from(body)))
+            .unwrap_or_else(|_| internal()),
+    )
 }
 
 pub(crate) fn record_sent(st: &State, key: &str, idx: usize, n: u64) {

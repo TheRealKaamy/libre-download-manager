@@ -3572,6 +3572,7 @@ dependencies = [
  "httpdate",
  "hyper",
  "hyper-util",
+ "md-5",
  "rcgen",
  "rustls",
  "serde",

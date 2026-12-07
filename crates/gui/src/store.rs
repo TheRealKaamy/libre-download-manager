@@ -573,6 +573,7 @@ pub(crate) mod tests {
             when_done: None,
             checksum: None,
             verified: None,
+            checksum_source: None,
         }
     }
 

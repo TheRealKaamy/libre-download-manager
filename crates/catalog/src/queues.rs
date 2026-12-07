@@ -80,6 +80,8 @@ pub struct Item {
     pub checksum: Option<String>,
     /// Whether the finished file matched `checksum`; `None`: not checked.
     pub verified: Option<bool>,
+    /// Where `checksum` came from: `None` for the user, else "server" or "checksum-file".
+    pub checksum_source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +131,8 @@ pub struct ItemEdit {
 }
 
 const ITEM_COLS: &str = "id, key, url, dest_dir, file_name, headers_json, description, category, status, \
-                         added_unix, last_try_unix, last_error, overwrite, speed_limit, checksum, verified";
+                         added_unix, last_try_unix, last_error, overwrite, speed_limit, checksum, verified, \
+                         checksum_source";
 
 fn item_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Item, String)> {
     Ok((
@@ -150,6 +153,7 @@ fn item_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Item, String)> {
             speed_limit: r.get::<_, Option<i64>>(13)?.map(|v| v.max(0) as u64),
             checksum: r.get(14)?,
             verified: r.get(15)?,
+            checksum_source: r.get(16)?,
         },
         r.get(5)?,
     ))
@@ -224,12 +228,27 @@ impl Catalog {
         Ok(())
     }
 
-    /// Set or clear an item's checksum ("algo:hex"); it is no longer verified.
+    /// Set or clear an item's checksum ("algo:hex") as the user's; it is no
+    /// longer verified.
     pub fn set_item_checksum(&self, id: i64, checksum: Option<&str>) -> Result<()> {
         let conn = self.lock()?;
         conn.execute(
-            "UPDATE items SET checksum = ?2, verified = NULL WHERE id = ?1",
+            "UPDATE items SET checksum = ?2, verified = NULL, checksum_source = NULL WHERE id = ?1",
             params![id, checksum],
+        )
+        .map_err(st)?;
+        Ok(())
+    }
+
+    /// Record a checksum the server offered ("algo:hex", `source` "server" or
+    /// "checksum-file") that the finished file matched. A checksum the user set
+    /// meanwhile wins: then nothing changes.
+    pub fn set_item_server_checksum(&self, id: i64, checksum: &str, source: &str) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE items SET checksum = ?2, checksum_source = ?3, verified = 1 \
+             WHERE id = ?1 AND (checksum IS NULL OR checksum_source IS NOT NULL)",
+            params![id, checksum, source],
         )
         .map_err(st)?;
         Ok(())

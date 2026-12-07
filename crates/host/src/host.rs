@@ -291,6 +291,12 @@ impl Host {
         if let Ok(Some(n)) = self.catalog.setting::<u32>(MAX_CONNECTIONS_KEY) {
             p.max_connections = n.clamp(1, 32);
         }
+        if let Ok(Some(on)) = self
+            .catalog
+            .setting::<bool>(rdm_ipc::api::CHECKSUM_FILES_KEY)
+        {
+            p.checksum_files = on;
+        }
         p
     }
 
@@ -850,6 +856,16 @@ impl Host {
             resumable: p.resumable,
             content_type: p.content_type,
             category: rules.category,
+            checksum_source: p.digest.as_ref().map(|d| {
+                match d.origin {
+                    rdm_core::proto::DigestOrigin::Sidecar => "checksum-file",
+                    _ => "server",
+                }
+                .to_string()
+            }),
+            checksum: p
+                .digest
+                .map(|d| rdm_core::proto::stored_checksum(d.algo, &d.value)),
         })
     }
 

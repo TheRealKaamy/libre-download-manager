@@ -79,6 +79,7 @@ pub fn item_view(it: &Item, facts: Option<&ItemFacts>, queue: Option<i64>) -> It
         when_done: None,
         checksum: it.checksum.clone(),
         verified: it.verified,
+        checksum_source: it.checksum_source.clone(),
     }
 }
 

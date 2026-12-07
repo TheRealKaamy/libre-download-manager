@@ -246,6 +246,45 @@ fn a_download_from_the_browser_opens_file_info_and_keeps_its_cookies() {
     assert!(add.start);
 }
 
+/// The server's checksum fills File Info's field. Left as it is, it isn't sent
+/// as the user's (the engine reads it from the server again and records where it
+/// came from); a checksum the user pastes over it is sent as theirs.
+#[test]
+fn file_info_fills_in_the_servers_checksum() {
+    let server = "ab".repeat(32);
+    for (edit, expect) in [(None, None), (Some("cd".repeat(32)), Some("cd".repeat(32)))] {
+        let (mut h, f) = harness(three());
+        h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+        h.run();
+        h.query_all_by_role(egui::accesskit::Role::TextInput)
+            .find(|n| n.is_focused())
+            .expect("a focused text field")
+            .type_text("https://example.invalid/withsum/disk.iso");
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        let field = h.get_by_label("Checksum");
+        assert_eq!(field.value().as_deref(), Some(server.as_str()));
+        if let Some(t) = &edit {
+            field.click();
+            h.run();
+            h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+            h.get_by_label("Checksum").type_text(t);
+            h.run();
+        }
+        h.get_by_label("Start download").click();
+        h.run_steps(3);
+        let add = sent(&f)
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Add(a) => Some(a),
+                _ => None,
+            })
+            .expect("an Add request");
+        assert_eq!(add.checksum, expect);
+    }
+}
+
 #[test]
 fn only_visible_rows_are_laid_out() {
     let items = (0..10_000)

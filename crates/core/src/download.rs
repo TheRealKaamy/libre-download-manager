@@ -68,8 +68,11 @@ pub struct Policy {
     pub max_redirects: u32,
     /// Download-level attempts before giving up on transient failures.
     pub max_attempts: u32,
-    /// Explicit consent to restart from zero when the file changed or resuming is
-    /// impossible. Without it, the engine never restarts silently.
+    /// Explicit consent to restart from zero when the file changed on the server
+    /// (the partial data might still be wanted, e.g. to refresh the address).
+    /// Without it, a changed file stops with `FileChanged`. A download whose server
+    /// can't resume at all starts over without asking: its partial data can never
+    /// be used.
     pub restart_if_changed: bool,
     /// Resume when validators changed but the overlap sample matches.
     pub trust_sample: bool,
@@ -80,6 +83,10 @@ pub struct Policy {
     /// Compute SHA-256 even without an expected digest (costs a full read on huge
     /// files unless the hash frontier keeps up during the download).
     pub compute_sha256: bool,
+    /// When the server's headers carry no checksum, look for a checksum file next
+    /// to the download (`name.sha256`, `name.sha512`, `name.md5`, `SHA256SUMS`,
+    /// `SHA512SUMS`): a few small extra requests, so off by default.
+    pub checksum_files: bool,
     pub http: HttpConfig,
     /// Speed limit shared by this download's connections. It can change while
     /// the download runs. Default: unlimited.
@@ -103,6 +110,7 @@ impl Default for Policy {
             overwrite: false,
             user_agent: concat!("rdm/", env!("CARGO_PKG_VERSION")).to_string(),
             buffer_size: 1 << 20,
+            checksum_files: false,
             limiter: Limiter::default(),
             compute_sha256: false,
             http: HttpConfig::default(),
@@ -131,6 +139,8 @@ pub struct Completed {
     pub verified: bool,
     /// This run resumed earlier progress.
     pub resumed: bool,
+    /// The checksum the file was checked against (and matched), with its origin.
+    pub digest: Option<ExpectedDigest>,
 }
 
 /// Why a download stopped. `Display` is user-facing.
@@ -425,6 +435,7 @@ async fn attempt_once(
                     sha256: sha,
                     verified: rec.expected_digest.is_some(),
                     resumed: true,
+                    digest: rec.expected_digest.clone(),
                 }));
             }
             RecordState::Finalizing if !rec.part_path.exists() && rec.dest_path.exists() => {
@@ -671,6 +682,9 @@ pub struct ProbeInfo {
     pub total: Option<u64>,
     pub resumable: bool,
     pub content_type: Option<String>,
+    /// The checksum the server offers for the file (headers, or a checksum file
+    /// when `Policy::checksum_files`).
+    pub digest: Option<ExpectedDigest>,
 }
 
 /// Send the same probe a download starts with, read the headers and
@@ -691,12 +705,22 @@ pub async fn probe(
     };
     let mut h = base_headers(&req, policy);
     h.insert(header::RANGE, HeaderValue::from_static("bytes=0-"));
+    proto::want_digest_headers(&mut h);
     let mut opened = open(&transport, url, &h, policy.max_redirects).await?;
     opened.conn.abandon();
     let identity = Identity::from_response(opened.head.status, &opened.head.headers);
     let (total, resumable) = classify_probe(&opened.head, &identity)?;
+    let file_name = suggested_name(&identity, &opened.final_url);
+    let server_name = proto::filename_from_url(&opened.final_url);
+    let names: Vec<&str> = server_name
+        .iter()
+        .map(String::as_str)
+        .chain([file_name.as_str()])
+        .collect();
+    let digest = expected_digest(&req, &opened, &names, &transport, policy).await;
     Ok(ProbeInfo {
-        file_name: suggested_name(&identity, &opened.final_url),
+        digest,
+        file_name,
         final_url: opened.final_url,
         total,
         resumable,
@@ -727,36 +751,103 @@ fn user_digest(req: &DownloadRequest) -> Option<ExpectedDigest> {
         })
 }
 
-fn expected_digest(req: &DownloadRequest, head: &ResponseHead) -> Option<ExpectedDigest> {
+/// The checksum to check the file against: the user's, else the server's (any
+/// header form; `proto::server_digest`), else, when `Policy::checksum_files`, one
+/// from a checksum file next to the download.
+async fn expected_digest(
+    req: &DownloadRequest,
+    opened: &Opened,
+    names: &[&str],
+    transport: &HttpTransport,
+    policy: &Policy,
+) -> Option<ExpectedDigest> {
     if let Some(d) = user_digest(req) {
         return Some(d);
     }
-    if let Some(v) = head
-        .headers
-        .get("repr-digest")
-        .and_then(|v| v.to_str().ok())
-        .and_then(proto::parse_digest_field)
-    {
-        return Some(ExpectedDigest {
-            algo: DigestAlgo::Sha256,
-            value: v,
-            origin: DigestOrigin::ReprDigest,
-        });
+    let head = &opened.head;
+    if let Some(d) = proto::server_digest(&head.headers, head.status == StatusCode::OK) {
+        return Some(d);
     }
-    if head.status == StatusCode::OK
-        && let Some(v) = head
-            .headers
-            .get("content-digest")
-            .and_then(|v| v.to_str().ok())
-            .and_then(proto::parse_digest_field)
-    {
-        return Some(ExpectedDigest {
-            algo: DigestAlgo::Sha256,
-            value: v,
-            origin: DigestOrigin::ContentDigest,
-        });
+    if policy.checksum_files {
+        return sidecar_digest(
+            transport,
+            &opened.final_url,
+            names,
+            &base_headers(req, policy),
+        )
+        .await;
     }
     None
+}
+
+/// Largest checksum file read (distro `SHA256SUMS` files are a few KiB).
+const SIDECAR_MAX: usize = 1 << 20;
+
+/// Look for a checksum file next to `url` that lists one of `names`: the
+/// download's own (`name.sha256`, `name.sha512`, `name.md5`), then the folder's
+/// (`SHA256SUMS`, `SHA512SUMS`). The query string is kept (signed addresses often
+/// need it). Each try is short and failures are ignored: it is only a bonus.
+async fn sidecar_digest(
+    transport: &HttpTransport,
+    url: &Url,
+    names: &[&str],
+    headers: &HeaderMap,
+) -> Option<ExpectedDigest> {
+    let own: Vec<(Url, bool)> = ["sha256", "sha512", "md5"]
+        .iter()
+        .map(|ext| {
+            let mut u = url.clone();
+            u.set_path(&format!("{}.{ext}", url.path()));
+            (u, true)
+        })
+        .chain(["SHA256SUMS", "SHA512SUMS"].iter().filter_map(|f| {
+            let u = url.join(f).ok()?;
+            let mut u = u;
+            u.set_query(url.query());
+            Some((u, false))
+        }))
+        .collect();
+    for (u, single) in own {
+        let fetched = timeout(Duration::from_secs(5), fetch_text(transport, &u, headers)).await;
+        let Ok(Some(text)) = fetched else { continue };
+        for name in names {
+            if let Some((algo, value)) = proto::find_in_checksum_file(&text, name, single) {
+                info!(url = %u, algo = algo.name(), "checksum file found");
+                return Some(ExpectedDigest {
+                    algo,
+                    value,
+                    origin: DigestOrigin::Sidecar,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// GET a small text file: 200 only, at most [`SIDECAR_MAX`] bytes, not HTML.
+async fn fetch_text(transport: &HttpTransport, url: &Url, headers: &HeaderMap) -> Option<String> {
+    let mut opened = open(transport, url, headers, 3).await.ok()?;
+    let head = &opened.head;
+    let html = head
+        .header(header::CONTENT_TYPE)
+        .is_some_and(|t| t.to_ascii_lowercase().contains("html"));
+    let too_big = head
+        .header(header::CONTENT_LENGTH)
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .is_some_and(|n| n > SIDECAR_MAX);
+    if head.status != StatusCode::OK || html || too_big {
+        opened.conn.abandon();
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Ok(Some(c)) = opened.conn.chunk().await {
+        body.extend_from_slice(&c);
+        if body.len() > SIDECAR_MAX {
+            opened.conn.abandon();
+            return None;
+        }
+    }
+    Some(String::from_utf8_lossy(&body).into_owned())
 }
 
 // ---------------------------------------------------------------------------
@@ -774,6 +865,7 @@ async fn fresh(
     let headers = base_headers(req, policy);
     let mut probe_headers = headers.clone();
     probe_headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-"));
+    proto::want_digest_headers(&mut probe_headers);
     // Nothing exists yet, so a stop while connecting simply ends the attempt.
     let opened = tokio::select! {
         r = open(transport, &req.url, &probe_headers, policy.max_redirects) => r?,
@@ -798,6 +890,13 @@ async fn fresh(
         storage::unique_path(&req.dest_dir, &name)
     };
     let part_path = storage::part_path_for(&dest);
+    let server_name = proto::filename_from_url(&opened.final_url);
+    let names: Vec<&str> = server_name
+        .iter()
+        .map(String::as_str)
+        .chain([name.as_str()])
+        .collect();
+    let digest = expected_digest(req, &opened, &names, transport, policy).await;
     progress.send_modify(|v| {
         v.file_name = Some(name.clone());
         v.total = total;
@@ -817,7 +916,7 @@ async fn fresh(
         dest_path: dest.clone(),
         resumable,
         identity: identity.clone(),
-        expected_digest: expected_digest(req, head),
+        expected_digest: digest,
         actual_sha256: None,
         segments: total
             .filter(|t| *t > 0)
@@ -1324,6 +1423,7 @@ async fn finish(
         sha256: sha,
         verified,
         resumed,
+        digest: rec.expected_digest.clone().filter(|_| verified),
     }))
 }
 
