@@ -58,7 +58,8 @@ pub struct DownloadRequest {
 pub struct Policy {
     /// Cap on connections (the user setting).
     pub max_connections: u32,
-    /// Adaptive target (default) vs fixed at the cap.
+    /// Adjust the connection count as the download goes (default), or keep it
+    /// fixed at the cap.
     pub adaptive: bool,
     pub alloc: AllocConfig,
     pub drain_max: u64,
@@ -69,7 +70,7 @@ pub struct Policy {
     /// Download-level attempts before giving up on transient failures.
     pub max_attempts: u32,
     /// Explicit consent to restart from zero when the file changed on the server
-    /// (the partial data might still be wanted, e.g. to refresh the address).
+    /// (the partial data might still be wanted, for example to refresh the address).
     /// Without it, a changed file stops with `FileChanged`. A download whose server
     /// can't resume at all starts over without asking: its partial data can never
     /// be used.
@@ -2145,7 +2146,7 @@ async fn engine(
                                     let epx = &mut endpoints[ep];
                                     epx.fails += 1;
                                     if epx.ok == 0 {
-                                        // Never worked (e.g. an IPv6 address the server doesn't
+                                        // Never worked (like an IPv6 address the server doesn't
                                         // listen on): a dead endpoint, not a throttling host.
                                         epx.quarantined_until = Some(Instant::now() + Duration::from_secs(300));
                                         delay = Duration::ZERO;
@@ -2206,9 +2207,9 @@ async fn engine(
                         i.bytes_at_first = i.last_bytes;
                     }
                     i.last_bytes = b;
-                    // Plain average for the first 3 s, then a moving average over
-                    // about 3 s. A moving average that starts at 0 makes new connections look slow,
-                    // which skews splits and triggers needless endgame races.
+                    // Plain average for the first 3 s, then a moving average over about
+                    // 3 s. A moving average that starts at 0 makes new connections look
+                    // slow, which skews splits and starts needless endgame races.
                     match i.first_byte_at.map(|t| now.duration_since(t).as_secs_f64()) {
                         Some(el) if el < 3.0 => i.rate = b.saturating_sub(i.bytes_at_first) as f64 / el.max(dt),
                         Some(_) => {

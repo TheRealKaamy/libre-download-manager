@@ -207,7 +207,7 @@ pub fn separator(ui: &mut Ui) {
     );
 }
 
-/// A non-interactive line (e.g. version in Help).
+/// A non-interactive line (like the version in Help).
 pub fn note(ui: &mut Ui, text: &str) {
     let pal = theme::palette(ui.ctx());
     let w = measure(ui, text, None);

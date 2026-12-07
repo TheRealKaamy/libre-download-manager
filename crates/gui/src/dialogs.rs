@@ -528,8 +528,13 @@ impl RdmApp {
                 let field_w = ui.available_width() - hist_w - theme::SP2;
                 let r = ui
                     .allocate_ui(vec2(field_w, theme::CONTROL_H + 4.0), |ui| {
-                        controls::field(ui, egui::Id::new("add-url-field"), &mut a.url, "https://…")
-                            .labelled_by(lid)
+                        controls::field(
+                            ui,
+                            egui::Id::new("add-url-field"),
+                            &mut a.url,
+                            "https://...",
+                        )
+                        .labelled_by(lid)
                     })
                     .inner;
                 if controls::icon_button(
@@ -599,7 +604,7 @@ impl RdmApp {
                     ui.add_space(FIELD_X);
                     ui.add(egui::Spinner::new().size(14.0).color(pal.text2));
                     ui.label(
-                        RichText::new("Checking the address…")
+                        RichText::new("Checking the address...")
                             .size(theme::SMALL + 0.5)
                             .color(pal.text2),
                     );
@@ -1097,7 +1102,7 @@ impl RdmApp {
                 let w = ui.available_width() - theme::ICON_SM - theme::SP2 * 2.0;
                 let r = ui
                     .allocate_ui(vec2(w, theme::CONTROL_H + 4.0), |ui| {
-                        controls::field(ui, egui::Id::new("na-url"), &mut n.url, "https://…")
+                        controls::field(ui, egui::Id::new("na-url"), &mut n.url, "https://...")
                             .labelled_by(lid)
                     })
                     .inner;
@@ -1352,7 +1357,7 @@ impl RdmApp {
                 "Address",
                 egui::Id::new("pr-url"),
                 &mut pr.url,
-                "https://…",
+                "https://...",
             );
             controls::field_row(
                 ui,

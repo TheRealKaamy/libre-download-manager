@@ -176,7 +176,7 @@ pub struct RdmApp {
     pub(crate) font: crate::theme::UiFont,
     pending_font: Option<crate::theme::UiFont>,
     /// Draw a title bar inside every window (debugging on compositors without
-    /// server-side decorations, e.g. Hyprland): `RDM_TITLEBAR` / `--titlebar`.
+    /// server-side decorations, like Hyprland): `RDM_TITLEBAR` / `--titlebar`.
     pub(crate) fake_titlebar: Option<crate::chrome::TitleStyle>,
     /// The GPU the window draws with; `None` in tests and offscreen renders.
     pub(crate) graphics: Option<crate::about::GraphicsInfo>,

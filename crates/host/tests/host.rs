@@ -1366,7 +1366,7 @@ async fn copied_download_links_are_offered_and_others_are_not() {
         h.clipboard_offer("https://www.example.org/news/today")
             .is_empty()
     );
-    // Links already in the list (e.g. rdm's own "Copy address"): nothing.
+    // Links already in the list (like rdm's own "Copy address"): nothing.
     add(&h, "http://127.0.0.1:9/have.zip".into(), false, None).await;
     assert!(h.clipboard_offer("http://127.0.0.1:9/have.zip").is_empty());
     // Two parts of an archive among other text: both, web pages dropped.

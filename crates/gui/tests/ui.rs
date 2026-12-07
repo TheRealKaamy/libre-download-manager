@@ -319,7 +319,7 @@ fn selected_links_from_the_browser_go_into_a_new_queue() {
         .expect("the queue drop-down")
         .click();
     h.run_steps(2);
-    h.get_by_label("New queue…").click();
+    h.get_by_label("New queue...").click();
     h.run_steps(3);
     let name = h.get_by_label("Queue name");
     assert_eq!(name.value().as_deref(), Some("example.org"));
@@ -431,7 +431,7 @@ fn menu_entries_share_one_height_and_width() {
     let (mut h, _f) = harness(three());
     h.get_by_label("Downloads").click();
     h.run();
-    let rects: Vec<egui::Rect> = ["Resume", "Stop all", "Delete…", "Select all"]
+    let rects: Vec<egui::Rect> = ["Resume", "Stop all", "Delete...", "Select all"]
         .iter()
         .map(|l| {
             h.query_all_by_label(l)
@@ -580,7 +580,7 @@ fn properties_save_only_what_changed() {
     let (mut h, f) = harness(three());
     h.get_by_label("a.zip").click_secondary();
     h.run();
-    h.get_by_label("Properties…").click();
+    h.get_by_label("Properties...").click();
     h.run();
     fn field<'a>(h: &'a Harness<'_, RdmApp>) -> egui_kittest::Node<'a> {
         h.query_all_by_label("Description")
@@ -612,7 +612,7 @@ fn a_checksum_pasted_in_properties_is_sent_and_its_state_shown() {
     let (mut h, f) = harness(snap);
     h.get_by_label("a.zip").click_secondary();
     h.run();
-    h.get_by_label("Properties…").click();
+    h.get_by_label("Properties...").click();
     h.run();
     h.get_by_label_contains("MD5: checked when the download finishes");
     input(&h, "Checksum").click();
@@ -1057,7 +1057,7 @@ fn custom_queues_can_be_deleted_after_confirming() {
     h.run();
     h.get_by_label("Settings").click();
     h.run();
-    h.get_by_label("Delete queue…").click();
+    h.get_by_label("Delete queue...").click();
     h.run();
     assert!(!sent(&f).contains(&Request::DeleteQueue { id: 7 }));
     h.get_by_label("Delete queue").click();

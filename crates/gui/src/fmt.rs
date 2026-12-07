@@ -148,7 +148,7 @@ pub fn middle_ellipsis(s: &str, max: usize) -> String {
     format!("{start}…{end}")
 }
 
-/// "Shut down", "Sleep", … (title case, for buttons and labels).
+/// "Shut down", "Sleep" and so on (title case, for buttons and labels).
 pub fn when_done(a: rdm_ipc::api::WhenDone) -> &'static str {
     use rdm_ipc::api::WhenDone as W;
     match a {

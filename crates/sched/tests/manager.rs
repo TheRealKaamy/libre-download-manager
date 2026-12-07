@@ -1,4 +1,4 @@
-//! Download manager vs testsrv (loopback only): global cap, no double runs, stops.
+//! Download manager against testsrv (loopback only): global cap, no double runs, stops.
 
 use std::path::PathBuf;
 use std::sync::Arc;

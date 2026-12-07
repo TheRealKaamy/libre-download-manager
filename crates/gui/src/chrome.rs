@@ -234,7 +234,7 @@ impl RdmApp {
             if item(
                 ui,
                 Lead::Icon(icon::PLUS),
-                "Add URL…",
+                "Add URL...",
                 Some(&shortcut(&ctx, egui::Key::N)),
                 true,
             )
@@ -245,7 +245,7 @@ impl RdmApp {
             if item(
                 ui,
                 Lead::Icon(icon::LIST_PLUS),
-                "Add many downloads…",
+                "Add many downloads...",
                 Some(&ctx.format_shortcut(&egui::KeyboardShortcut::new(
                     egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
                     egui::Key::N,
@@ -260,7 +260,7 @@ impl RdmApp {
             if item(
                 ui,
                 Lead::Icon(icon::GEAR_SIX),
-                "Options…",
+                "Options...",
                 Some(&shortcut_sym(&ctx, ",")),
                 true,
             )
@@ -308,7 +308,7 @@ impl RdmApp {
                 self.act(Action::StopAll);
             }
             menu::separator(ui);
-            if item(ui, Lead::Icon(icon::TRASH), "Delete…", Some("Del"), sel).clicked() {
+            if item(ui, Lead::Icon(icon::TRASH), "Delete...", Some("Del"), sel).clicked() {
                 self.act(Action::Delete);
             }
             if item(
@@ -339,7 +339,7 @@ impl RdmApp {
             if item(
                 ui,
                 Lead::Icon(icon::CALENDAR_DOTS),
-                "Queues and scheduler…",
+                "Queues and scheduler...",
                 None,
                 true,
             )

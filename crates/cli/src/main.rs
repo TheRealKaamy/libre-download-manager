@@ -119,7 +119,7 @@ enum QueueCmd {
         /// Start time HH:MM.
         #[arg(long)]
         start: Option<String>,
-        /// Days for --start: "daily" or e.g. "mon,wed,fri".
+        /// Days for --start: "daily" or a list like "mon,wed,fri".
         #[arg(long)]
         days: Option<String>,
         /// Stop time HH:MM.
@@ -189,7 +189,7 @@ struct GetArgs {
     /// Compute and print the SHA-256 even without an expected value.
     #[arg(long)]
     print_sha256: bool,
-    /// Extra request header, e.g. -H 'Referer: https://example.com/'. Repeatable.
+    /// Extra request header, like -H 'Referer: https://example.com/'. Repeatable.
     #[arg(short = 'H', long = "header")]
     headers: Vec<String>,
     /// Resume even if only the Last-Modified time changed.
@@ -210,7 +210,7 @@ struct GetArgs {
     /// Trust only this CA certificate (PEM or DER) instead of the system store.
     #[arg(long)]
     cacert: Option<PathBuf>,
-    /// Resolve HOST:PORT to ADDR, e.g. example.com:443:127.0.0.1:8443. Repeatable.
+    /// Resolve HOST:PORT to ADDR, like example.com:443:127.0.0.1:8443. Repeatable.
     #[arg(long)]
     resolve: Vec<String>,
     /// No progress output.
@@ -354,7 +354,7 @@ async fn get(a: GetArgs) -> anyhow::Result<ExitCode> {
     let (stx, srx) = watch::channel(false);
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
-            eprintln!("\nrdm-cli: pausing (press Ctrl-C again to abort immediately)…");
+            eprintln!("\nrdm-cli: pausing (press Ctrl-C again to quit at once)...");
             let _ = stx.send(true);
             if tokio::signal::ctrl_c().await.is_ok() {
                 std::process::exit(130);
@@ -406,9 +406,9 @@ async fn print_progress(mut rx: watch::Receiver<DownloadView>) {
             .filter(|t| *t > 0)
             .map(|t| v.received as f64 * 100.0 / t as f64);
         let line = match v.phase {
-            Phase::Probing => "connecting…".to_string(),
-            Phase::Finalizing => "verifying and moving into place…".to_string(),
-            Phase::Retrying => format!("retrying (attempt {})…", v.attempt),
+            Phase::Probing => "connecting...".to_string(),
+            Phase::Finalizing => "checking and moving into place...".to_string(),
+            Phase::Retrying => format!("retrying (attempt {})...", v.attempt),
             _ => format!(
                 "{} {}/{}  {}/s  ETA {}  conns {}/{}  {}",
                 pct.map_or("   ?  ".to_string(), |p| format!("{p:5.1}%")),
@@ -672,7 +672,7 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
             let (stx, srx) = watch::channel(false);
             tokio::spawn(async move {
                 if tokio::signal::ctrl_c().await.is_ok() {
-                    eprintln!("\nrdm-cli: pausing the queue…");
+                    eprintln!("\nrdm-cli: pausing the queue...");
                     let _ = stx.send(true);
                 }
             });

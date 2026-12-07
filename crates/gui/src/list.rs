@@ -878,7 +878,7 @@ impl RdmApp {
         }
         if !finished
             && !active
-            && menu::item(ui, Lead::Icon(icon::LINK), "New address…", None, true).clicked()
+            && menu::item(ui, Lead::Icon(icon::LINK), "New address...", None, true).clicked()
         {
             self.act(Action::NewAddress(id));
         }
@@ -913,11 +913,11 @@ impl RdmApp {
             }
         });
         menu::separator(ui);
-        if menu::item(ui, Lead::Icon(icon::TRASH), "Delete…", Some("Del"), true).clicked() {
+        if menu::item(ui, Lead::Icon(icon::TRASH), "Delete...", Some("Del"), true).clicked() {
             self.act(Action::Delete);
         }
         menu::separator(ui);
-        if menu::item(ui, Lead::Icon(icon::INFO), "Properties…", None, true).clicked() {
+        if menu::item(ui, Lead::Icon(icon::INFO), "Properties...", None, true).clicked() {
             self.act(Action::Properties(id));
         }
     }
@@ -937,7 +937,7 @@ impl RdmApp {
                 let msg = if filtering {
                     "Nothing matches the filter."
                 } else if !self.store.ready {
-                    "Loading…"
+                    "Loading..."
                 } else if *self.store.view() != View::All {
                     "Nothing here yet."
                 } else {

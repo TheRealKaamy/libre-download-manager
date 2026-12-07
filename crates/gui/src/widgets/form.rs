@@ -150,7 +150,7 @@ pub fn radio(ui: &mut Ui, on: bool, label: &str) -> Response {
     resp
 }
 
-/// A small toggle button (e.g. a weekday) that shows its on/off state.
+/// A small toggle button (like a weekday) that shows its on/off state.
 pub fn chip(ui: &mut Ui, on: bool, label: &str, enabled: bool) -> Response {
     let pal = theme::palette(ui.ctx());
     let font = theme::font(theme::BODY);
@@ -411,7 +411,7 @@ pub fn group(ui: &mut Ui, text: &str) {
     ui.add_space(theme::SP1);
 }
 
-/// A short problem with what was typed (e.g. a bad date), under the control.
+/// A short problem with what was typed (like a bad date), under the control.
 pub fn problem(ui: &mut Ui, indent: f32, text: &str) {
     let pal = theme::palette(ui.ctx());
     ui.horizontal(|ui| {
@@ -506,13 +506,13 @@ pub fn checksum_state(it: &rdm_ipc::api::ItemView) -> Option<String> {
         Some(true) => format!("{kind}: the file matches"),
         Some(false) => format!("{kind}: the file doesn't match"),
         None if it.status == rdm_ipc::api::ItemStatus::Completed => {
-            format!("{kind}: checking…")
+            format!("{kind}: checking...")
         }
         None => format!("{kind}: checked when the download finishes"),
     })
 }
 
-/// The hex part of a stored checksum ("sha-256:9f…" → "9f…").
+/// The hex part of a stored checksum ("sha-256:9f0a" gives "9f0a").
 pub fn checksum_hex(stored: &str) -> &str {
     stored.split_once(':').map_or(stored, |(_, h)| h)
 }
@@ -538,7 +538,7 @@ pub fn folder_row(
             }
             let browse = super::controls::button(
                 ui,
-                "Browse…",
+                "Browse...",
                 super::controls::Kind::Secondary,
                 can_browse,
             )

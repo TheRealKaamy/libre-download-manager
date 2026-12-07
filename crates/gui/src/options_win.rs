@@ -1048,7 +1048,7 @@ fn setup_steps(ui: &mut Ui, s: &BrowserSetup) -> Option<String> {
         steps.push(format!("{name} asks to add rdm. Click Add."));
     } else if s.browser.firefox {
         steps.push(open);
-        steps.push("Click \"Load Temporary Add-on…\".".into());
+        steps.push("Click \"Load Temporary Add-on...\".".into());
         steps.push("Choose the file manifest.json in this folder:".into());
     } else {
         steps.push(open);

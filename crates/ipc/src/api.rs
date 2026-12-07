@@ -859,7 +859,7 @@ pub const BROWSER_TYPES_DEFAULT: &str = "zip rar 7z gz bz2 xz zst tar tgz iso im
 pub const GLOBAL_LIMIT_KEY: &str = "speed.global";
 
 /// The global speed limit: one total for all downloads, optionally only during
-/// some hours (e.g. limited by day, full speed at night).
+/// some hours (for example limited by day, full speed at night).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GlobalLimit {
     pub on: bool,

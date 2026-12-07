@@ -383,7 +383,7 @@ pub struct Slot<'a> {
 }
 
 /// A [`fact`] row whose value is split into fixed-width slots, so a live number
-/// changing width never moves what follows it (e.g. speed, then the average).
+/// changing width never moves what follows it (like the speed, then the average).
 pub fn fact_slots(ui: &mut Ui, label: &str, slots: &[Slot<'_>]) {
     let pal = theme::palette(ui.ctx());
     let font = theme::font(theme::BODY);

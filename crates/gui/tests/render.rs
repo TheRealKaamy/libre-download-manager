@@ -513,14 +513,14 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
                 .unwrap()
                 .click();
             h.run_steps(2);
-            h.get_by_label("New queue…").click();
+            h.get_by_label("New queue...").click();
             h.run_steps(2);
             settle_batch(h);
         }),
         ("dlg-batch", |h| {
             h.get_by_label("File").click();
             h.run();
-            h.get_by_label("Add many downloads…").click();
+            h.get_by_label("Add many downloads...").click();
             h.run();
             h.get_by_label("Address")
                 .type_text("https://files.example.net/archive.part*.rar");
@@ -572,7 +572,7 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
         ("dlg-properties", |h| {
             h.get_by_label("lecture-notes-week-9.pdf").click_secondary();
             h.run();
-            h.get_by_label("Properties…").click();
+            h.get_by_label("Properties...").click();
             h.run();
         }),
     ]

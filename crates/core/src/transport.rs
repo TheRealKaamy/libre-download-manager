@@ -1,7 +1,7 @@
 //! HTTP(S) transport on hyper's low-level connection API.
 //!
 //! One [`HttpConn`] is exactly one TCP (+TLS) connection, owned by one worker. The
-//! engine therefore controls reuse, drain vs close, endpoint (IP) choice and timing.
+//! engine therefore controls reuse, draining or closing, endpoint (IP) choice and timing.
 //! Segmented downloads offer only `http/1.1` in ALPN, so every worker really has its
 //! own TCP connection.
 

@@ -554,7 +554,7 @@ async fn run_item(
         file_name,
         headers: it.headers.clone(),
         // Only the user's own checksum: one the server gave last time is found
-        // again from the server (the file may have changed since, e.g. a sync).
+        // again from the server (the file may have changed since, as in a sync queue).
         expected_digest: it
             .checksum
             .as_deref()

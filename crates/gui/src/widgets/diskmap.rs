@@ -262,7 +262,11 @@ pub fn show(
             } else {
                 ""
             };
-            resp.show_tooltip_text(format!("{} – {}\n{what}{head}", fmt::size(a), fmt::size(b)));
+            resp.show_tooltip_text(format!(
+                "{} to {}\n{what}{head}",
+                fmt::size(a),
+                fmt::size(b)
+            ));
             ui.painter().rect_stroke(
                 at(i).expand(1.0),
                 CornerRadius::same(2),

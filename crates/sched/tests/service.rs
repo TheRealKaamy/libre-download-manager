@@ -1,4 +1,4 @@
-//! Queue service vs testsrv (loopback only).
+//! Queue service against testsrv (loopback only).
 
 use std::path::PathBuf;
 use std::sync::Arc;

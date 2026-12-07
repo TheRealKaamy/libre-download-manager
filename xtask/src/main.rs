@@ -516,8 +516,8 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
         .as_secs();
     let mut md = format!(
         "# rdm benchmark ({stamp})\n\nLoopback testsrv, size {size} B, per-connection rate {rate} B/s, latency {latency} ms.\n\
-         `aggregate` caps the whole resource at 4× the per-connection rate; `far` uses 300 ms latency;\n\
-         `flaky` drops every 5th response after 512 KiB; `slow-tail` makes the 3rd response 20× slower;\n\
+         `aggregate` caps the whole resource at 4x the per-connection rate; `far` uses 300 ms latency;\n\
+         `flaky` drops every 5th response after 512 KiB; `slow-tail` makes the 3rd response 20x slower;\n\
          `capped` allows 4 concurrent responses (503 + Retry-After: 1 beyond that).\n\n\
          | scenario | tool | seconds | MiB/s | TCP connections | over-fetch (B) | sha256 |\n|---|---|---:|---:|---:|---:|---|\n"
     );

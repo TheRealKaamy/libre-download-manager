@@ -915,7 +915,7 @@ impl RdmApp {
                         w.confirm_delete = false;
                     }
                 });
-            } else if controls::button(ui, "Delete queue…", Kind::Secondary, true).clicked() {
+            } else if controls::button(ui, "Delete queue...", Kind::Secondary, true).clicked() {
                 w.confirm_delete = true;
             }
         }

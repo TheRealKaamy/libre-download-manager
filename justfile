@@ -38,7 +38,7 @@ run *ARGS:
 test *ARGS:
     {{low}} cargo nextest run --workspace --release --test-threads 8 {{ARGS}}
 
-# Tests for one crate, e.g. `just t rdm-core download`.
+# Tests for one crate, like `just t rdm-core download`.
 t CRATE *FILTER:
     {{low}} cargo nextest run --release -p {{CRATE}} {{FILTER}}
 
@@ -87,7 +87,7 @@ fuzz CASES="200":
 clean-tmp:
     cargo xtask clean-tmp
 
-# Loopback benchmark vs curl/aria2c (see `cargo xtask bench --help`).
+# Loopback benchmark against curl and aria2c (see `cargo xtask bench --help`).
 bench *ARGS:
     {{low}} cargo xtask bench {{ARGS}}
 
@@ -95,7 +95,7 @@ bench *ARGS:
 srv:
     {{low}} cargo run --release -p rdm-testsrv -- --tls --ftp --cert-out target/testsrv-cert.der
 
-# Download through the CLI, e.g. `just get http://127.0.0.1:8080/file/x.bin?size=64MiB&rate=1MB`.
+# Download through the CLI, like `just get http://127.0.0.1:8080/file/x.bin?size=64MiB&rate=1MB`.
 get URL *ARGS:
     {{low}} cargo run --release -q -p rdm-cli -- get '{{URL}}' -o target/downloads --state-dir target/cli-state {{ARGS}}
 

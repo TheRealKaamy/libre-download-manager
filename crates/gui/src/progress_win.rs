@@ -463,7 +463,7 @@ impl RdmApp {
                 }
                 // A failed download often has an expired link: offer a new one.
                 if s == Shown::Failed
-                    && controls::button(ui, "New address…", Kind::Secondary, true).clicked()
+                    && controls::button(ui, "New address...", Kind::Secondary, true).clicked()
                 {
                     new_address = true;
                 }

@@ -212,7 +212,7 @@ pub struct Batch {
     pub dest_dir: String,
     /// `None`: not in a queue.
     pub queue: Option<QueueId>,
-    /// "New queue…" chosen: its name (created when the list is added).
+    /// "New queue..." chosen: its name (created when the list is added).
     pub new_queue: Option<String>,
     pub start: bool,
     /// Links from the browser: their cookies, text and page.
@@ -799,7 +799,7 @@ impl RdmApp {
                 );
                 if chosen > 0 && (space.total > 0 || sizing) {
                     let t = if sizing {
-                        "Checking sizes…".to_string()
+                        "Checking sizes...".to_string()
                     } else if space.unknown > 0 {
                         format!("{} + {} unknown", fmt::size(space.total), space.unknown)
                     } else {
@@ -847,7 +847,7 @@ impl RdmApp {
                                 let size = match b.sizes.get(&b.list[i].0) {
                                     Some(Size::Known { bytes: Some(s), .. }) => fmt::size(*s),
                                     Some(Size::Known { bytes: None, .. }) => "?".into(),
-                                    Some(Size::Failed) => "—".into(),
+                                    Some(Size::Failed) => "-".into(),
                                     _ => String::new(),
                                 };
                                 let text = b
@@ -940,7 +940,7 @@ impl RdmApp {
                         }
                     }
                     menu::separator(ui);
-                    if menu::item(ui, Lead::Icon(icon::PLUS), "New queue…", None, true).clicked()
+                    if menu::item(ui, Lead::Icon(icon::PLUS), "New queue...", None, true).clicked()
                     {
                         b.new_queue = Some(suggested.clone());
                         name_focus = true;
@@ -1016,7 +1016,7 @@ impl RdmApp {
             let can_add = chosen > 0 && !busy && run_ok && queue_ok;
             footer(ui, |ui| {
                 let label = if busy {
-                    "Adding…".to_string()
+                    "Adding...".to_string()
                 } else {
                     format!("Add {chosen}")
                 };

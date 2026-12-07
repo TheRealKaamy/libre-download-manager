@@ -248,7 +248,7 @@ impl TestServer {
         self.state.set_script(key, script);
     }
 
-    /// Drop a key's stats, request log, script and version (long runs, e.g. the
+    /// Drop a key's stats, request log, script and version (long runs, like the
     /// soak test, forget files they are done with).
     pub fn forget(&self, key: &str) {
         self.state.forget(key);

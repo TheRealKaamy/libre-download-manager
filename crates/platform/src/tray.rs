@@ -163,8 +163,8 @@ mod linux {
         fn menu(&self) -> Vec<MenuItem<Self>> {
             vec![
                 item("Open rdm", TrayCmd::Open),
-                item("Add URL…", TrayCmd::AddUrl),
-                item("Add many downloads…", TrayCmd::AddMany),
+                item("Add URL...", TrayCmd::AddUrl),
+                item("Add many downloads...", TrayCmd::AddMany),
                 MenuItem::Separator,
                 item("Stop all downloads", TrayCmd::PauseAll),
                 MenuItem::Separator,

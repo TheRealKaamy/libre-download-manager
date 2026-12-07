@@ -277,7 +277,7 @@ impl Host {
         Ok(())
     }
 
-    /// `id` completed (`None`: just check, e.g. at start): run the action of
+    /// `id` completed (`None`: just check, like at start): run the action of
     /// every saved batch that is now all done. A host that can't run them
     /// (headless) leaves them for the next desktop host.
     pub(crate) fn groups_completed(self: &Arc<Self>, id: Option<ItemId>) {

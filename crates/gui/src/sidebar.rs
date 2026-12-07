@@ -158,7 +158,7 @@ impl RdmApp {
                     if menu::item(
                         ui,
                         Lead::Icon(icon::CALENDAR_DOTS),
-                        "Schedule and settings…",
+                        "Schedule and settings...",
                         None,
                         true,
                     )

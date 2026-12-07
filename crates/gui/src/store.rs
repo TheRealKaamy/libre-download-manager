@@ -209,7 +209,7 @@ impl Store {
                 action: q.1,
                 holder: Holder::Queue(q.0.id),
                 what: format!(
-                    "the queue “{}”",
+                    "the queue \"{}\"",
                     crate::sidebar::display_queue_name(&q.0.name)
                 ),
             });
@@ -218,7 +218,7 @@ impl Store {
             i.when_done.map(|a| Armed {
                 action: a,
                 holder: Holder::Item(i.id),
-                what: format!("“{}”", crate::fmt::middle_ellipsis(&i.name, 32)),
+                what: format!("\"{}\"", crate::fmt::middle_ellipsis(&i.name, 32)),
             })
         })
     }
