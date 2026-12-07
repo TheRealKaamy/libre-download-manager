@@ -82,6 +82,11 @@ soak SECS="600":
 fuzz CASES="200":
     RDM_FUZZ_CASES={{CASES}} {{low}} cargo test --release -p rdm-core --test corruption -- --nocapture
 
+# Remove leftover test folders (rdm-*) from the temp folder (/tmp is in RAM on
+# many systems). Keeps anything changed in the last 30 minutes.
+clean-tmp:
+    cargo xtask clean-tmp
+
 # Loopback benchmark vs curl/aria2c (see `cargo xtask bench --help`).
 bench *ARGS:
     {{low}} cargo xtask bench {{ARGS}}

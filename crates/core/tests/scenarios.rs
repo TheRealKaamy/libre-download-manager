@@ -14,13 +14,51 @@ use rdm_testsrv::{Faults, Script, TestServer, content};
 use tokio::sync::watch;
 use url::Url;
 
-fn tmpdir(tag: &str) -> PathBuf {
+fn tmpdir(tag: &str) -> TmpDir {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let d = std::env::temp_dir().join(format!("rdm-sc-{tag}-{}-{n}", std::process::id()));
     rdm_core::storage::remove_tree_within(&d, &std::env::temp_dir(), "rdm-sc-").unwrap();
     std::fs::create_dir_all(&d).unwrap();
-    d
+    TmpDir {
+        path: d,
+        root: std::env::temp_dir(),
+        prefix: "rdm-sc-",
+    }
+}
+
+/// A test's temp folder: removed when the test ends, also when it fails (a panic
+/// unwinds through `Drop`), so test runs never pile up files in the temp folder.
+struct TmpDir {
+    path: PathBuf,
+    root: PathBuf,
+    prefix: &'static str,
+}
+
+impl std::ops::Deref for TmpDir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+// Prints as the path itself (tests build journal keys from `{dir:?}`).
+impl std::fmt::Debug for TmpDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.path.fmt(f)
+    }
+}
+
+impl AsRef<std::path::Path> for TmpDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TmpDir {
+    fn drop(&mut self) {
+        let _ = rdm_core::storage::remove_tree_within(&self.path, &self.root, self.prefix);
+    }
 }
 
 fn cleanup(d: &std::path::Path) {

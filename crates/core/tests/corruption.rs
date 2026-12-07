@@ -28,12 +28,50 @@ fn base_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
-fn tmpdir(tag: &str) -> PathBuf {
+fn tmpdir(tag: &str) -> TmpDir {
     let base = base_dir();
     let d = base.join(format!("rdm-fz-{tag}-{}", std::process::id()));
     remove_tree_within(&d, &base, "rdm-fz-").unwrap();
     std::fs::create_dir_all(&d).unwrap();
-    d
+    TmpDir {
+        path: d,
+        root: base,
+        prefix: "rdm-fz-",
+    }
+}
+
+/// A test's temp folder: removed when the test ends, also when it fails (a panic
+/// unwinds through `Drop`), so test runs never pile up files in the temp folder.
+struct TmpDir {
+    path: PathBuf,
+    root: PathBuf,
+    prefix: &'static str,
+}
+
+impl std::ops::Deref for TmpDir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+// Prints as the path itself (tests build journal keys from `{dir:?}`).
+impl std::fmt::Debug for TmpDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.path.fmt(f)
+    }
+}
+
+impl AsRef<std::path::Path> for TmpDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TmpDir {
+    fn drop(&mut self) {
+        let _ = rdm_core::storage::remove_tree_within(&self.path, &self.root, self.prefix);
+    }
 }
 
 fn cleanup(d: &Path) {

@@ -16,11 +16,49 @@ use rdm_ipc::api::{
 use rdm_testsrv::TestServer;
 use tokio::sync::broadcast;
 
-fn tmpdir(tag: &str) -> PathBuf {
+fn tmpdir(tag: &str) -> TmpDir {
     let d = std::env::temp_dir().join(format!("rdm-host-{tag}-{}", std::process::id()));
     remove_tree_within(&d, &std::env::temp_dir(), "rdm-host-").unwrap();
     std::fs::create_dir_all(&d).unwrap();
-    d
+    TmpDir {
+        path: d,
+        root: std::env::temp_dir(),
+        prefix: "rdm-host-",
+    }
+}
+
+/// A test's temp folder: removed when the test ends, also when it fails (a panic
+/// unwinds through `Drop`), so test runs never pile up files in the temp folder.
+struct TmpDir {
+    path: PathBuf,
+    root: PathBuf,
+    prefix: &'static str,
+}
+
+impl std::ops::Deref for TmpDir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+// Prints as the path itself (tests build journal keys from `{dir:?}`).
+impl std::fmt::Debug for TmpDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.path.fmt(f)
+    }
+}
+
+impl AsRef<std::path::Path> for TmpDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TmpDir {
+    fn drop(&mut self) {
+        let _ = rdm_core::storage::remove_tree_within(&self.path, &self.root, self.prefix);
+    }
 }
 
 fn cleanup(d: &std::path::Path) {

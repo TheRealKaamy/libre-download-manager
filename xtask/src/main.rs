@@ -71,12 +71,61 @@ fn main() -> anyhow::Result<()> {
         Some("crash") => rt.block_on(crash(&args[1..])),
         Some("bench") => rt.block_on(bench(&args[1..])),
         Some("icons") => icons(args.get(1).map(PathBuf::from)),
+        Some("clean-tmp") => clean_tmp(),
         Some(other) => bail!("unknown xtask command: {other}"),
         None => {
-            eprintln!("usage: cargo xtask <crash|bench|icons> [options]   (--help per command)");
+            eprintln!(
+                "usage: cargo xtask <crash|bench|icons|clean-tmp> [options]   (--help per command)"
+            );
             Ok(())
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// clean-tmp
+
+/// Remove test folders (`rdm-*`) left in the temp folder by test runs that were
+/// killed, or by tests from before they cleaned up after themselves. Only
+/// folders, only that prefix, through the guarded delete; anything changed in
+/// the last 30 minutes is kept (a test may be running).
+fn clean_tmp() -> anyhow::Result<()> {
+    let tmp = std::env::temp_dir();
+    let recent = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 60);
+    let (mut removed, mut kept, mut bytes) = (0u32, 0u32, 0u64);
+    for e in std::fs::read_dir(&tmp)? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        let meta = e.metadata()?;
+        if !name.starts_with("rdm-") || !meta.is_dir() {
+            continue;
+        }
+        if meta.modified().is_ok_and(|m| m > recent) {
+            kept += 1;
+            continue;
+        }
+        bytes += tree_size(&e.path());
+        remove_tree_within(&e.path(), &tmp, "rdm-")?;
+        removed += 1;
+    }
+    println!(
+        "removed {removed} test folders ({} MiB) from {}; kept {kept} changed in the last 30 minutes",
+        bytes >> 20,
+        tmp.display()
+    );
+    Ok(())
+}
+
+fn tree_size(p: &Path) -> u64 {
+    std::fs::read_dir(p).map_or(0, |rd| {
+        rd.filter_map(Result::ok)
+            .map(|e| match e.metadata() {
+                Ok(m) if m.is_dir() => tree_size(&e.path()),
+                Ok(m) => m.len(),
+                Err(_) => 0,
+            })
+            .sum()
+    })
 }
 
 // ---------------------------------------------------------------------------
