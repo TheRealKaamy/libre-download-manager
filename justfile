@@ -76,6 +76,12 @@ crash ITER="16" SIZE="64MiB" RATE="1MB":
 soak SECS="600":
     RDM_SOAK_SECS={{SECS}} {{low}} cargo test --release -p rdm-host --test soak -- --ignored --nocapture
 
+# Corruption hunt: CASES random mixes of server faults, lies, file changes and
+# stops; a finished download must be byte-exact (loopback only). RDM_FUZZ_SEED
+# repeats a run, RDM_FUZZ_DIR=/path picks the disk.
+fuzz CASES="200":
+    RDM_FUZZ_CASES={{CASES}} {{low}} cargo test --release -p rdm-core --test corruption -- --nocapture
+
 # Loopback benchmark vs curl/aria2c (see `cargo xtask bench --help`).
 bench *ARGS:
     {{low}} cargo xtask bench {{ARGS}}

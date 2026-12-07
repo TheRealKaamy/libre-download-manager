@@ -6,3 +6,12 @@ retries = 0
 fail-fast = false
 failure-output = "immediate-final"
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# The corruption fuzz test waits out real retry backoffs (seconds each).
+[[profile.default.overrides]]
+filter = "test(random_faults_never_complete_a_wrong_file)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[[profile.ci.overrides]]
+filter = "test(random_faults_never_complete_a_wrong_file)"
+slow-timeout = { period = "60s", terminate-after = 5 }

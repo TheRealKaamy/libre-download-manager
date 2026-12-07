@@ -166,6 +166,14 @@ pub enum DownloadError {
     },
     #[error("no progress: {0}")]
     Stalled(String),
+    /// The connection broke and the server can't continue a download from the
+    /// middle: `run` downloads it again from the start.
+    #[error("the connection broke, and this server can't continue a download from the middle")]
+    ConnectionLost,
+    /// The server sent a different part of the file than asked for (a broken proxy
+    /// or cache). Nothing from it is written; `run` tries again.
+    #[error("the server sent the wrong part of the file ({0})")]
+    WrongRange(String),
     #[error("giving up after {attempts} attempts: {last}")]
     RetriesExhausted { attempts: u32, last: String },
     /// The disk filled up mid-download; `run` waits for space and resumes.
@@ -189,7 +197,9 @@ impl DownloadError {
     /// Worth retrying the whole download.
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::Transport(_) | Self::Stalled(_) => true,
+            Self::Transport(_) | Self::Stalled(_) | Self::ConnectionLost | Self::WrongRange(_) => {
+                true
+            }
             Self::Http(code) => *code == 429 || *code >= 500,
             _ => false,
         }
@@ -423,10 +433,15 @@ async fn attempt_once(
             _ if rec.part_path.exists()
                 && rec.state != RecordState::Finalizing
                 && !rec.resumable
-                && rec.durable_bytes() == 0 =>
+                && !is_fully_durable(&rec) =>
             {
-                // Nothing kept and nothing resumable (e.g. killed right after the
-                // file was created): start over instead of failing.
+                // The server can't continue this download from the middle (or nothing
+                // was kept yet): the partial data can't be used, so start over instead
+                // of failing.
+                info!(
+                    durable = rec.durable_bytes(),
+                    "this server can't resume; downloading the file again from the start"
+                );
                 storage::remove_owned_file(&rec.part_path).map_err(DownloadError::Io)?;
                 journal_remove(journal, &req.key).await?;
             }
@@ -602,8 +617,8 @@ fn classify_probe(
                     DownloadError::Protocol("206 without a valid Content-Range".into())
                 })?;
             if cr.range.map(|r| r.0) != Some(0) {
-                return Err(DownloadError::Protocol(
-                    "probe answered a range not starting at 0".into(),
+                return Err(DownloadError::WrongRange(
+                    "asked for the start of the file, got another part".into(),
                 ));
             }
             (
@@ -974,6 +989,23 @@ async fn resume(
         .identity
         .total
         .ok_or_else(|| DownloadError::NotResumable("unknown size".into()))?;
+    // The part file is created at full size, so a shorter one was cut by something
+    // else (a sync or backup tool, a copy, a disk problem). What the journal counts
+    // past its end is gone: download it again instead of reading zeros later.
+    let on_disk = {
+        let p = rec.part_path.clone();
+        blocking(move || std::fs::metadata(&p).map(|m| m.len())).await?
+    };
+    if on_disk < total {
+        let lost = clamp_to_file(&mut rec.segments, on_disk);
+        if lost > 0 {
+            warn!(
+                on_disk,
+                lost, "the partial file is shorter than recorded; downloading that part again"
+            );
+            journal_commit(journal, &rec).await?;
+        }
+    }
     let table = SegmentTable::restore(total, &rec.segments, policy.alloc.clone())
         .map_err(|e| DownloadError::Protocol(format!("journal: {e}")))?;
     // The part file is sparse: the rest still needs real space.
@@ -1059,9 +1091,11 @@ async fn resume(
     }
     let want_start = if k > 0 { a } else { 0 };
     if cr.and_then(|c| c.range).map(|r| r.0) != Some(want_start) {
-        return Err(DownloadError::Protocol(
-            "server answered a different range".into(),
-        ));
+        // A bad answer (the size check above passed), as everywhere else.
+        opened.conn.abandon();
+        return Err(DownloadError::WrongRange(format!(
+            "asked for offset {want_start}, got another part"
+        )));
     }
     // Read the sample (at most 64 KiB) and compare it with what we have on disk.
     let mut sample = Vec::new();
@@ -1380,6 +1414,9 @@ struct Shared {
     headers: HeaderMap,
     if_range: Option<HeaderValue>,
     identity: Identity,
+    /// The server answered the probe with ranges: a replacement connection can
+    /// continue mid-file.
+    resumable: bool,
     total: u64,
     transport: HttpTransport,
     stall: Duration,
@@ -1418,6 +1455,8 @@ impl Shared {
         };
         match head.status {
             StatusCode::PARTIAL_CONTENT => {}
+            // This server never honored ranges: a 200 is that again, not a new file.
+            StatusCode::OK if !self.resumable => return Err(WorkerEnd::Fault(Fault::NoRange)),
             StatusCode::OK if self.if_range.is_some() => {
                 return Err(changed("If-Range did not match".into()));
             }
@@ -1442,7 +1481,16 @@ impl Shared {
             return Err(changed("unsatisfied range".into()));
         };
         if start != from {
-            return Err(changed(format!("asked for offset {from}, got {start}")));
+            // A bad answer, not a new file (the size and ETag checks below catch
+            // that), and nothing is read from it. A mirror that does this is
+            // quarantined like any bad endpoint; from the main server the range is
+            // asked for again, like after any bad answer.
+            let why = format!("asked for offset {from}, got {start}");
+            return Err(WorkerEnd::Fault(if primary {
+                Fault::WrongRange(why)
+            } else {
+                Fault::EndpointBad(why)
+            }));
         }
         if cr.total != Some(self.total) {
             return Err(changed(format!("total {:?} != {}", cr.total, self.total)));
@@ -1471,6 +1519,7 @@ enum Fault {
     Transient(String),
     Stall,
     NoRange,
+    WrongRange(String),
     EndpointBad(String),
 }
 
@@ -1480,6 +1529,7 @@ impl std::fmt::Display for Fault {
             Fault::Connect(e) => write!(f, "{e}"),
             Fault::Throttled(s, _) => write!(f, "server throttled (HTTP {s})"),
             Fault::Transient(m) => write!(f, "{m}"),
+            Fault::WrongRange(m) => write!(f, "wrong part of the file: {m}"),
             Fault::Stall => write!(f, "connection stalled"),
             Fault::NoRange => write!(f, "server ignored the range request"),
             Fault::EndpointBad(m) => write!(f, "inconsistent server endpoint: {m}"),
@@ -1723,6 +1773,7 @@ async fn engine(
             .if_range()
             .and_then(|v| HeaderValue::from_str(&v).ok()),
         identity: ctx.identity.clone(),
+        resumable: ctx.resumable,
         total: ctx.total,
         transport,
         stall: policy.stall_timeout,
@@ -1939,6 +1990,18 @@ async fn engine(
                         let ep = workers.get(&w).map(|i| i.ep);
                         debug!(w, %fault, "worker fault");
                         last_fault = fault.to_string();
+                        if !sh.resumable {
+                            // The one connection of a download this server can't
+                            // continue is gone. No other connection can pick up
+                            // mid-file, so the attempt ends and `run` downloads the
+                            // file again from the start.
+                            warn!(%fault, "connection lost; this server can't resume, starting over");
+                            if fatal.is_none() {
+                                fatal = Some(DownloadError::ConnectionLost);
+                            }
+                            let _ = stop_tx.send(true);
+                            continue;
+                        }
                         fault_streak += 1;
                         faults_no_progress += 1;
                         // First fault after good progress: reconnect at once (a dropped
@@ -1988,7 +2051,9 @@ async fn engine(
                                     let _ = stop_tx.send(true);
                                 }
                             }
-                            Fault::Stall | Fault::Transient(_) => {}
+                            // Like any bad answer: retried with backoff, and 8 in a row
+                            // without progress end the attempt (`Stalled`).
+                            Fault::Stall | Fault::Transient(_) | Fault::WrongRange(_) => {}
                         }
                         backoffs.push(Instant::now() + delay);
                     }
@@ -2553,6 +2618,18 @@ async fn commit(
 
 // ---------------------------------------------------------------------------
 // blocking helpers
+
+/// Lower each segment's durable mark to what a part file `len` bytes long can
+/// hold; returns the bytes no longer counted as downloaded.
+fn clamp_to_file(segs: &mut [crate::alloc::SegSnap], len: u64) -> u64 {
+    let mut lost = 0;
+    for s in segs {
+        let keep = s.mark.min(len.max(s.start));
+        lost += s.mark - keep;
+        s.mark = keep;
+    }
+    lost
+}
 
 async fn blocking<T, F>(f: F) -> Result<T, DownloadError>
 where
