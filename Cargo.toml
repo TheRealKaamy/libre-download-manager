@@ -92,6 +92,11 @@ todo = "warn"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# Optimize for size. Measured 2026-12-07 against opt-level 3: download speed and
+# CPU per GB the same (HTTP and HTTPS, 1 and 2 cores, over 10 Gbit/s), SHA-256
+# the same, the window 0.25% of a core more, and rdm 22% smaller (31 to 24 MiB
+# stripped). "z" hashed 24% slower, so not that one.
+opt-level = "s"
 
 # Packages for other people (just package-windows): smaller, no debug symbols.
 [profile.dist]
