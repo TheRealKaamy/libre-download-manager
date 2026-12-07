@@ -855,6 +855,37 @@ async fn crash_right_after_part_file_creation_resumes_into_it() {
     );
 }
 
+/// Killed after the last byte was saved but before the rename, on a server that
+/// can't resume: the file is finished from disk, without asking the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fully_saved_download_finishes_even_if_the_server_cant_resume() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("crash-full-norange");
+    let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
+    let url = srv.url("/file/fn.bin?size=1MiB&seed=12&no_range=1");
+    let size = 1u64 << 20;
+    let mut rec = early_record(&format!("{dir:?}|{url}"), &url, &dir, "fn.bin", size);
+    rec.resumable = false;
+    rec.segments[0].mark = size;
+    let part = rdm_core::storage::PartFile::create(&rec.part_path, Some(size)).unwrap();
+    part.write_at(0, &content::bytes(12, 0, 0, size as usize))
+        .unwrap();
+    drop(part);
+    j.commit(&rec).unwrap();
+    let r = get(&url, &dir, policy(), j).await;
+    assert_content(completed(&r), size, 12, 0);
+    assert_eq!(
+        srv.stats("fn.bin").requests,
+        0,
+        "nothing asked from the server"
+    );
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "nothing left over"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn speed_limit_holds_and_can_change_while_running() {
     use rdm_core::limit::Limiter;

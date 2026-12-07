@@ -977,7 +977,9 @@ async fn resume(
         v.total = rec.identity.total;
         v.resumable = rec.resumable;
     });
-    if rec.state == RecordState::Finalizing || (rec.resumable && is_fully_durable(&rec)) {
+    // Every byte is on disk (killed before the rename): nothing is needed from the
+    // server, whether or not it can resume.
+    if rec.state == RecordState::Finalizing || is_fully_durable(&rec) {
         return finish(rec, journal, progress, policy, true, None).await;
     }
     if !rec.resumable {
