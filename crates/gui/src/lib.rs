@@ -56,25 +56,43 @@ pub struct GuiOptions {
 /// wakes the discrete one; we ask for the low-power (integrated) GPU instead
 /// (`WGPU_POWER_PREF=high` still overrides). One queued frame keeps the swapchain
 /// small. The renderer is dropped whenever the window closes to the tray.
-///
-/// On Windows we use DX12 only. wgpu otherwise tries Vulkan first, and old Intel
-/// Vulkan drivers (`igvk64.dll`, e.g. 27.20.100.8190 from 2020) crash the process
-/// with an access violation inside the driver, which we cannot catch. Just
-/// enumerating Vulkan loads that driver, so Vulkan is left out entirely. DX12 is
-/// what every Windows 10/11 GPU driver ships, and it falls back to WARP (software)
-/// when no GPU is usable. `WGPU_BACKEND=vulkan` (or `gl`) still overrides.
-fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+fn wgpu_options(backends: Backends) -> eframe::egui_wgpu::WgpuConfiguration {
     use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, wgpu};
     let mut o = WgpuConfiguration::default().with_surface_config(SurfaceConfig::LOW_LATENCY);
     if let WgpuSetup::CreateNew(c) = &mut o.wgpu_setup {
         c.power_preference =
             wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
-        if cfg!(windows) {
-            c.instance_descriptor.backends =
-                wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12);
-        }
+        c.instance_descriptor.backends = backends;
     }
     o
+}
+
+use eframe::egui_wgpu::wgpu::Backends;
+
+/// The graphics APIs to try, in this order. If `WGPU_BACKEND` is set (for example
+/// `vulkan`, `gl` or `dx12`), only that one is tried.
+///
+/// We give wgpu one API at a time. It loads the driver of every API it is given,
+/// and a driver stays in memory until rdm quits, even after the window closes to
+/// the tray. On Linux with NVIDIA, Vulkan and GL together left about 110 MiB in
+/// the tray; Vulkan alone left about 40 MiB.
+/// - Windows: DX12 only. Otherwise wgpu tries Vulkan first, and old Intel Vulkan
+///   drivers (`igvk64.dll`, for example 27.20.100.8190 from 2020) crash rdm inside
+///   the driver, where we can't catch it. Every Windows 10 and 11 driver has DX12,
+///   and without a usable GPU it falls back to WARP, which draws in software.
+/// - Linux: Vulkan, then GL for computers without a Vulkan driver.
+/// - macOS: Metal.
+fn backend_order() -> Vec<Backends> {
+    if let Some(b) = Backends::from_env() {
+        return vec![b];
+    }
+    if cfg!(windows) {
+        vec![Backends::DX12]
+    } else if cfg!(target_os = "macos") {
+        vec![Backends::METAL]
+    } else {
+        vec![Backends::VULKAN, Backends::GL]
+    }
 }
 
 /// Run a GUI session until the main window closes.
@@ -85,6 +103,32 @@ pub fn run(client: Box<dyn Client>, gui: GuiOptions) -> Result<(), String> {
             .as_deref()
             .and_then(TitleStyle::from_key)
     });
+    // eframe picks the GPU before it builds the app. If that fails, we still have
+    // the client, so we try the next graphics API.
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(Some(client)));
+    let mut last = String::from("no graphics API to try");
+    for backends in backend_order() {
+        if slot.borrow().is_none() {
+            break;
+        }
+        match session(slot.clone(), &gui, fake, backends) {
+            Ok(()) => return Ok(()),
+            Err(eframe::Error::Wgpu(e)) if slot.borrow().is_some() => {
+                tracing::warn!(?backends, %e, "graphics API unavailable; trying the next one");
+                last = e.to_string();
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(last)
+}
+
+fn session(
+    slot: std::rc::Rc<std::cell::RefCell<Option<Box<dyn Client>>>>,
+    gui: &GuiOptions,
+    fake: Option<TitleStyle>,
+    backends: Backends,
+) -> Result<(), eframe::Error> {
     let opts = eframe::NativeOptions {
         run_and_return: true,
         viewport: egui::ViewportBuilder::default()
@@ -93,31 +137,36 @@ pub fn run(client: Box<dyn Client>, gui: GuiOptions) -> Result<(), String> {
             .with_inner_size([1120.0, 700.0])
             .with_min_inner_size([640.0, 400.0])
             .with_decorations(fake.is_none()),
-        wgpu_options: wgpu_options(),
+        wgpu_options: wgpu_options(backends),
         ..Default::default()
     };
-    let opts = match gui.icon {
+    let opts = match &gui.icon {
         Some((rgba, size)) => eframe::NativeOptions {
             viewport: opts.viewport.with_icon(egui::IconData {
-                rgba,
-                width: size,
-                height: size,
+                rgba: rgba.clone(),
+                width: *size,
+                height: *size,
             }),
             ..opts
         },
         None => opts,
     };
+    let (add_url, batch, quit, quit_on_close) =
+        (gui.add_url.clone(), gui.batch, gui.quit, gui.quit_on_close);
     eframe::run_native(
         "rdm",
         opts,
         Box::new(move |cc| {
+            let client = slot
+                .borrow_mut()
+                .take()
+                .ok_or("the GUI client was already taken")?;
             theme::install(&cc.egui_ctx);
             let mut app = RdmApp::new(client);
             app.set_fake_titlebar(fake);
-            app.set_quit_on_close(gui.quit_on_close);
-            app.show_requested(gui.add_url, gui.batch, gui.quit);
+            app.set_quit_on_close(quit_on_close);
+            app.show_requested(add_url, batch, quit);
             Ok(Box::new(Shell { app }))
         }),
     )
-    .map_err(|e| e.to_string())
 }

@@ -21,6 +21,7 @@ serde_json.workspace = true
 rdm-ipc.workspace = true
 eframe.workspace = true
 egui.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["wgpu"] }
