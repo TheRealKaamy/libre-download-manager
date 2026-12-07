@@ -174,6 +174,7 @@ fn main() -> anyhow::Result<()> {
         rt.spawn_blocking(move || rdm_host::browsers::refresh(&p));
     }
     rt.spawn(keep_awake(host.clone(), awake));
+    rt.spawn(give_back_when_idle(host.clone()));
     // Pause when the network goes away, resume when it is back.
     rt.spawn(rdm_host::net::watch(host.clone()));
     // Waking from sleep: restart what ran on fresh connections.
@@ -254,6 +255,8 @@ fn main() -> anyhow::Result<()> {
             },
         );
         gui_open.store(false, Ordering::SeqCst);
+        // The window and its graphics driver freed a lot: hand it back.
+        rdm_platform::memory::give_back();
         if let Err(e) = r {
             result = Err(anyhow::anyhow!("{e}"));
             break;
@@ -360,6 +363,25 @@ async fn keep_awake(host: Arc<Host>, awake: Arc<Awake>) {
         let _ = tokio::task::spawn_blocking(move || aw.set(busy && on)).await;
         if act.changed().await.is_err() {
             return;
+        }
+    }
+}
+
+/// When the last download stops, give the memory its write buffers used back to
+/// the system. Wait a few seconds first: in a queue the next download
+/// often starts right away.
+async fn give_back_when_idle(host: Arc<Host>) {
+    let mut act = host.activity();
+    loop {
+        if act.changed().await.is_err() {
+            return;
+        }
+        if *act.borrow_and_update() {
+            continue;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        if !*act.borrow() {
+            let _ = tokio::task::spawn_blocking(rdm_platform::memory::give_back).await;
         }
     }
 }

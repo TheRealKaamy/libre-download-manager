@@ -8,6 +8,7 @@ pub mod browsers;
 #[cfg(feature = "desktop")]
 pub mod clipboard;
 pub mod icon;
+pub mod memory;
 pub mod net;
 #[cfg(feature = "desktop")]
 pub mod notify;

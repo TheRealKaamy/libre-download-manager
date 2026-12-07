@@ -68,6 +68,9 @@ ksni = { version = "0.3", default-features = false, features = ["tokio"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 interprocess = { version = "2.4", features = ["tokio"] }
 
+# system calls the std library lacks (malloc_trim); already in the tree
+libc = "0.2"
+
 # errors / logging / cli
 thiserror = "2"
 anyhow = "1"

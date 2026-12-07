@@ -20,6 +20,8 @@ workspace = true
 optional = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# malloc_trim (libc is already in the tree through tokio and others).
+libc.workspace = true
 ksni = { workspace = true, optional = true }
 zbus = { workspace = true, optional = true }
 

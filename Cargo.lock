@@ -3538,6 +3538,7 @@ version = "0.6.0"
 dependencies = [
  "arboard",
  "ksni",
+ "libc",
  "rdm-core",
  "thiserror 2.0.21",
  "tokio",
