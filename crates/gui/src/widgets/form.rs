@@ -9,6 +9,7 @@ use egui::{
     Align, Color32, CornerRadius, Id, Key, Layout, Rect, Response, Sense, Stroke, Ui, UiBuilder,
     WidgetInfo, WidgetType, pos2, vec2,
 };
+use rdm_model::num;
 
 use crate::list::galley;
 use crate::theme;
@@ -233,7 +234,7 @@ pub fn spin_h(
     let step = |delta: i64, value: &mut u32| {
         let v =
             (i64::from(*value) + delta).clamp(i64::from(*range.start()), i64::from(*range.end()));
-        *value = v as u32;
+        *value = num::i64_to_u32(v);
     };
     // − and + on the right, like a GTK spin button.
     let minus = Rect::from_min_size(pos2(rect.right() - 2.0 * btn, rect.top()), vec2(btn, h));

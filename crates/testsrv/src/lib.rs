@@ -134,7 +134,8 @@ impl Builder {
             let port = if self.http_port == 0 {
                 0
             } else {
-                self.http_port + edge as u16
+                self.http_port
+                    .saturating_add(u16::try_from(edge).unwrap_or(u16::MAX))
             };
             let l = TcpListener::bind((self.bind, port)).await?;
             http.push(l.local_addr()?);

@@ -43,16 +43,18 @@ fn icons(dir: Option<PathBuf>) -> anyhow::Result<()> {
         .collect::<Result<_, _>>()?;
     let mut ico = Vec::new();
     ico.extend_from_slice(&[0, 0, 1, 0]);
-    ico.extend_from_slice(&(sizes.len() as u16).to_le_bytes());
-    let mut offset = 6 + 16 * sizes.len() as u32;
+    ico.extend_from_slice(&u16::try_from(sizes.len())?.to_le_bytes());
+    let mut offset = 6 + 16 * u32::try_from(sizes.len())?;
     for (s, p) in sizes.iter().zip(&pngs) {
-        let b = if *s >= 256 { 0 } else { *s as u8 };
+        // 256 is written as 0.
+        let b = u8::try_from(*s).unwrap_or(0);
         ico.extend_from_slice(&[b, b, 0, 0]);
         ico.extend_from_slice(&1u16.to_le_bytes()); // planes
         ico.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
-        ico.extend_from_slice(&(p.len() as u32).to_le_bytes());
+        let len = u32::try_from(p.len())?;
+        ico.extend_from_slice(&len.to_le_bytes());
         ico.extend_from_slice(&offset.to_le_bytes());
-        offset += p.len() as u32;
+        offset += len;
     }
     for p in &pngs {
         ico.extend_from_slice(p);
@@ -251,9 +253,8 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
     let iterations: u32 = opt(args, "--iterations", 20)?;
     let size = parse_size(&opt(args, "--size", "64MiB".to_string())?)?;
     let rate = parse_size(&opt(args, "--rate", "2MB".to_string())?)?;
-    let default_seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos() as u64;
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    let default_seed = since.as_secs() ^ u64::from(since.subsec_nanos());
     let seed: u64 = opt(args, "--seed", default_seed)?;
     guard_size(args, size, &workspace_root().join("target"))?;
     let cli = build_cli(flag(args, "--release"))?;
@@ -266,7 +267,7 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
     std::fs::create_dir_all(&target)?;
     remove_tree_within(&base, &target, "crash")?;
     // Rough single-run duration: the adaptive ramp reaches ~8-16 connections.
-    let est_ms = (size as f64 / (rate as f64 * 8.0) * 1000.0) as u64;
+    let est_ms = rdm_model::num::f64_to_u64(size as f64 / (rate as f64 * 8.0) * 1000.0);
     let mut failures = 0;
     for i in 0..iterations {
         let dir = base.join(format!("run-{i}"));
@@ -482,9 +483,10 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
                     scenario: scenario.to_string(),
                     tool: tool.clone(),
                     secs,
-                    mib_s: size as f64 / 1048576.0 / secs,
+                    mib_s: size as f64 / 1_048_576.0 / secs,
                     connections: st.connections,
-                    overfetch: st.bytes_sent as i64 - size as i64,
+                    overfetch: rdm_model::num::u64_to_i64(st.bytes_sent)
+                        - rdm_model::num::u64_to_i64(size),
                     ok,
                 };
                 eprintln!(

@@ -1,5 +1,7 @@
 //! Human-readable sizes, speeds, durations and dates.
 
+use rdm_model::num;
+
 /// Decimal units (MB = 10^6), as file managers on Linux/macOS and our quota use.
 pub fn size(b: u64) -> String {
     const U: [&str; 6] = ["B", "kB", "MB", "GB", "TB", "PB"];
@@ -54,7 +56,7 @@ pub fn speed(bps: f64) -> String {
     if !bps.is_finite() || bps < 1.0 {
         return String::new();
     }
-    format!("{}/s", size(bps as u64))
+    format!("{}/s", size(num::f64_to_u64(bps)))
 }
 
 /// `0:42`, `12:05`, `1:02:03`, `3 d 4 h`.
@@ -71,7 +73,7 @@ pub fn eta(secs: u64) -> String {
 
 pub fn percent(done: u64, total: Option<u64>) -> Option<f32> {
     let t = total.filter(|t| *t > 0)?;
-    Some((done.min(t) as f64 / t as f64 * 100.0) as f32)
+    Some(num::f64_to_f32(done.min(t) as f64 / t as f64 * 100.0))
 }
 
 /// "Today 14:02", "Yesterday 09:10", "Mon 08:00" (within a week), else "2026-11-02".

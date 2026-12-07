@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use rdm_model::num;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use tracing::{debug, info, warn};
@@ -1043,7 +1044,7 @@ async fn fetch_sample(
         o.conn.abandon();
         return Err(status_error(o.head.status));
     }
-    let mut out = Vec::with_capacity(k as usize);
+    let mut out = Vec::with_capacity(num::u64_to_usize(k));
     while (out.len() as u64) < k {
         let c = timeout(policy.stall_timeout, o.conn.chunk())
             .await
@@ -1051,7 +1052,7 @@ async fn fetch_sample(
         let Some(c) = c else { break };
         out.extend_from_slice(&c);
     }
-    out.truncate(k as usize);
+    out.truncate(num::u64_to_usize(k));
     o.conn.abandon();
     Ok(out)
 }
@@ -1222,7 +1223,7 @@ async fn resume(
     let sample_match = if k > 0 {
         let p = part.clone();
         let local = blocking(move || {
-            let mut local = vec![0u8; k as usize];
+            let mut local = vec![0u8; num::u64_to_usize(k)];
             p.read_at(a, &mut local).map(|()| local)
         })
         .await?;
@@ -1242,7 +1243,7 @@ async fn resume(
                 };
                 let p = part.clone();
                 let local = blocking(move || {
-                    let mut local = vec![0u8; k2 as usize];
+                    let mut local = vec![0u8; num::u64_to_usize(k2)];
                     p.read_at(a2, &mut local).map(|()| local)
                 })
                 .await?;
@@ -1786,7 +1787,7 @@ impl Ramp {
             debug!(
                 from = before,
                 to = self.target,
-                thr_mib_s = thr / 1048576.0,
+                thr_mib_s = thr / 1_048_576.0,
                 "connection target changed"
             );
         }
@@ -1827,9 +1828,9 @@ struct Jitter(u64);
 
 impl Jitter {
     fn new() -> Self {
-        let seed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(7, |d| d.as_nanos() as u64);
+        let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(7, |d| {
+            d.as_secs().rotate_left(32) ^ u64::from(d.subsec_nanos())
+        });
         Self(seed | 1)
     }
 
@@ -1841,7 +1842,7 @@ impl Jitter {
     }
 
     fn upto(&mut self, max: Duration) -> Duration {
-        let ms = max.as_millis().max(1) as u64;
+        let ms = u64::try_from(max.as_millis().max(1)).unwrap_or(u64::MAX);
         Duration::from_millis(self.next() % ms)
     }
 }
@@ -2024,7 +2025,7 @@ async fn engine(
         if !stopping && fatal.is_none() && faults_no_progress < 8 {
             let est = estimates(&workers, latency);
             loop {
-                let used = workers.len() as u32 + backoffs.len() as u32;
+                let used = num::usize_to_u32(workers.len() + backoffs.len());
                 if used >= limited_target(ramp.target, &sh.limiter) {
                     break;
                 }
@@ -2081,7 +2082,7 @@ async fn engine(
                 let Some(ev) = ev else { continue };
                 match ev {
                     Ev::Ready { w, after, reply } => {
-                        let a = if stopping || fatal.is_some() || (workers.len() as u32 > limited_target(ramp.target, &sh.limiter) && after.is_some()) {
+                        let a = if stopping || fatal.is_some() || (num::usize_to_u32(workers.len()) > limited_target(ramp.target, &sh.limiter) && after.is_some()) {
                             sh.table().release(w);
                             Assignment::Retire
                         } else {
@@ -2131,7 +2132,7 @@ async fn engine(
                         };
                         match &fault {
                             Fault::Throttled(_, ra) => {
-                                ramp.throttle(workers.len() as u32, Instant::now());
+                                ramp.throttle(num::usize_to_u32(workers.len()), Instant::now());
                                 if let Some(s) = ra {
                                     delay = delay.max(Duration::from_secs((*s).min(600)));
                                 }
@@ -2150,7 +2151,7 @@ async fn engine(
                                             epx.quarantined_until = Some(Instant::now() + Duration::from_secs(300));
                                         }
                                         if e.is_refusal() {
-                                            ramp.throttle(workers.len() as u32, Instant::now());
+                                            ramp.throttle(num::usize_to_u32(workers.len()), Instant::now());
                                         }
                                     }
                                 }
@@ -2228,7 +2229,7 @@ async fn engine(
                 last_claimed = claimed;
                 speed.update(inst, dt);
                 speed_slow.update(inst, dt);
-                ramp.tick(now, claimed, workers.len() as u32, latency);
+                ramp.tick(now, claimed, num::usize_to_u32(workers.len()), latency);
                 let conns = workers.iter().map(|(id, i)| ConnView {
                     id: *id,
                     peer: endpoints[i.ep].addr,
@@ -2241,7 +2242,7 @@ async fn engine(
                     v.durable = durable;
                     v.speed = speed.value;
                     v.eta = eta;
-                    v.live = workers.len() as u32;
+                    v.live = num::usize_to_u32(workers.len());
                     v.target = ramp.target;
                     v.cap = ramp.cap;
                     v.segments = views;
@@ -2351,7 +2352,7 @@ const LIMITED_PER_CONN: u64 = 256 << 10;
 /// The connection target, lowered while a speed limit is set.
 fn limited_target(target: u32, limiter: &Limiter) -> u32 {
     match limiter.rate() {
-        Some(r) => target.min((r / LIMITED_PER_CONN).clamp(1, u64::from(u32::MAX)) as u32),
+        Some(r) => target.min(u32::try_from((r / LIMITED_PER_CONN).max(1)).unwrap_or(u32::MAX)),
         None => target,
     }
 }
@@ -2692,8 +2693,9 @@ async fn stream(
                 buf.off = off;
                 buf.since = Some(Instant::now());
             }
-            let s = (off - pos) as usize;
-            buf.data.extend_from_slice(&data[s..s + len as usize]);
+            let s = num::u64_to_usize(off - pos);
+            buf.data
+                .extend_from_slice(&data[s..s + num::u64_to_usize(len)]);
             bytes.fetch_add(len, Ordering::Relaxed);
             if buf.data.len() >= buf.cap || buf.since.is_some_and(|t| t.elapsed() >= FLUSH_AGE) {
                 flush(sh, buf).await?;

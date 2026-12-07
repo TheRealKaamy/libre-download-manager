@@ -2,6 +2,8 @@
 //! size is crisp and there is one source of truth. `cargo xtask icons` writes the
 //! PNG/ICO files under `packaging/icons/` from it.
 
+use rdm_model::num;
+
 /// The app icon, drawn here (no image files): a disc with a down arrow over a
 /// base line, accent-colored while downloading, grey when idle. ARGB32, big-endian
 /// (the `StatusNotifierItem` pixmap format), `size` by `size` pixels.
@@ -40,10 +42,10 @@ pub fn argb(size: u32, active: bool) -> Vec<u8> {
                     0
                 } else {
                     let wa = w / a;
-                    (f32::from(c) * (1.0 - wa) + 255.0 * wa).round() as u8
+                    num::f32_to_u8((f32::from(c) * (1.0 - wa) + 255.0 * wa).round())
                 }
             };
-            out.extend_from_slice(&[(a * 255.0).round() as u8, mix(r), mix(g), mix(b)]);
+            out.extend_from_slice(&[num::f32_to_u8((a * 255.0).round()), mix(r), mix(g), mix(b)]);
         }
     }
     out

@@ -66,8 +66,8 @@ fn push_detail(id: i64) {
             let frac = [
                 0.62, 0.35, 0.48, 0.21, 0.55, 0.3, 0.41, 0.27, 0.5, 0.38, 0.24, 0.45, 0.33, 0.29,
                 0.52, 0.19,
-            ][i as usize];
-            let cursor = start + ((end - start) as f64 * frac) as u64;
+            ][usize::try_from(i).unwrap()];
+            let cursor = start + rdm_model::num::f64_to_u64((end - start) as f64 * frac);
             rdm_ipc::api::Span {
                 start,
                 end,

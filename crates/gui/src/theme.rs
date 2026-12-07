@@ -5,6 +5,7 @@ use egui::{
     Color32, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, Style, TextStyle, Theme,
     Visuals,
 };
+use rdm_model::num;
 
 /// Colour tokens of one theme.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,9 +39,11 @@ pub struct Palette {
 }
 
 const fn hex(v: u32) -> Color32 {
-    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+    let [_, r, g, b] = v.to_be_bytes();
+    Color32::from_rgb(r, g, b)
 }
 
+#[expect(clippy::unreadable_literal, reason = "colors are written as 0xRRGGBB")]
 pub const DARK: Palette = Palette {
     bg_app: hex(0x15171C),
     bg_card: hex(0x1A1D23),
@@ -67,6 +70,7 @@ pub const DARK: Palette = Palette {
     backdrop: Color32::from_black_alpha(140),
 };
 
+#[expect(clippy::unreadable_literal, reason = "colors are written as 0xRRGGBB")]
 pub const LIGHT: Palette = Palette {
     bg_app: hex(0xF4F5F7),
     bg_card: hex(0xFFFFFF),
@@ -102,6 +106,15 @@ pub const SP5: f32 = 20.0;
 pub const SP6: f32 = 24.0;
 /// Window edge and region gutter.
 pub const GUTTER: f32 = SP4;
+
+/// A spacing value as egui's whole-pixel margin type.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "spacing values are small whole numbers"
+)]
+pub const fn margin(v: f32) -> i8 {
+    v as i8
+}
 
 // Radii.
 pub const RADIUS_PANEL: u8 = 14;
@@ -162,13 +175,15 @@ pub fn accent_at(p: &Palette, t: f32) -> Color32 {
 }
 
 pub fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
-    let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    let m =
+        |x: u8, y: u8| num::f32_to_u8((f32::from(x) + (f32::from(y) - f32::from(x)) * t).round());
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
 /// Grey-out for paused progress: mix toward the track colour.
 pub fn desaturate(p: &Palette, c: Color32) -> Color32 {
-    let l = (f32::from(c.r()) * 0.3 + f32::from(c.g()) * 0.59 + f32::from(c.b()) * 0.11) as u8;
+    let l =
+        num::f32_to_u8(f32::from(c.r()) * 0.3 + f32::from(c.g()) * 0.59 + f32::from(c.b()) * 0.11);
     lerp(Color32::from_rgb(l, l, l), p.track, 0.25)
 }
 
@@ -276,8 +291,8 @@ fn style(p: &Palette, dark: bool) -> Style {
     .into();
     s.spacing.item_spacing = egui::vec2(SP2, SP2);
     s.spacing.button_padding = egui::vec2(SP3, SP1 + 2.0);
-    s.spacing.window_margin = Margin::same(SP6 as i8);
-    s.spacing.menu_margin = Margin::same(SP1 as i8 + 2);
+    s.spacing.window_margin = Margin::same(margin(SP6));
+    s.spacing.menu_margin = Margin::same(margin(SP1) + 2);
     s.spacing.menu_spacing = 2.0;
     s.spacing.interact_size = egui::vec2(24.0, MENU_ITEM_H);
     s.spacing.icon_width = ICON_SM;

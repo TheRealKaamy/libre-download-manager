@@ -344,7 +344,7 @@ impl RdmApp {
         let pal = theme::palette(ctx);
         let frame = egui::Frame::NONE
             .fill(pal.bg_app)
-            .inner_margin(egui::Margin::same(MARGIN as i8));
+            .inner_margin(egui::Margin::same(theme::margin(MARGIN)));
         let mut size = spec.size;
         if !spec.resizable
             && let Some(h) = self.win_heights.get(&spec.id)

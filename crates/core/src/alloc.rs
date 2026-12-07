@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 
+use rdm_model::num;
+
 /// Identifies a worker (one connection).
 pub type WorkerId = u32;
 /// Identifies a segment (stable for the segment's lifetime).
@@ -626,7 +628,7 @@ pub fn split_point(c: u64, e: u64, v: f64, vn: f64, l: f64) -> Option<u64> {
     if !(mid > cf && mid < ef) {
         return None;
     }
-    Some(mid.floor() as u64)
+    Some(num::f64_to_u64(mid.floor()))
 }
 
 #[cfg(test)]
@@ -847,7 +849,7 @@ mod tests {
                     continue;
                 };
                 // Each step, a worker receives one second of data at its rate.
-                let n = rate(w) as u64;
+                let n = num::f64_to_u64(rate(w));
                 let c = t.claim(w, seg, p, n);
                 if let Some((off, len)) = c.take {
                     t.write_done(off, len);

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use rdm_core::journal::JournalError;
+use rdm_model::num;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -150,7 +151,7 @@ fn item_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Item, String)> {
             last_try_unix: r.get(10)?,
             last_error: r.get(11)?,
             overwrite: r.get(12)?,
-            speed_limit: r.get::<_, Option<i64>>(13)?.map(|v| v.max(0) as u64),
+            speed_limit: r.get::<_, Option<i64>>(13)?.map(num::i64_to_u64),
             checksum: r.get(14)?,
             verified: r.get(15)?,
             checksum_source: r.get(16)?,
@@ -170,10 +171,10 @@ fn queue_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
         name: r.get(1)?,
         kind: r.get(2)?,
         builtin: r.get(3)?,
-        max_parallel: r.get::<_, i64>(4)?.clamp(1, 64) as u32,
+        max_parallel: num::i64_to_u32(r.get::<_, i64>(4)?.clamp(1, 64)),
         retry_cap: r
             .get::<_, Option<i64>>(5)?
-            .map(|v| v.clamp(1, 10_000) as u32),
+            .map(|v| num::i64_to_u32(v.clamp(1, 10_000))),
         schedule_json: r.get(6)?,
         actions_json: r.get(7)?,
     })
@@ -222,7 +223,7 @@ impl Catalog {
         let conn = self.lock()?;
         conn.execute(
             "UPDATE items SET speed_limit = ?2 WHERE id = ?1",
-            params![id, limit.map(|v| v.min(i64::MAX as u64) as i64)],
+            params![id, limit.map(num::u64_to_i64)],
         )
         .map_err(st)?;
         Ok(())
@@ -353,7 +354,7 @@ impl Catalog {
                 .execute(
                     "INSERT OR IGNORE INTO batch_items (batch_id, item_id, position)
                      SELECT ?1, id, ?3 FROM items WHERE id = ?2",
-                    params![id, item, pos as i64],
+                    params![id, item, num::usize_to_i64(pos)],
                 )
                 .map_err(st)?;
         }
@@ -422,8 +423,8 @@ impl Catalog {
                 Ok((
                     r.get::<_, i64>(0)?,
                     ItemFacts {
-                        total: r.get::<_, Option<i64>>(1)?.map(|v| v.max(0) as u64),
-                        durable: r.get::<_, i64>(2)?.max(0) as u64,
+                        total: r.get::<_, Option<i64>>(1)?.map(num::i64_to_u64),
+                        durable: num::i64_to_u64(r.get::<_, i64>(2)?),
                         dest_path: r.get::<_, Option<String>>(3)?.map(PathBuf::from),
                         resumable: r.get(4)?,
                         state: r.get(5)?,
@@ -622,7 +623,7 @@ impl Catalog {
         for (pos, id) in order.iter().enumerate() {
             tx.execute(
                 "UPDATE queue_items SET position = ?3 WHERE queue_id = ?1 AND item_id = ?2",
-                params![queue_id, id, pos as i64],
+                params![queue_id, id, num::usize_to_i64(pos)],
             )
             .map_err(st)?;
         }

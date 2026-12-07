@@ -135,10 +135,10 @@ mod linux {
             let active = self.state.downloading > 0;
             [22, 32, 48, 64]
                 .into_iter()
-                .map(|s| Icon {
-                    width: s as i32,
-                    height: s as i32,
-                    data: icon_argb(s, active),
+                .map(|s: u16| Icon {
+                    width: i32::from(s),
+                    height: i32::from(s),
+                    data: icon_argb(u32::from(s), active),
                 })
                 .collect()
         }

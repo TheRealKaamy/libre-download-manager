@@ -164,7 +164,7 @@ async fn slow_disk_pushes_back_without_piling_up() {
     // 8 connections x 256 KiB = 2 MiB of buffers, plus what the disk writes in
     // about a second before a commit makes it durable (interval + tick + fsync).
     // That depends on the disk's speed, never on the file's size.
-    let bound = (2u64 << 20) + disk_rate as u64;
+    let bound = (2u64 << 20) + rdm_model::num::f64_to_u64(disk_rate);
     assert!(
         r.peak_ahead <= bound && r.peak_ahead < size / 3,
         "{} MiB received ahead of the disk (bound {} MiB, file {} MiB)",

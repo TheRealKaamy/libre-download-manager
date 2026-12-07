@@ -5,6 +5,7 @@ use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Align, Color32, CornerRadius, Layout, Painter, Pos2, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 use rdm_ipc::api::NoticeLevel;
+use rdm_model::num;
 
 use crate::app::{Action, Density, RdmApp};
 use crate::fmt;
@@ -63,7 +64,7 @@ fn gradient_rect(painter: &Painter, r: egui::Rect, radius: f32, p: &Palette) {
             color: egui::Color32::TRANSPARENT,
         });
     }
-    let n = n as u32;
+    let n = num::usize_to_u32(n);
     for i in 0..n {
         let j = (i + 1) % n;
         let (ii, io, ji, jo) = (1 + 2 * i, 2 + 2 * i, 1 + 2 * j, 2 + 2 * j);
@@ -205,7 +206,7 @@ impl RdmApp {
             .frame(
                 egui::Frame::NONE
                     .fill(pal.bg_app)
-                    .inner_margin(egui::Margin::symmetric(theme::GUTTER as i8 - 6, 0)),
+                    .inner_margin(egui::Margin::symmetric(theme::margin(theme::GUTTER) - 6, 0)),
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -612,7 +613,7 @@ impl RdmApp {
             .frame(
                 egui::Frame::NONE
                     .fill(pal.bg_app)
-                    .inner_margin(egui::Margin::symmetric(theme::GUTTER as i8, 0)),
+                    .inner_margin(egui::Margin::symmetric(theme::margin(theme::GUTTER), 0)),
             )
             .show(ui, |ui| {
                 let tools = self.tools();
@@ -769,7 +770,7 @@ impl RdmApp {
             .frame(
                 egui::Frame::NONE
                     .fill(pal.bg_app)
-                    .inner_margin(egui::Margin::symmetric(theme::GUTTER as i8 + 4, 0)),
+                    .inner_margin(egui::Margin::symmetric(theme::margin(theme::GUTTER) + 4, 0)),
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -915,7 +916,7 @@ impl RdmApp {
         let to = |(t, v): (f32, f64)| -> Pos2 {
             pos2(
                 rect.left() + (t / 60.0).clamp(0.0, 1.0) * rect.width(),
-                rect.bottom() - (v / max) as f32 * rect.height(),
+                rect.bottom() - num::f64_to_f32(v / max) * rect.height(),
             )
         };
         let line: Vec<Pos2> = pts.into_iter().map(to).collect();

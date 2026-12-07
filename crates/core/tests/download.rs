@@ -906,7 +906,7 @@ async fn a_fully_saved_download_finishes_even_if_the_server_cant_resume() {
     rec.resumable = false;
     rec.segments[0].mark = size;
     let part = rdm_core::storage::PartFile::create(&rec.part_path, Some(size)).unwrap();
-    part.write_at(0, &content::bytes(12, 0, 0, size as usize))
+    part.write_at(0, &content::bytes(12, 0, 0, usize::try_from(size).unwrap()))
         .unwrap();
     drop(part);
     j.commit(&rec).unwrap();

@@ -8,6 +8,11 @@
 //!   the queue resumes when the sliding window frees up.
 //! - A scheduled stop or a manual stop pauses everything; completion actions are
 //!   returned only for a natural finish.
+#![expect(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "item ids are i64 in the catalog and u64 in the runner; one id type fixes this"
+)]
 
 use std::collections::HashMap;
 use std::sync::Arc;

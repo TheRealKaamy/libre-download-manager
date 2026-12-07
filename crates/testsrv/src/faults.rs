@@ -255,9 +255,9 @@ pub fn percent_decode(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'%' if i + 2 < b.len() => {
-                let h = |c: u8| (c as char).to_digit(16);
+                let h = |c: u8| (c as char).to_digit(16).and_then(|d| u8::try_from(d).ok());
                 if let (Some(x), Some(y)) = (h(b[i + 1]), h(b[i + 2])) {
-                    out.push((x * 16 + y) as u8);
+                    out.push(x * 16 + y);
                     i += 3;
                 } else {
                     out.push(b'%');

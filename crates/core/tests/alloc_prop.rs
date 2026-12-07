@@ -17,6 +17,11 @@ enum Op {
     Rates { seed: u64 },
 }
 
+/// A byte offset as an index into the per-byte tables.
+fn ix(b: u64) -> usize {
+    usize::try_from(b).unwrap()
+}
+
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         3 => (1u32..6).prop_map(|w| Op::Ready { w }),
@@ -65,8 +70,8 @@ impl Model {
             total,
             workers: HashMap::new(),
             after: HashMap::new(),
-            claimed: vec![false; total as usize],
-            written: vec![false; total as usize],
+            claimed: vec![false; ix(total)],
+            written: vec![false; ix(total)],
             pending: Vec::new(),
             persisted,
             est: Estimates {
@@ -83,8 +88,8 @@ impl Model {
                 self.est.rates.clear();
                 for w in self.workers.keys() {
                     x = x
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
                     if x % 5 != 0 {
                         self.est.rates.insert(*w, 1.0 + (x >> 40) as f64 % 1000.0);
                     }
@@ -115,8 +120,8 @@ impl Model {
                 let c = self.t.claim(w, s.seg, s.pos, n);
                 if let Some((off, len)) = c.take {
                     for b in off..off + len {
-                        assert!(!self.claimed[b as usize], "byte {b} claimed twice");
-                        self.claimed[b as usize] = true;
+                        assert!(!self.claimed[ix(b)], "byte {b} claimed twice");
+                        self.claimed[ix(b)] = true;
                     }
                     self.pending.push((off, len));
                 }
@@ -138,7 +143,7 @@ impl Model {
                 }
                 let (off, len) = self.pending.remove(k % self.pending.len());
                 for b in off..off + len {
-                    self.written[b as usize] = true;
+                    self.written[ix(b)] = true;
                 }
                 self.t.write_done(off, len);
             }
@@ -147,7 +152,7 @@ impl Model {
                 // Saved marks never go past bytes that were really written.
                 for r in &snap {
                     for b in r.start..r.mark {
-                        assert!(self.written[b as usize], "commit claims unwritten byte {b}");
+                        assert!(self.written[ix(b)], "commit claims unwritten byte {b}");
                     }
                 }
                 self.t.mark_durable(&snap);
@@ -161,10 +166,10 @@ impl Model {
                 self.after.clear();
                 self.pending.clear();
                 // New session: only durable bytes survive.
-                let mut durable = vec![false; self.total as usize];
+                let mut durable = vec![false; ix(self.total)];
                 for r in &self.persisted {
                     for b in r.start..r.mark {
-                        durable[b as usize] = true;
+                        durable[ix(b)] = true;
                     }
                 }
                 self.written = durable.clone();
@@ -183,16 +188,13 @@ impl Model {
         self.t.check_invariants().unwrap();
         for s in self.t.segments() {
             for b in s.start..s.cursor {
-                assert!(self.claimed[b as usize], "below cursor but unclaimed: {b}");
+                assert!(self.claimed[ix(b)], "below cursor but unclaimed: {b}");
             }
             for b in s.cursor..s.end {
-                assert!(!self.claimed[b as usize], "above cursor but claimed: {b}");
+                assert!(!self.claimed[ix(b)], "above cursor but claimed: {b}");
             }
             for b in s.start..s.written {
-                assert!(
-                    self.written[b as usize],
-                    "below written but not written: {b}"
-                );
+                assert!(self.written[ix(b)], "below written but not written: {b}");
             }
         }
         for (w, st) in &self.workers {

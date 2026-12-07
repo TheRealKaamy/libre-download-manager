@@ -15,6 +15,7 @@ use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
+use rdm_model::num;
 use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -839,7 +840,7 @@ pub(crate) async fn pump(sink: &mut Sink, p: &StreamPlan, mut on_sent: impl FnMu
                 () = sink.closed() => return PumpEnd::Gone,
             }
         }
-        let mut buf = vec![0u8; n as usize];
+        let mut buf = vec![0u8; num::u64_to_usize(n)];
         content::fill(p.seed, p.version, p.from + sent, &mut buf);
         if !sink.send(Bytes::from(buf)).await {
             return PumpEnd::Gone;

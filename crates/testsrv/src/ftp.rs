@@ -307,15 +307,18 @@ async fn session(stream: TcpStream, conn_id: u64, st: Arc<State>) -> io::Result<
 }
 
 fn parse_port(arg: &str) -> Option<SocketAddr> {
-    let n: Vec<u16> = arg
+    // PORT h1,h2,h3,h4,p1,p2: each number is one byte.
+    let n: Vec<u8> = arg
         .split(',')
         .map(|x| x.trim().parse().ok())
         .collect::<Option<_>>()?;
-    if n.len() != 6 || n.iter().any(|&x| x > 255) {
+    let [a, b, c, d, p1, p2] = n[..] else {
         return None;
-    }
-    let ip = IpAddr::from([n[0] as u8, n[1] as u8, n[2] as u8, n[3] as u8]);
-    Some(SocketAddr::new(ip, (n[4] << 8) | n[5]))
+    };
+    Some(SocketAddr::new(
+        IpAddr::from([a, b, c, d]),
+        u16::from_be_bytes([p1, p2]),
+    ))
 }
 
 fn parse_eprt(arg: &str) -> Option<SocketAddr> {

@@ -4,6 +4,7 @@
 //! be produced in O(len) with no storage, and tests can compute the expected digest
 //! independently of the server.
 
+use rdm_model::num;
 use sha2::{Digest, Sha256};
 
 const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -48,7 +49,7 @@ pub fn sha256(size: u64, seed: u64, version: u64) -> [u8; 32] {
     let mut buf = vec![0u8; 1 << 20];
     let mut off = 0u64;
     while off < size {
-        let n = ((size - off) as usize).min(buf.len());
+        let n = num::u64_to_usize(size - off).min(buf.len());
         fill(seed, version, off, &mut buf[..n]);
         h.update(&buf[..n]);
         off += n as u64;
@@ -95,7 +96,7 @@ pub fn digest_of(algo: &str, size: u64, seed: u64, version: u64) -> Vec<u8> {
         let mut buf = vec![0u8; 1 << 20];
         let mut off = 0u64;
         while off < size {
-            let n = ((size - off) as usize).min(buf.len());
+            let n = num::u64_to_usize(size - off).min(buf.len());
             fill(seed, version, off, &mut buf[..n]);
             h.update(&buf[..n]);
             off += n as u64;

@@ -326,7 +326,8 @@ impl Host {
             .flatten()
             .unwrap_or_default();
         let now = jiff::Zoned::now();
-        let minute = (now.hour() as u16) * 60 + now.minute() as u16;
+        let minute =
+            u16::try_from(i32::from(now.hour()) * 60 + i32::from(now.minute())).unwrap_or(0);
         let rate = g.rate_at(minute);
         if rate != self.manager.global_limit() {
             info!(?rate, "global speed limit");
@@ -802,8 +803,9 @@ impl Host {
                     let n = value
                         .as_u64()
                         .filter(|n| (1..=64).contains(n))
+                        .and_then(|n| u32::try_from(n).ok())
                         .ok_or_else(|| err(ErrorCode::InvalidRequest, "expected 1 to 64"))?;
-                    self.manager.set_max_total(n as u32);
+                    self.manager.set_max_total(n);
                 }
                 self.catalog.set_setting(&key, &value).map_err(internal)?;
                 let global = key == rdm_ipc::api::GLOBAL_LIMIT_KEY;

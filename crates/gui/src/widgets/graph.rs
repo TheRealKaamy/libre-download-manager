@@ -4,6 +4,7 @@
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Align2, Color32, Pos2, Rect, Shape, Stroke, Ui, pos2};
+use rdm_model::num;
 
 use crate::fmt;
 use crate::theme;
@@ -23,7 +24,7 @@ pub fn paint(ui: &Ui, rect: Rect, samples: &[(f32, f64)], span: f32, avg: Option
         .chain(avg)
         .fold(0.0f64, f64::max);
     let top = nice_ceiling(peak.max(1024.0));
-    let y_of = |v: f64| plot.bottom() - (v / top).clamp(0.0, 1.0) as f32 * plot.height();
+    let y_of = |v: f64| plot.bottom() - num::f64_to_f32((v / top).clamp(0.0, 1.0)) * plot.height();
     let x_of = |ago: f32| plot.right() - (ago / span).clamp(0.0, 1.0) * plot.width();
     // Grid: 0, ½, top.
     for f in [0.0, 0.5, 1.0] {
@@ -44,7 +45,7 @@ pub fn paint(ui: &Ui, rect: Rect, samples: &[(f32, f64)], span: f32, avg: Option
     painter.text(
         pos2(plot.left(), rect.bottom()),
         Align2::LEFT_BOTTOM,
-        format!("{} s ago", span as u32),
+        format!("{} s ago", num::f32_to_usize(span)),
         theme::font(theme::SMALL),
         p.text2,
     );
@@ -67,7 +68,7 @@ pub fn paint(ui: &Ui, rect: Rect, samples: &[(f32, f64)], span: f32, avg: Option
         };
         for w in pts.windows(2) {
             let (a, b) = (w[0], w[1]);
-            let i = mesh.vertices.len() as u32;
+            let i = num::usize_to_u32(mesh.vertices.len());
             for (pos, c) in [
                 (a, fill(a.x)),
                 (b, fill(b.x)),

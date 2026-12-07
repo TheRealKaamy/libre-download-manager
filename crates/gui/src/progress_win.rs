@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use egui::{Align, Key, Layout, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use rdm_ipc::api::{DetailView, ItemId, ItemView, ProgressView, Request, Span};
+use rdm_model::num;
 
 use crate::app::{Action, Pending, RdmApp};
 use crate::dialogs::{Spec, close_requested, disclosure, footer, muted};
@@ -131,7 +132,10 @@ impl Live {
         }
         let next = self.shown_received + (target - self.shown_received) * ease(0.12);
         self.shown_received = next.max(self.shown_received);
-        (self.shown_received as u64, self.shown_speed.max(0.0))
+        (
+            num::f64_to_u64(self.shown_received),
+            self.shown_speed.max(0.0),
+        )
     }
 }
 
@@ -596,7 +600,7 @@ fn download_page(
             Some(e) => {
                 let slow = t.saturating_sub(pv.received) as f64 / e as f64;
                 if slow > 1.0 {
-                    fmt::eta_words((t.saturating_sub(done) as f64 / slow) as u64)
+                    fmt::eta_words(num::f64_to_u64(t.saturating_sub(done) as f64 / slow))
                 } else {
                     "-".into()
                 }
@@ -867,7 +871,7 @@ fn connection_table(ui: &mut Ui, detail: Option<&DetailView>, active: bool) {
                 );
                 ui.painter().rect_filled(track, 2.0, pal.track);
                 let mut fill = track;
-                fill.set_width((bw * (v / max_speed) as f32).max(1.0));
+                fill.set_width((bw * num::f64_to_f32(v / max_speed)).max(1.0));
                 ui.painter().rect_filled(fill, 2.0, pal.accent_b);
             }
             ui.painter()

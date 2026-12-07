@@ -11,6 +11,7 @@ use rdm_ipc::api::{
     BROWSER_CAPTURE_KEY, BROWSER_SKIP_SITES_KEY, BROWSER_TYPES_DEFAULT, BROWSER_TYPES_KEY,
     BrowserSetup, BrowserView, CategoryView, Request,
 };
+use rdm_model::num;
 
 use crate::app::{
     Density, Pending, RdmApp, SHOW_COMPLETE_KEY, SHOW_FILE_INFO_KEY, SHOW_PROGRESS_KEY,
@@ -219,7 +220,7 @@ impl OptionsWin {
                         self.quota_unit = 0;
                         self.quota_amount = (l / 1_000_000).clamp(1, 9999) as u32;
                     }
-                    self.quota_hours = (w / 3600).clamp(1, 720) as u32;
+                    self.quota_hours = num::i64_to_u32((w / 3600).clamp(1, 720));
                 }
             }
             _ => {}
@@ -232,7 +233,7 @@ impl OptionsWin {
         } else {
             1000
         };
-        let m = |(h, m): (u32, u32)| (h * 60 + m) as u16;
+        let m = |(h, m): (u32, u32)| u16::try_from(h * 60 + m).unwrap_or(0);
         serde_json::to_value(rdm_ipc::api::GlobalLimit {
             on: self.speed_on,
             rate: u64::from(self.speed_amount) * unit,

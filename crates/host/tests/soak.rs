@@ -144,7 +144,7 @@ async fn soak() {
         .unwrap_or_else(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map_or(1, |d| d.as_nanos() as u64)
+                .map_or(1, |d| d.as_secs() ^ u64::from(d.subsec_nanos()))
                 | 1
         });
     let base = std::env::var("RDM_SOAK_DIR").map_or_else(|_| std::env::temp_dir(), PathBuf::from);
@@ -307,7 +307,9 @@ async fn soak() {
         if now >= next_chaos && online_again.is_none() {
             next_chaos = now + Duration::from_millis(500 + rng.below(1500));
             let ids: Vec<ItemId> = live.keys().copied().collect();
-            let pick = ids.get(rng.below(ids.len() as u64) as usize).copied();
+            let pick = ids
+                .get(usize::try_from(rng.below(ids.len() as u64)).unwrap())
+                .copied();
             match rng.below(100) {
                 0..40 => {
                     if let Some(id) = pick {

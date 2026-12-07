@@ -18,6 +18,7 @@ name = "rdm-testsrv"
 path = "src/main.rs"
 
 [dependencies]
+rdm-model.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 http.workspace = true

@@ -13,7 +13,7 @@ use crate::widgets::menu::{self, Lead};
 impl RdmApp {
     pub(crate) fn sidebar(&mut self, ui: &mut Ui) {
         let pal = theme::palette(ui.ctx());
-        let g = theme::GUTTER as i8;
+        let g = theme::margin(theme::GUTTER);
         egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(theme::SIDEBAR_W)
@@ -33,7 +33,7 @@ impl RdmApp {
                     .fill(pal.bg_card)
                     .stroke(Stroke::new(1.0, pal.hairline))
                     .corner_radius(CornerRadius::same(theme::RADIUS_PANEL))
-                    .inner_margin(egui::Margin::same(theme::SP2 as i8))
+                    .inner_margin(egui::Margin::same(theme::margin(theme::SP2)))
                     .show(ui, |ui| {
                         ui.set_min_height(ui.available_height());
                         egui::ScrollArea::vertical()

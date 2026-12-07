@@ -152,7 +152,7 @@ pub fn progress_view(id: i64, v: &DownloadView, has_slot: bool, max_spans: usize
             end: s.end,
             cursor: s.cursor.clamp(s.start, s.end),
             durable: s.durable.clamp(s.start, s.end),
-            live: s.claimers.len().min(u8::MAX as usize) as u8,
+            live: u8::try_from(s.claimers.len()).unwrap_or(u8::MAX),
         })
         .collect();
     ProgressView {

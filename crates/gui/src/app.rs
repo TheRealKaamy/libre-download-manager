@@ -9,6 +9,7 @@ use rdm_ipc::api::{
     AddOutcome, AddRequest, ApiError, Client, DuplicateChoice, Event, Incoming, ItemId,
     NoticeLevel, QueueId, Reply, Request,
 };
+use rdm_model::num;
 
 use crate::dialogs::{AddUrl, CompleteWin, Confirm, Duplicate, FileInfo, Properties, WindowMode};
 use crate::options_win::OptionsWin;
@@ -480,7 +481,8 @@ impl RdmApp {
         if let Some(w) = v.get("widths").and_then(|x| x.as_object()) {
             for (k, x) in w {
                 if let (Some(c), Some(x)) = (Col::from_key(k), x.as_f64()) {
-                    self.widths.insert(c, (x as f32).clamp(40.0, 1200.0));
+                    self.widths
+                        .insert(c, num::f64_to_f32(x).clamp(40.0, 1200.0));
                 }
             }
         }
@@ -639,7 +641,7 @@ impl RdmApp {
                 if key == ZOOM_KEY
                     && let Some(z) = raw.as_f64()
                 {
-                    self.pending_zoom = Some((z as f32).clamp(0.5, 3.0));
+                    self.pending_zoom = Some(num::f64_to_f32(z).clamp(0.5, 3.0));
                 }
                 if key == COLUMNS_KEY {
                     self.load_columns(&raw);
@@ -951,7 +953,7 @@ impl RdmApp {
         let next = match cur {
             None if delta >= 0 => 0,
             None => rows.len() - 1,
-            Some(i) => (i as isize + delta).clamp(0, rows.len() as isize - 1) as usize,
+            Some(i) => i.saturating_add_signed(delta).min(rows.len() - 1),
         };
         let id = rows[next];
         if extend {
@@ -1229,7 +1231,8 @@ impl RdmApp {
         // Dialogs are their own windows with their own keyboard; only when they're
         // embedded (no multi-window backend) do they share the main window's keys.
         let modal = self.any_dialog() && ctx.embed_viewports();
-        let page = ((self.list_viewport.1 / self.row_h()).floor() as isize - 1).max(1);
+        let rows = num::f32_to_usize(self.list_viewport.1 / self.row_h());
+        let page = isize::try_from(rows.saturating_sub(1).max(1)).unwrap_or(1);
         let mut paste = None;
         ctx.input(|i| {
             for e in &i.events {

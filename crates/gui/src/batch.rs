@@ -104,7 +104,7 @@ pub fn range(from: &str, to: &str, step: u32) -> Result<Vec<String>, BatchError>
                 } else {
                     u64::from(a) + i
                 };
-                char::from(v as u8).to_string()
+                char::from(u8::try_from(v).unwrap_or(b'?')).to_string()
             })
             .collect());
     }
@@ -820,7 +820,7 @@ impl RdmApp {
             let frame = egui::Frame::NONE
                 .fill(pal.bg_sunken)
                 .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
-                .inner_margin(egui::Margin::same(theme::SP2 as i8));
+                .inner_margin(egui::Margin::same(theme::margin(theme::SP2)));
             frame.show(ui, |ui| {
                 ui.set_min_size(vec2(ui.available_width(), LIST_H));
                 ui.set_max_height(LIST_H);

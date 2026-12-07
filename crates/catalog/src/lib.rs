@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rdm_core::alloc::SegSnap;
 use rdm_core::journal::{Journal, JournalError, JournalRecord, RecordState, SourceRecord};
 use rdm_core::proto::{DigestAlgo, DigestOrigin, ETag, ExpectedDigest, Identity};
+use rdm_model::num;
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub mod queues;
@@ -208,10 +209,11 @@ impl Catalog {
         if found > SCHEMA_VERSION {
             return Err(CatalogError::TooNew { found });
         }
-        for (i, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+        let done = usize::try_from(found).unwrap_or(0);
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(done) {
             let tx = conn.unchecked_transaction()?;
             tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+            tx.pragma_update(None, "user_version", num::usize_to_i64(i + 1))?;
             tx.commit()?;
         }
         Ok(Self {
@@ -233,7 +235,7 @@ pub(crate) fn st(e: impl std::fmt::Display) -> JournalError {
 pub(crate) fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+        .map_or(0, |d| num::u64_to_i64(d.as_secs()))
 }
 
 fn origin_str(o: DigestOrigin) -> &'static str {
@@ -362,18 +364,18 @@ impl Journal for Catalog {
         let rows = q
             .query_map(params![id], |r| {
                 Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
+                    num::i64_to_u64(r.get(0)?),
+                    num::i64_to_u64(r.get(1)?),
+                    num::i64_to_u64(r.get(2)?),
                 ))
             })
             .map_err(st)?;
         for row in rows {
             let (a, b, d) = row.map_err(st)?;
             segments.push(SegSnap {
-                start: a as u64,
-                end: b as u64,
-                mark: d as u64,
+                start: a,
+                end: b,
+                mark: d,
             });
         }
         Ok(Some(JournalRecord {
@@ -384,7 +386,7 @@ impl Journal for Catalog {
             dest_path: PathBuf::from(dest),
             resumable,
             identity: Identity {
-                total: total.map(|t| t as u64),
+                total: total.map(num::i64_to_u64),
                 etag,
                 last_modified: lm,
                 content_type: ctype,
@@ -453,7 +455,7 @@ impl Journal for Catalog {
             let hj = serde_json::to_string(&s.headers).map_err(st)?;
             tx.execute(
                 "INSERT INTO sources (download_id, position, original_url, final_url, headers_json) VALUES (?1,?2,?3,?4,?5)",
-                params![id, pos as i64, s.original_url, s.final_url, hj],
+                params![id, num::usize_to_i64(pos), s.original_url, s.final_url, hj],
             )
             .map_err(st)?;
         }

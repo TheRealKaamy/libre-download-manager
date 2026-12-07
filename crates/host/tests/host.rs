@@ -1179,7 +1179,7 @@ async fn one_host_per_state_folder_and_requests_over_the_socket() {
             instance::call(&d3, &Request::List, Duration::from_secs(5)),
             instance::call(
                 &d3,
-                &Request::Start { ids: vec![424242] },
+                &Request::Start { ids: vec![424_242] },
                 Duration::from_secs(5),
             ),
         )
@@ -1342,7 +1342,7 @@ async fn the_global_speed_limit_holds_for_all_downloads_together() {
     );
     // A limit only at other hours is not in force now.
     let now = jiff::Zoned::now();
-    let m = (now.hour() as u16) * 60 + now.minute() as u16;
+    let m = u16::try_from(i32::from(now.hour()) * 60 + i32::from(now.minute())).unwrap();
     let later = serde_json::json!({"on": true, "rate": 500_000, "between": [(m + 120) % 1440, (m + 180) % 1440]});
     call(
         &h,

@@ -397,7 +397,8 @@ impl Host {
             return;
         }
         let grace = self.cfg.countdown;
-        let deadline_unix = jiff::Timestamp::now().as_second() + grace.as_secs() as i64;
+        let deadline_unix =
+            jiff::Timestamp::now().as_second() + rdm_model::num::u64_to_i64(grace.as_secs());
         let view = CountdownView {
             action: a,
             reason,

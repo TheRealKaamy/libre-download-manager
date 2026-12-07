@@ -5,6 +5,7 @@
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, pos2};
 use rdm_ipc::api::Span;
+use rdm_model::num;
 
 use crate::theme::{self, Palette};
 
@@ -29,7 +30,7 @@ pub struct Bar<'a> {
 }
 
 fn quad(mesh: &mut Mesh, r: Rect, left: Color32, right: Color32) {
-    let i = mesh.vertices.len() as u32;
+    let i = num::usize_to_u32(mesh.vertices.len());
     let v = |pos: Pos2, color| Vertex {
         pos,
         uv: WHITE_UV,
@@ -44,7 +45,7 @@ fn quad(mesh: &mut Mesh, r: Rect, left: Color32, right: Color32) {
 }
 
 fn darken(c: Color32, f: f32) -> Color32 {
-    let m = |x: u8| (f32::from(x) * f) as u8;
+    let m = |x: u8| num::f32_to_u8(f32::from(x) * f);
     Color32::from_rgb(m(c.r()), m(c.g()), m(c.b()))
 }
 
@@ -53,8 +54,9 @@ pub fn paint(painter: &Painter, rect: Rect, bar: &Bar<'_>, p: &Palette) {
     let radius = CornerRadius::same(theme::RADIUS_BAR);
     painter.rect_filled(rect, radius, p.track);
     let w = rect.width().max(1.0);
-    let x_of =
-        |off: u64, total: u64| rect.left() + (off as f64 / total as f64 * f64::from(w)) as f32;
+    let x_of = |off: u64, total: u64| {
+        rect.left() + num::f64_to_f32(off as f64 / total as f64 * f64::from(w))
+    };
     let color_at = |x: f32| {
         let c = theme::accent_at(p, (x - rect.left()) / w);
         match bar.state {
@@ -78,7 +80,7 @@ pub fn paint(painter: &Painter, rect: Rect, bar: &Bar<'_>, p: &Palette) {
 
     // At most one span per ~10 px: narrow bars read as progress, not a barcode.
     let merged;
-    let max_spans = ((rect.width() / 10.0) as usize).max(1);
+    let max_spans = num::f32_to_usize(rect.width() / 10.0).max(1);
     let bar_spans: &[Span] = if bar.spans.len() > max_spans {
         merged = coalesce(bar.spans, max_spans);
         &merged

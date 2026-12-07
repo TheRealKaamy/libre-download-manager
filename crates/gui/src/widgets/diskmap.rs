@@ -7,6 +7,7 @@
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rdm_ipc::api::Span;
+use rdm_model::num;
 
 use super::segbar::BarState;
 use crate::fmt;
@@ -40,7 +41,8 @@ fn overlap(a0: u64, a1: u64, b0: u64, b1: u64) -> u64 {
 
 /// Byte range of block `i` of `n`.
 pub fn block_range(i: usize, n: usize, total: u64) -> (u64, u64) {
-    let at = |k: usize| (u128::from(total) * k as u128 / n.max(1) as u128) as u64;
+    let at =
+        |k: usize| u64::try_from(u128::from(total) * k as u128 / n.max(1) as u128).unwrap_or(total);
     (at(i), at(i + 1))
 }
 
@@ -130,7 +132,7 @@ pub fn layout(rect: Rect) -> Layout {
     }
     let ch = ((h - GAP * (rows as f32 - 1.0)) / rows as f32).clamp(1.0, MAX_CELL);
     // Near-square blocks across the width.
-    let cols = (((rect.width() + GAP) / (ch + GAP)).floor() as usize).max(1);
+    let cols = num::f32_to_usize((rect.width() + GAP) / (ch + GAP)).max(1);
     let cw = ((rect.width() - GAP * (cols as f32 - 1.0)) / cols as f32).max(1.0);
     Layout { cols, rows, cw, ch }
 }
@@ -142,7 +144,7 @@ pub fn grid(rect: Rect) -> (usize, usize) {
 }
 
 fn quad(mesh: &mut Mesh, r: Rect, c: Color32) {
-    let i = mesh.vertices.len() as u32;
+    let i = num::usize_to_u32(mesh.vertices.len());
     for p in [
         r.left_top(),
         r.right_top(),
@@ -239,8 +241,8 @@ pub fn show(
     );
     let resp = ui.interact(used, ui.id().with("diskmap"), Sense::hover());
     if let Some(pos) = resp.hover_pos() {
-        let c = ((pos.x - rect.left()) / pitch_x) as usize;
-        let r = ((pos.y - rect.top()) / pitch_y) as usize;
+        let c = num::f32_to_usize((pos.x - rect.left()) / pitch_x);
+        let r = num::f32_to_usize((pos.y - rect.top()) / pitch_y);
         let i = r * cols + c.min(cols - 1);
         if let Some(cell) = cells.get(i)
             && at(i).expand(GAP / 2.0).contains(pos)

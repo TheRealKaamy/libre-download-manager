@@ -129,7 +129,10 @@ pub mod size {
 const LIST_W: f32 = 220.0;
 
 fn hm(t: Time) -> (u32, u32) {
-    (t.hour() as u32, t.minute() as u32)
+    (
+        u32::try_from(t.hour()).unwrap_or(0),
+        u32::try_from(t.minute()).unwrap_or(0),
+    )
 }
 
 fn time_of((h, m): (u32, u32)) -> Time {
@@ -564,9 +567,9 @@ impl RdmApp {
                 if controls::checkbox(ui, &mut repeat, "Check for changes every").changed() {
                     s.sync_every = repeat.then(|| jiff::SignedDuration::from_mins(60));
                 }
-                let mut mins = s
-                    .sync_every
-                    .map_or(60, |d| (d.as_secs() / 60).clamp(1, 1440) as u32);
+                let mut mins = s.sync_every.map_or(60, |d| {
+                    u32::try_from((d.as_secs() / 60).clamp(1, 1440)).unwrap_or(1440)
+                });
                 if form::spin(
                     ui,
                     egui::Id::new(("q-sync", q.id)),
@@ -757,22 +760,21 @@ impl RdmApp {
                 remove = true;
             }
         });
-        if let (Some(d), Some(p)) = (mv, pos) {
-            let to = p as isize + d;
-            if to >= 0 && (to as usize) < q.items.len() {
-                let mut order = q.items.clone();
-                order.swap(p, to as usize);
-                if let Some(x) = self.store.queues.iter_mut().find(|x| x.id == q.id) {
-                    x.items = order.clone();
-                }
-                self.request(
-                    Request::SetQueueOrder {
-                        id: q.id,
-                        ids: order,
-                    },
-                    Pending::Other("Couldn't reorder the queue"),
-                );
+        if let (Some(d), Some(p)) = (mv, pos)
+            && let Some(to) = p.checked_add_signed(d).filter(|&t| t < q.items.len())
+        {
+            let mut order = q.items.clone();
+            order.swap(p, to);
+            if let Some(x) = self.store.queues.iter_mut().find(|x| x.id == q.id) {
+                x.items = order.clone();
             }
+            self.request(
+                Request::SetQueueOrder {
+                    id: q.id,
+                    ids: order,
+                },
+                Pending::Other("Couldn't reorder the queue"),
+            );
         }
         if remove && let Some(id) = self.queues_win.as_ref().and_then(|w| w.file_sel) {
             self.request(

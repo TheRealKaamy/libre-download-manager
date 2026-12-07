@@ -3421,6 +3421,7 @@ name = "rdm-catalog"
 version = "0.8.0"
 dependencies = [
  "rdm-core",
+ "rdm-model",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3437,6 +3438,7 @@ dependencies = [
  "rdm-catalog",
  "rdm-core",
  "rdm-ipc",
+ "rdm-model",
  "rdm-platform",
  "rdm-sched",
  "rustls",
@@ -3459,6 +3461,7 @@ dependencies = [
  "md-5",
  "proptest",
  "rdm-core",
+ "rdm-model",
  "rdm-testsrv",
  "rustls",
  "rustls-platform-verifier",
@@ -3483,6 +3486,7 @@ dependencies = [
  "jiff",
  "open",
  "rdm-ipc",
+ "rdm-model",
  "rfd",
  "serde",
  "serde_json",
@@ -3502,6 +3506,7 @@ dependencies = [
  "rdm-core",
  "rdm-gui",
  "rdm-ipc",
+ "rdm-model",
  "rdm-platform",
  "rdm-sched",
  "rdm-testsrv",
@@ -3524,6 +3529,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rdm-model"
+version = "0.8.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "rdm-nmh"
 version = "0.8.0"
 dependencies = [
@@ -3540,6 +3552,7 @@ dependencies = [
  "ksni",
  "libc",
  "rdm-core",
+ "rdm-model",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3554,6 +3567,7 @@ dependencies = [
  "jiff",
  "rdm-catalog",
  "rdm-core",
+ "rdm-model",
  "rdm-testsrv",
  "serde",
  "serde_json",
@@ -3577,6 +3591,7 @@ dependencies = [
  "hyper-util",
  "md-5",
  "rcgen",
+ "rdm-model",
  "rustls",
  "serde",
  "serde_json",
@@ -5557,6 +5572,7 @@ dependencies = [
  "anyhow",
  "png",
  "rdm-core",
+ "rdm-model",
  "rdm-platform",
  "rdm-testsrv",
  "serde_json",

@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rdm-model.workspace = true
 egui-phosphor.workspace = true
 rfd.workspace = true
 jiff.workspace = true

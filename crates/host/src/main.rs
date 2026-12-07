@@ -185,7 +185,8 @@ fn main() -> anyhow::Result<()> {
         rt.spawn(async move {
             loop {
                 h.apply_global_limit();
-                let s = 60 - (jiff::Zoned::now().second() as u64).min(59);
+                let second = u64::try_from(jiff::Zoned::now().second()).unwrap_or(0);
+                let s = 60 - second.min(59);
                 tokio::time::sleep(std::time::Duration::from_secs(s)).await;
             }
         });

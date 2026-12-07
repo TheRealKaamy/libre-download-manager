@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+rdm-model.workspace = true
 anyhow.workspace = true
 png.workspace = true
 rdm-core.workspace = true

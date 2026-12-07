@@ -92,7 +92,7 @@ impl Rng {
         self.below(100) < percent
     }
     fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
-        xs[self.below(xs.len() as u64) as usize]
+        xs[usize::try_from(self.below(xs.len() as u64)).unwrap()]
     }
 }
 
@@ -199,7 +199,8 @@ async fn a_partial_file_cut_short_is_downloaded_again() {
         assert!(durable > 0, "nothing was saved before the stop");
         let part = dir.join(format!("cut{i}.bin.rdm-part"));
         let f = std::fs::OpenOptions::new().write(true).open(&part).unwrap();
-        f.set_len((size as f64 * cut) as u64).unwrap();
+        f.set_len(rdm_model::num::f64_to_u64(size as f64 * cut))
+            .unwrap();
         drop(f);
         match run(&url, &dir, pol, j, None).await {
             Ok(Outcome::Completed(c)) => {
@@ -452,11 +453,12 @@ fn make_case(r: &mut Rng, seed: u64) -> Case {
     if r.chance(15) {
         q.push("max_conns=2&cap_status=503".into());
     }
-    let runs = r.below(4) as usize; // stops before the final run
+    let runs = usize::try_from(r.below(4)).unwrap(); // stops before the final run
     let stops = (0..runs)
         .map(|_| Duration::from_millis(100 + r.below(1500)))
         .collect();
-    let bump_before = (runs > 0 && r.chance(20)).then(|| 1 + r.below(runs as u64) as usize);
+    let bump_before =
+        (runs > 0 && r.chance(20)).then(|| 1 + usize::try_from(r.below(runs as u64)).unwrap());
     let bump_during = r
         .chance(10)
         .then(|| Duration::from_millis(50 + r.below(1000)));
@@ -523,7 +525,7 @@ async fn random_faults_never_complete_a_wrong_file() {
         .unwrap_or_else(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map_or(1, |d| d.as_nanos() as u64)
+                .map_or(1, |d| d.as_secs() ^ u64::from(d.subsec_nanos()))
         })
         | 1;
     eprintln!("fuzz: {cases} cases, RDM_FUZZ_SEED={seed}");

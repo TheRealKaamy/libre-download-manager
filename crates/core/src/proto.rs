@@ -156,9 +156,9 @@ pub fn percent_decode_bytes(s: &str) -> Vec<u8> {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            let h = |c: u8| (c as char).to_digit(16);
+            let h = |c: u8| (c as char).to_digit(16).and_then(|d| u8::try_from(d).ok());
             if let (Some(x), Some(y)) = (h(b[i + 1]), h(b[i + 2])) {
-                out.push((x * 16 + y) as u8);
+                out.push(x * 16 + y);
                 i += 3;
                 continue;
             }
@@ -552,7 +552,9 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            out.push((acc >> bits) as u8);
+            // Only the low byte is left above the remaining bits.
+            let [byte, ..] = (acc >> bits).to_le_bytes();
+            out.push(byte);
             acc &= (1 << bits) - 1;
         }
     }

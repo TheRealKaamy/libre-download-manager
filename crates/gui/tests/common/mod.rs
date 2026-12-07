@@ -9,6 +9,7 @@ use rdm_ipc::api::{
     Event, EventMsg, HostInfo, Incoming, ItemStatus, ItemView, Phase, ProbeView, ProgressView,
     QueueKind, QueueView, Reply, Request, Snapshot, Span,
 };
+use rdm_model::num;
 
 #[derive(Default)]
 pub struct Shared {
@@ -120,7 +121,7 @@ impl Client for Fake {
                 }))
             }
             Request::Add(_) => Ok(Reply::Added(AddOutcome::Added(
-                1000 + self.s.lock().unwrap().sent.len() as i64,
+                1000 + i64::try_from(self.s.lock().unwrap().sent.len()).unwrap(),
             ))),
             _ => Ok(Reply::Ok),
         };
@@ -231,7 +232,7 @@ pub fn progress(id: i64, total: u64, frac: f64, n: u64, speed: f64) -> ProgressV
         .map(|i| {
             let start = i * seg;
             let end = if i + 1 == n { total } else { start + seg };
-            let cursor = start + ((end - start) as f64 * frac) as u64;
+            let cursor = start + num::f64_to_u64((end - start) as f64 * frac);
             Span {
                 start,
                 end,
@@ -250,9 +251,9 @@ pub fn progress(id: i64, total: u64, frac: f64, n: u64, speed: f64) -> ProgressV
         received,
         durable: received,
         speed,
-        eta_secs: Some(((total - received) as f64 / speed) as u64),
+        eta_secs: Some(num::f64_to_u64((total - received) as f64 / speed)),
         resumable: true,
-        live: n as u32,
+        live: u32::try_from(n).unwrap(),
         attempt: 1,
         spans,
     }

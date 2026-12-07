@@ -4,6 +4,8 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use rdm_model::num;
+
 /// Process-wide limits on concurrent blocking disk operations, so many connections
 /// and downloads can't flood the disk and make the computer hang. Writes beyond the
 /// limit wait, which slows the sockets down too.
@@ -24,7 +26,8 @@ pub mod io_gate {
     /// counted in, so any configured size from here up is honoured as asked.
     pub const MIN_BUFFER: usize = 64 << 10;
     /// Budget units ([`MIN_BUFFER`] each).
-    const BUFFER_UNITS: u32 = BUFFER_BUDGET_MIB * ((1 << 20) / MIN_BUFFER as u32);
+    const BUFFER_UNITS: u32 = BUFFER_BUDGET_MIB * 16;
+    const _: () = assert!(MIN_BUFFER * 16 == 1 << 20, "16 units make 1 MiB");
 
     fn writes() -> &'static Semaphore {
         static S: OnceLock<Semaphore> = OnceLock::new();
@@ -279,7 +282,7 @@ impl PartFile {
         let mut buf = vec![0u8; CHUNK];
         let mut off = from;
         while off < to {
-            let n = ((to - off) as usize).min(CHUNK);
+            let n = num::u64_to_usize(to - off).min(CHUNK);
             let t = std::time::Instant::now();
             self.read_at(off, &mut buf[..n])?;
             let took = t.elapsed();

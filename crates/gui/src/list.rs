@@ -297,9 +297,9 @@ impl RdmApp {
                 egui::Frame::NONE
                     .fill(pal.bg_app)
                     .inner_margin(egui::Margin {
-                        left: theme::SP2 as i8,
-                        right: theme::SP2 as i8,
-                        top: theme::SP1 as i8,
+                        left: theme::margin(theme::SP2),
+                        right: theme::margin(theme::SP2),
+                        top: theme::margin(theme::SP1),
                         bottom: 0,
                     }),
             )

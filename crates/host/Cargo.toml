@@ -18,6 +18,7 @@ name = "rdm"
 path = "src/main.rs"
 
 [dependencies]
+rdm-model.workspace = true
 anyhow.workspace = true
 interprocess.workspace = true
 jiff.workspace = true

@@ -26,6 +26,7 @@ use rdm_core::download::{self, DownloadRequest, DownloadView, Outcome, Phase, Po
 use rdm_core::journal::Journal;
 use rdm_core::proto;
 use rdm_core::transport::TlsRoots;
+use rdm_model::num;
 use rustls::pki_types::CertificateDer;
 use tokio::sync::watch;
 use url::Url;
@@ -414,7 +415,7 @@ async fn print_progress(mut rx: watch::Receiver<DownloadView>) {
                 pct.map_or("   ?  ".to_string(), |p| format!("{p:5.1}%")),
                 human(v.received),
                 v.total.map_or("?".to_string(), human),
-                human(v.speed as u64),
+                human(num::f64_to_u64(v.speed)),
                 v.eta.map_or("--".to_string(), fmt_eta),
                 v.live,
                 v.target,
@@ -433,8 +434,8 @@ fn bar(v: &DownloadView, width: usize) -> String {
     };
     let mut cells = vec!['-'; width];
     for s in &v.segments {
-        let a = (s.start as f64 / total as f64 * width as f64) as usize;
-        let b = ((s.cursor as f64 / total as f64) * width as f64).round() as usize;
+        let a = num::f64_to_usize(s.start as f64 / total as f64 * width as f64);
+        let b = num::f64_to_usize((s.cursor as f64 / total as f64 * width as f64).round());
         for c in cells.iter_mut().take(b.min(width)).skip(a) {
             *c = '#';
         }
