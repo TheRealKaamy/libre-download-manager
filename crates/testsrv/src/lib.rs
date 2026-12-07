@@ -254,7 +254,7 @@ impl TestServer {
         self.state.forget(key);
     }
 
-    /// Bump a key's content version (changes ETag, Last-Modified and bytes).
+    /// Bump a key's content version (changes `ETag`, Last-Modified and bytes).
     pub fn bump(&self, key: &str) -> u64 {
         self.state.bump(key)
     }

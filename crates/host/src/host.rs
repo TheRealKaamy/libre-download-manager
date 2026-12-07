@@ -1,4 +1,4 @@
-//! HostCore: owns the catalog, the download manager and the
+//! `HostCore`: owns the catalog, the download manager and the
 //! queue sessions; answers API requests; publishes events.
 
 use std::collections::HashMap;
@@ -291,8 +291,7 @@ impl Host {
             .ok()
             .flatten()
             .filter(|d| !d.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| self.cfg.default_dir.clone())
+            .map_or_else(|| self.cfg.default_dir.clone(), PathBuf::from)
     }
 
     /// Base policy with the user's settings applied.
@@ -677,7 +676,7 @@ impl Host {
                 }
                 Ok(Reply::Ok)
             }
-            Request::Update { id, patch } => self.update_item(id, patch).map(|_| Reply::Ok),
+            Request::Update { id, patch } => self.update_item(id, patch).map(|()| Reply::Ok),
             Request::SetSpeedLimit { id, limit } => {
                 self.item(id)?;
                 let limit = limit
@@ -731,7 +730,7 @@ impl Host {
                 self.emit_queue(id);
                 Ok(Reply::QueueCreated(id))
             }
-            Request::UpdateQueue { id, patch } => self.update_queue(id, patch).map(|_| Reply::Ok),
+            Request::UpdateQueue { id, patch } => self.update_queue(id, patch).map(|()| Reply::Ok),
             Request::DeleteQueue { id } => {
                 let row = self.queue_row(id)?;
                 if row.builtin {
@@ -750,7 +749,7 @@ impl Host {
                 self.sched_wake.notify_one();
                 Ok(Reply::Ok)
             }
-            Request::StartQueue { id } => self.start_queue(id).map(|_| Reply::Ok),
+            Request::StartQueue { id } => self.start_queue(id).map(|()| Reply::Ok),
             Request::StopQueue { id } => {
                 self.stop_queue(id);
                 Ok(Reply::Ok)
@@ -761,7 +760,7 @@ impl Host {
                 self.emit_queue(id);
                 Ok(Reply::Ok)
             }
-            Request::MoveToQueue { ids, to } => self.move_to_queue(&ids, to).map(|_| Reply::Ok),
+            Request::MoveToQueue { ids, to } => self.move_to_queue(&ids, to).map(|()| Reply::Ok),
             Request::SetCategory(c) => {
                 self.catalog
                     .set_category(&Category {
@@ -815,10 +814,10 @@ impl Host {
                 Ok(Reply::Ok)
             }
             Request::SetGroupAction { ids, action } => {
-                self.set_group_action(ids, action).map(|_| Reply::Ok)
+                self.set_group_action(ids, action).map(|()| Reply::Ok)
             }
             Request::SetWhenDone { id, action } => {
-                self.set_when_done(id, action).map(|_| Reply::Ok)
+                self.set_when_done(id, action).map(|()| Reply::Ok)
             }
             Request::CancelCountdown => {
                 self.end_countdown(false);
@@ -1252,22 +1251,19 @@ impl Host {
                         .and_then(|rows| rows.into_iter().find(|q| q.id == id))
                         .and_then(|q| scheduler::schedule_of(q.schedule_json.as_deref()))
                         .and_then(|s| s.next_sync(&pass_start, &window_start));
-                    match next {
-                        Some(at) => {
-                            if let Ok(mut t) = me.timers.lock() {
-                                t.sync.insert(id, SyncNext { at, window_start });
-                            }
-                            me.sched_wake.notify_one();
+                    if let Some(at) = next {
+                        if let Ok(mut t) = me.timers.lock() {
+                            t.sync.insert(id, SyncNext { at, window_start });
                         }
-                        None => {
-                            let shown = views::queue_display_name(&name);
-                            me.emit(Event::Notice {
-                                level: NoticeLevel::Info,
-                                text: format!("Queue {shown} is done"),
-                                item: None,
-                            });
-                            me.queue_finished(shown, &sum.actions);
-                        }
+                        me.sched_wake.notify_one();
+                    } else {
+                        let shown = views::queue_display_name(&name);
+                        me.emit(Event::Notice {
+                            level: NoticeLevel::Info,
+                            text: format!("Queue {shown} is done"),
+                            item: None,
+                        });
+                        me.queue_finished(shown, &sum.actions);
                     }
                 }
                 Ok(_) => {}
@@ -1464,7 +1460,7 @@ async fn manager_events(host: Arc<Host>) {
                             level: NoticeLevel::Error,
                             text: e,
                             item: Some(id),
-                        })
+                        });
                     }
                     _ => {}
                 }

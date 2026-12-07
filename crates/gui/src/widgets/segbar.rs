@@ -44,7 +44,7 @@ fn quad(mesh: &mut Mesh, r: Rect, left: Color32, right: Color32) {
 }
 
 fn darken(c: Color32, f: f32) -> Color32 {
-    let m = |x: u8| (x as f32 * f) as u8;
+    let m = |x: u8| (f32::from(x) * f) as u8;
     Color32::from_rgb(m(c.r()), m(c.g()), m(c.b()))
 }
 
@@ -53,7 +53,8 @@ pub fn paint(painter: &Painter, rect: Rect, bar: &Bar<'_>, p: &Palette) {
     let radius = CornerRadius::same(theme::RADIUS_BAR);
     painter.rect_filled(rect, radius, p.track);
     let w = rect.width().max(1.0);
-    let x_of = |off: u64, total: u64| rect.left() + (off as f64 / total as f64 * w as f64) as f32;
+    let x_of =
+        |off: u64, total: u64| rect.left() + (off as f64 / total as f64 * f64::from(w)) as f32;
     let color_at = |x: f32| {
         let c = theme::accent_at(p, (x - rect.left()) / w);
         match bar.state {

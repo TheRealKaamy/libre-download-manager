@@ -261,7 +261,7 @@ pub fn dropdown(ui: &mut Ui, id_salt: &str, current: &str, width: f32, add: impl
         .width(width)
         .show(|ui| {
             ui.set_min_width(width - 12.0);
-            add(ui)
+            add(ui);
         });
 }
 

@@ -89,8 +89,7 @@ impl RdmApp {
         let gfx = self.graphics.clone();
         let version = d
             .as_ref()
-            .map(|d| d.version.clone())
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());
+            .map_or_else(|| env!("CARGO_PKG_VERSION").into(), |d| d.version.clone());
 
         ui.label(
             RichText::new(format!("rdm {version}"))
@@ -139,7 +138,7 @@ impl RdmApp {
         ui.add_space(theme::SP2);
         heading_info(ui, "Memory", Some(MEMORY_INFO));
         if let Some(d) = &d {
-            let opt = |b: Option<u64>| b.map(fmt::size).unwrap_or_else(|| "Unknown".into());
+            let opt = |b: Option<u64>| b.map_or_else(|| "Unknown".into(), fmt::size);
             row(ui, "In RAM", &opt(d.resident_bytes), None, None);
             row(ui, "rdm's own", &opt(d.private_bytes), None, None);
             let buffers = format!(
@@ -289,7 +288,7 @@ pub(crate) fn report(
     if let Some(d) = d {
         out += &format!("System: {} {}\n", os_name(&d.os), d.arch);
         out += &format!("Running for: {}\n", fmt::eta_words(d.uptime_secs));
-        let opt = |b: Option<u64>| b.map(fmt::size).unwrap_or_else(|| "unknown".into());
+        let opt = |b: Option<u64>| b.map_or_else(|| "unknown".into(), fmt::size);
         out += &format!(
             "Memory: {} in RAM, {} rdm's own, write buffers {} of {}, {} downloading",
             opt(d.resident_bytes),

@@ -1,9 +1,9 @@
 //! Window lifecycle test on the current desktop (hide, reopen, child windows).
 //!
 //! `cargo run -p rdm-gui --example lifecycle -- <mode>`
-//! - `hide`:    open, hide the root after 1 s (ViewportCommand::Visible(false)), show it
+//! - `hide`:    open, hide the root after 1 s (`ViewportCommand::Visible(false)`), show it
 //!   again after 2 s, close at 3 s.
-//! - `reopen`:  run_and_return: open and close twice in one process.
+//! - `reopen`:  `run_and_return`: open and close twice in one process.
 //! - `dialog`:  root + a fixed-size deferred child viewport; close after 2 s.
 //!
 //! Prints timestamps to compare with what the compositor shows (like `hyprctl clients`).

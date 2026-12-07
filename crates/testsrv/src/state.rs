@@ -14,7 +14,7 @@ use crate::faults::Script;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EdgeConfig {
-    /// Appended to ETags served by this edge (same bytes, different validator).
+    /// Appended to `ETags` served by this edge (same bytes, different validator).
     pub etag_salt: String,
     /// Added to the content version on this edge (stale or different content).
     pub version_offset: u64,
@@ -143,7 +143,9 @@ impl State {
     /// Lock the state. A panic while holding the lock would only happen in a test
     /// that is already failing, so recover from poisoning instead of propagating it.
     pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(crate) fn next_conn_id(&self) -> u64 {
@@ -288,7 +290,10 @@ impl AggBucket {
 
     /// Returns the instant at which `n` bytes may be sent.
     pub fn reserve(&self, n: u64) -> Instant {
-        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = self
+            .next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
         let start = (*next).max(now);
         *next = start + Duration::from_secs_f64(n as f64 / self.rate as f64);

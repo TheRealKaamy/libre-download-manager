@@ -1,5 +1,5 @@
 //! Tray icon. One interface for
-//! every OS; Linux uses StatusNotifierItem over D-Bus (`ksni`, no GTK), Windows
+//! every OS; Linux uses `StatusNotifierItem` over D-Bus (`ksni`, no GTK), Windows
 //! `Shell_NotifyIconW` on its own thread (`crate::win::tray`). macOS is not
 //! implemented yet: [`spawn`] reports [`TrayError::Unsupported`] there, and the
 //! host then quits when its window closes.

@@ -61,7 +61,7 @@ impl Ctl {
             .split("|||")
             .nth(1)
             .unwrap()
-            .trim_end_matches(")")
+            .trim_end_matches(')')
             .trim_end_matches('|')
             .parse()
             .unwrap();

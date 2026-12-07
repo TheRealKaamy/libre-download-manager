@@ -173,7 +173,7 @@ impl Manager {
     }
 
     pub fn max_total(&self) -> u32 {
-        self.max_total.lock().map(|g| *g).unwrap_or(1)
+        self.max_total.lock().map_or(1, |g| *g)
     }
 
     /// Change the global cap. Lowering it takes effect as running downloads finish.

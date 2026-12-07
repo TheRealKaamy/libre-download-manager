@@ -429,7 +429,7 @@ async fn head_can_lie() {
     assert_eq!(r.status, 200);
     assert_eq!(r.header("content-length"), Some("5"));
     assert!(r.header("accept-ranges").is_none());
-    assert!(r.body.is_empty());
+    assert_eq!(r.body, [] as [u8; 0]);
 }
 
 #[tokio::test]

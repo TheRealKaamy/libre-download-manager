@@ -215,7 +215,7 @@ mod tests {
             answer(&msg, &mut down),
             json!({"error": "rdm didn't start"})
         );
-        assert!(answer(&json!({"type": "ping"}), &mut down)["ok"] == true);
+        assert_eq!(answer(&json!({"type": "ping"}), &mut down)["ok"], true);
         assert!(answer(&json!({"type": "nope"}), &mut down)["error"].is_string());
     }
 

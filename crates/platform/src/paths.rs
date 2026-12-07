@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
 fn env_dir(var: &str) -> Option<PathBuf> {

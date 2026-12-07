@@ -162,13 +162,13 @@ pub fn accent_at(p: &Palette, t: f32) -> Color32 {
 }
 
 pub fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
-    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
 /// Grey-out for paused progress: mix toward the track colour.
 pub fn desaturate(p: &Palette, c: Color32) -> Color32 {
-    let l = (c.r() as f32 * 0.3 + c.g() as f32 * 0.59 + c.b() as f32 * 0.11) as u8;
+    let l = (f32::from(c.r()) * 0.3 + f32::from(c.g()) * 0.59 + f32::from(c.b()) * 0.11) as u8;
     lerp(Color32::from_rgb(l, l, l), p.track, 0.25)
 }
 
@@ -176,7 +176,7 @@ pub fn desaturate(p: &Palette, c: Color32) -> Color32 {
 pub fn contrast(a: Color32, b: Color32) -> f32 {
     fn lum(c: Color32) -> f32 {
         let ch = |v: u8| {
-            let x = v as f32 / 255.0;
+            let x = f32::from(v) / 255.0;
             if x <= 0.039_28 {
                 x / 12.92
             } else {
@@ -335,8 +335,7 @@ const FIRA_BOLD: &[u8] = include_bytes!("../assets/fonts/FiraSans-Bold.ttf");
 fn is_variable(data: &[u8]) -> bool {
     let n = data
         .get(4..6)
-        .map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)
-        .unwrap_or(0);
+        .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]) as usize);
     (0..n).any(|i| data.get(12 + 16 * i..16 + 16 * i) == Some(b"fvar".as_slice()))
 }
 

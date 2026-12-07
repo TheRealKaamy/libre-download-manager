@@ -23,9 +23,7 @@ use tokio::sync::watch;
 use url::Url;
 
 fn base_dir() -> PathBuf {
-    std::env::var_os("RDM_FUZZ_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
+    std::env::var_os("RDM_FUZZ_DIR").map_or_else(std::env::temp_dir, PathBuf::from)
 }
 
 fn tmpdir(tag: &str) -> TmpDir {
@@ -106,7 +104,7 @@ fn sha256_file(p: &Path) -> [u8; 32] {
 fn leftovers(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .unwrap()
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n.ends_with(".rdm-part") || n.ends_with(".rdm-tmp"))
         .collect()
@@ -214,7 +212,7 @@ async fn a_partial_file_cut_short_is_downloaded_again() {
             }
             other => panic!("expected completion, got {other:?}"),
         }
-        assert!(leftovers(&dir).is_empty());
+        assert_eq!(leftovers(&dir), [] as [std::string::String; 0]);
         cleanup(&dir);
     }
 }
@@ -257,7 +255,7 @@ async fn a_server_without_ranges_starts_over_after_a_break_or_a_pause() {
         "{log:?}"
     );
     assert_eq!(log[1].bytes_sent, size, "{log:?}");
-    assert!(leftovers(&dir).is_empty());
+    assert_eq!(leftovers(&dir), [] as [std::string::String; 0]);
     cleanup(&dir);
     // Paused, then resumed: same thing.
     let dir = tmpdir("norange-pause");
@@ -281,7 +279,7 @@ async fn a_server_without_ranges_starts_over_after_a_break_or_a_pause() {
         }
         other => panic!("expected completion, got {other:?}"),
     }
-    assert!(leftovers(&dir).is_empty());
+    assert_eq!(leftovers(&dir), [] as [std::string::String; 0]);
     cleanup(&dir);
 }
 
@@ -336,11 +334,11 @@ async fn a_wrong_range_is_asked_again_and_a_lying_server_fails_clearly() {
 }
 
 /// The file changes on the server mid-download, and the server sends only
-/// Last-Modified, or a weak ETag (no strong ETag for If-Range). Every response is
+/// Last-Modified, or a weak `ETag` (no strong `ETag` for If-Range). Every response is
 /// checked against the file's validators, so old and new bytes are never mixed:
 /// without consent the download stops with "the file has changed"; with it, the
 /// download starts over and finishes as the new version (found by the fuzz test:
-/// only a strong ETag used to be checked).
+/// only a strong `ETag` used to be checked).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_changed_mid_download_is_never_mixed_whatever_its_validators() {
     let srv = Arc::new(TestServer::start().await.unwrap());
@@ -388,7 +386,7 @@ async fn a_file_changed_mid_download_is_never_mixed_whatever_its_validators() {
                         content::sha256(size, i as u64, 1),
                         "{validators}: not the new version"
                     );
-                    assert!(leftovers(&dir).is_empty());
+                    assert_eq!(leftovers(&dir), [] as [std::string::String; 0]);
                 }
                 (_, other) => panic!("{validators}, consent {consent}: {other:?}"),
             }
@@ -525,8 +523,7 @@ async fn random_faults_never_complete_a_wrong_file() {
         .unwrap_or_else(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(1)
+                .map_or(1, |d| d.as_nanos() as u64)
         })
         | 1;
     eprintln!("fuzz: {cases} cases, RDM_FUZZ_SEED={seed}");
@@ -538,7 +535,7 @@ async fn random_faults_never_complete_a_wrong_file() {
         let case = make_case(&mut r, n + 1);
         let name = format!("fz{n}.bin");
         let sc = script(&mut r);
-        eprintln!("case {n}: {:?}", sc);
+        eprintln!("case {n}: {sc:?}");
         srv.set_script(&name, sc);
         let url = srv.url(&format!("/file/{name}?{}", case.query));
         let journal: Arc<dyn Journal> = Arc::new(MemJournal::default());

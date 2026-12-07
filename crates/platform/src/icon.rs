@@ -4,7 +4,7 @@
 
 /// The app icon, drawn here (no image files): a disc with a down arrow over a
 /// base line, accent-colored while downloading, grey when idle. ARGB32, big-endian
-/// (the StatusNotifierItem pixmap format), `size` by `size` pixels.
+/// (the `StatusNotifierItem` pixmap format), `size` by `size` pixels.
 pub fn argb(size: u32, active: bool) -> Vec<u8> {
     let (r, g, b) = if active {
         (0x3a, 0x6e, 0xf0)
@@ -40,7 +40,7 @@ pub fn argb(size: u32, active: bool) -> Vec<u8> {
                     0
                 } else {
                     let wa = w / a;
-                    (c as f32 * (1.0 - wa) + 255.0 * wa).round() as u8
+                    (f32::from(c) * (1.0 - wa) + 255.0 * wa).round() as u8
                 }
             };
             out.extend_from_slice(&[(a * 255.0).round() as u8, mix(r), mix(g), mix(b)]);

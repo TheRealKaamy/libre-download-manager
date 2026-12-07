@@ -455,13 +455,9 @@ impl Store {
                 Col::Name => SortKey::Text(it.name.to_lowercase()),
                 Col::Size => SortKey::Num(it.total.unwrap_or(0) as f64),
                 Col::Progress => SortKey::Num(progress_fraction(it, p)),
-                Col::Speed => SortKey::Num(p.map(|p| p.speed).unwrap_or(0.0)),
-                Col::Eta => SortKey::Num(
-                    p.and_then(|p| p.eta_secs)
-                        .map(|s| s as f64)
-                        .unwrap_or(f64::MAX),
-                ),
-                Col::Status => SortKey::Num(shown(it, p) as u8 as f64),
+                Col::Speed => SortKey::Num(p.map_or(0.0, |p| p.speed)),
+                Col::Eta => SortKey::Num(p.and_then(|p| p.eta_secs).map_or(f64::MAX, |s| s as f64)),
+                Col::Status => SortKey::Num(f64::from(shown(it, p) as u8)),
                 Col::Queue => match &view {
                     View::Queue(_) => {
                         SortKey::Num(queue_pos.get(id).copied().unwrap_or(usize::MAX) as f64)
@@ -469,8 +465,7 @@ impl Store {
                     _ => SortKey::Text(
                         it.queue
                             .and_then(|q| self.queues.iter().find(|x| x.id == q))
-                            .map(|q| q.name.to_lowercase())
-                            .unwrap_or_else(|| "\u{10FFFF}".into()),
+                            .map_or_else(|| "\u{10FFFF}".into(), |q| q.name.to_lowercase()),
                     ),
                 },
                 Col::Added => SortKey::Num(it.added_unix as f64),

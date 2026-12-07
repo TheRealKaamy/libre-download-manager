@@ -93,7 +93,7 @@ enum QueueCmd {
         /// Wait for the queue's scheduled start time, and honor its stop time.
         #[arg(long)]
         scheduled: bool,
-        /// Execute RunProgram completion actions (power actions are never run by the CLI).
+        /// Execute `RunProgram` completion actions (power actions are never run by the CLI).
         #[arg(long)]
         run_actions: bool,
         #[command(flatten)]
@@ -189,7 +189,7 @@ struct GetArgs {
     /// Compute and print the SHA-256 even without an expected value.
     #[arg(long)]
     print_sha256: bool,
-    /// Extra request header, like -H 'Referer: https://example.com/'. Repeatable.
+    /// Extra request header, like `-H 'Referer: https://example.com/'`. Repeatable.
     #[arg(short = 'H', long = "header")]
     headers: Vec<String>,
     /// Resume even if only the Last-Modified time changed.
@@ -483,7 +483,7 @@ fn parse_hm(s: &str) -> anyhow::Result<jiff::civil::Time> {
 }
 
 fn parse_days(s: &str) -> anyhow::Result<rdm_sched::schedule::Days> {
-    use jiff::civil::Weekday::*;
+    use jiff::civil::Weekday::{Friday, Monday, Saturday, Sunday, Thursday, Tuesday, Wednesday};
     if s.eq_ignore_ascii_case("daily") {
         return Ok(rdm_sched::schedule::Days::Daily);
     }
@@ -684,7 +684,7 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
                     let wait = now.duration_until(&start).unsigned_abs();
                     let mut s = srx.clone();
                     tokio::select! {
-                        _ = tokio::time::sleep(wait) => {}
+                        () = tokio::time::sleep(wait) => {}
                         _ = s.changed() => return Ok(ExitCode::from(EXIT_PAUSED)),
                     }
                 }

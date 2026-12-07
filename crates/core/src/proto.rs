@@ -306,11 +306,10 @@ pub fn stored_checksum(algo: DigestAlgo, value: &[u8]) -> String {
 /// algorithm and the bytes.
 pub fn parse_checksum(text: &str) -> Option<(DigestAlgo, Vec<u8>)> {
     text.split(|c: char| !c.is_ascii_hexdigit())
-        .filter_map(|run| {
+        .find_map(|run| {
             let algo = DigestAlgo::for_len(run.len() / 2).filter(|_| run.len() % 2 == 0)?;
             Some((algo, hex_decode(run)?))
         })
-        .next()
 }
 
 /// An expected digest and where it came from.
@@ -575,7 +574,7 @@ pub fn hex_encode(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// What makes "the same file": its size and the server's validators (ETag,
+/// What makes "the same file": its size and the server's validators (`ETag`,
 /// Last-Modified).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Identity {
@@ -619,7 +618,7 @@ impl Identity {
         self.etag.as_ref().filter(|e| !e.weak)
     }
 
-    /// Value for `If-Range` (strong ETag only; dates are weak validators in practice).
+    /// Value for `If-Range` (strong `ETag` only; dates are weak validators in practice).
     pub fn if_range(&self) -> Option<String> {
         self.strong_etag().map(ETag::header_value)
     }
@@ -656,7 +655,7 @@ pub enum IdentityDiff {
     Same,
     /// Same size, but validators are weak/absent/ignored: verify an overlap sample.
     NeedsSample,
-    /// Same size, ETag (or LM without the ignore setting) changed.
+    /// Same size, `ETag` (or LM without the ignore setting) changed.
     ValidatorChanged,
     SizeChanged,
 }

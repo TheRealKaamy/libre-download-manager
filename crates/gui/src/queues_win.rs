@@ -44,7 +44,7 @@ pub fn finish_action_of(actions: &serde_json::Value) -> Option<WhenDone> {
         .as_array()?
         .iter()
         .find_map(|a| match a.get("kind")?.as_str()? {
-            "shutdown" if a.get("force").and_then(|f| f.as_bool()) == Some(true) => {
+            "shutdown" if a.get("force").and_then(serde_json::Value::as_bool) == Some(true) => {
                 Some(WhenDone::ForceShutdown)
             }
             "shutdown" => Some(WhenDone::Shutdown),
@@ -566,8 +566,7 @@ impl RdmApp {
                 }
                 let mut mins = s
                     .sync_every
-                    .map(|d| (d.as_secs() / 60).clamp(1, 1440) as u32)
-                    .unwrap_or(60);
+                    .map_or(60, |d| (d.as_secs() / 60).clamp(1, 1440) as u32);
                 if form::spin(
                     ui,
                     egui::Id::new(("q-sync", q.id)),

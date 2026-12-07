@@ -220,7 +220,7 @@ impl RdmApp {
                         .ui(ui, |ui| self.menus(ui));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(6.0);
-                        self.filter_pill(ui, pal)
+                        self.filter_pill(ui, pal);
                     });
                 });
             });

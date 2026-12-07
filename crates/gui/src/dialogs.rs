@@ -136,8 +136,7 @@ impl FileInfo {
             category: probe.as_ref().and_then(|p| p.category.clone()),
             dest_dir: probe
                 .as_ref()
-                .map(|p| p.dest_dir.clone())
-                .unwrap_or_else(|| default_dir.to_string()),
+                .map_or_else(|| default_dir.to_string(), |p| p.dest_dir.clone()),
             probe,
             name,
             description: String::new(),
@@ -328,8 +327,7 @@ fn folder_of(it: &rdm_ipc::api::ItemView) -> String {
     it.path
         .as_deref()
         .and_then(|p| std::path::Path::new(p).parent())
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| it.dest_dir.clone())
+        .map_or_else(|| it.dest_dir.clone(), |p| p.to_string_lossy().into_owned())
 }
 
 impl RdmApp {
@@ -357,7 +355,9 @@ impl RdmApp {
         let fit = !spec.resizable;
         let has_footer = spec.footer;
         let mut content = Some(content);
-        let title_h = self.fake_titlebar.map_or(0.0, |t| t.height());
+        let title_h = self
+            .fake_titlebar
+            .map_or(0.0, super::chrome::TitleStyle::height);
         let title = spec.title.clone();
         let needed = if self.window_mode == WindowMode::Inline {
             let Some(ui) = inline.take() else {
@@ -750,8 +750,7 @@ impl RdmApp {
             let shown_url = f
                 .probe
                 .as_ref()
-                .map(|p| p.final_url.clone())
-                .unwrap_or_else(|| f.source.clone());
+                .map_or_else(|| f.source.clone(), |p| p.final_url.clone());
             controls::fact(ui, "Address", &shown_url);
             ui.add_space(theme::SP1);
             let r = controls::field_row(
@@ -767,11 +766,7 @@ impl RdmApp {
             }
             let facts = match &f.probe {
                 Some(p) => {
-                    let mut v = vec![
-                        p.size
-                            .map(fmt::size)
-                            .unwrap_or_else(|| "Size unknown".into()),
-                    ];
+                    let mut v = vec![p.size.map_or_else(|| "Size unknown".into(), fmt::size)];
                     if let Some(t) = &p.content_type {
                         v.push(t.clone());
                     }
@@ -855,8 +850,7 @@ impl RdmApp {
                 let cur = f
                     .queue
                     .and_then(|q| queues.iter().find(|x| x.0 == q))
-                    .map(|x| x.1.clone())
-                    .unwrap_or_else(|| "No queue".into());
+                    .map_or_else(|| "No queue".into(), |x| x.1.clone());
                 controls::dropdown(ui, "Queue", &cur, 220.0, |ui| {
                     for (id, name) in &queues {
                         if menu::item(ui, Lead::Radio(f.queue == Some(*id)), name, None, true)
@@ -1254,10 +1248,7 @@ impl RdmApp {
             });
             ui.add_space(theme::SP2);
             controls::fact(ui, "File", &it.name);
-            let size = it
-                .total
-                .map(fmt::size)
-                .unwrap_or_else(|| fmt::size(it.done));
+            let size = it.total.map_or_else(|| fmt::size(it.done), fmt::size);
             controls::fact(ui, "Size", &size);
             controls::fact(ui, "Saved in", &folder_of(&it));
             controls::fact(ui, "Address", &it.url);
@@ -1409,7 +1400,7 @@ impl RdmApp {
                 });
             });
             ui.add_space(theme::SP2);
-            let size = it.total.map(fmt::size).unwrap_or_else(|| "Unknown".into());
+            let size = it.total.map_or_else(|| "Unknown".into(), fmt::size);
             controls::fact(ui, "Size", &size);
             controls::fact(ui, "Added", &fmt::full_date(it.added_unix, &now));
             let st = status_text(&it, progress.as_ref(), pal).line_long();

@@ -91,7 +91,7 @@ fn main() -> anyhow::Result<()> {
 /// the last 30 minutes is kept (a test may be running).
 fn clean_tmp() -> anyhow::Result<()> {
     let tmp = std::env::temp_dir();
-    let recent = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 60);
+    let recent = std::time::SystemTime::now() - std::time::Duration::from_mins(30);
     let (mut removed, mut kept, mut bytes) = (0u32, 0u32, 0u64);
     for e in std::fs::read_dir(&tmp)? {
         let e = e?;
@@ -182,8 +182,7 @@ fn guard_size(args: &[String], size: u64, dir: &Path) -> anyhow::Result<()> {
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."))
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
 /// Build rdm-cli and return the binary path.
@@ -320,11 +319,11 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
             t.elapsed().as_secs_f64(),
             if ok { "ok" } else { "FAILED" }
         );
-        if !ok {
+        if ok {
+            remove_tree_within(&dir, &base, "run-")?;
+        } else {
             failures += 1;
             eprintln!("        status {status}, output kept in {}", dir.display());
-        } else {
-            remove_tree_within(&dir, &base, "run-")?;
         }
     }
     if failures > 0 {

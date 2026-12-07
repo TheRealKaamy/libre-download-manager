@@ -15,11 +15,10 @@ use rdm_gui::RdmApp;
 use rdm_ipc::api::Snapshot;
 
 fn out_dir() -> PathBuf {
-    let d = std::env::var_os("RDM_RENDER_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/gui-renders")
-        });
+    let d = std::env::var_os("RDM_RENDER_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/gui-renders"),
+        PathBuf::from,
+    );
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -252,7 +251,7 @@ fn type_url(h: &mut Harness<'_, RdmApp>, url: &str) {
     h.key_press_modifiers(Modifiers::COMMAND, Key::N);
     h.run();
     h.query_all_by_role(egui::accesskit::Role::TextInput)
-        .find(|n| n.is_focused())
+        .find(egui_kittest::Node::is_focused)
         .unwrap()
         .type_text(url);
     h.run();
@@ -345,8 +344,9 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             let samples: Vec<(f32, f64)> = (0..240)
                 .map(|i| {
                     let t = i as f32 * 0.5;
-                    let v =
-                        1.6e6 + 0.35e6 * (t / 7.0).sin() as f64 + 0.12e6 * (t * 1.3).cos() as f64;
+                    let v = 1.6e6
+                        + 0.35e6 * f64::from((t / 7.0).sin())
+                        + 0.12e6 * f64::from((t * 1.3).cos());
                     (t, v)
                 })
                 .collect();
@@ -501,7 +501,7 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
                         page: Some("https://www.example.org/shows/season-2".into()),
                         user_agent: None,
                         links,
-                    })
+                    });
             });
             push(rdm_ipc::api::Event::Captured);
             h.run_steps(4);

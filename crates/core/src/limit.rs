@@ -84,7 +84,10 @@ impl Limiter {
     }
 
     fn bucket(&self) -> std::sync::MutexGuard<'_, Bucket> {
-        self.0.bucket.lock().unwrap_or_else(|e| e.into_inner())
+        self.0
+            .bucket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn refill(b: &mut Bucket, rate: f64, now: Instant) {

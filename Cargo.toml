@@ -86,6 +86,50 @@ unsafe_code = "deny"
 missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Turned off on purpose. Each one says why.
+# It would ask for #[must_use] on almost every getter. We add it by hand where
+# ignoring the result is a real mistake.
+must_use_candidate = "allow"
+# Error and panic sections in docs: part of the rustdoc pass before 1.0.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Byte counts and rates become f64 for speeds, estimates and drawing. f64 is
+# exact up to 2^53 bytes (8 PiB), far past any real file.
+cast_precision_loss = "allow"
+# Math, color and geometry code reads better with short names (x, y, w, h).
+many_single_char_names = "allow"
+# Still to fix in this pass. This list goes away.
+assert_is_empty = "allow"
+assigning_clones = "allow"
+case_sensitive_file_extension_comparisons = "allow"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
+default_trait_access = "allow"
+doc_markdown = "allow"
+float_cmp = "allow"
+format_collect = "allow"
+format_push_string = "allow"
+items_after_statements = "allow"
+manual_let_else = "allow"
+match_same_arms = "allow"
+match_wild_err_arm = "allow"
+maybe_infinite_iter = "allow"
+needless_pass_by_value = "allow"
+option_option = "allow"
+ref_option = "allow"
+return_self_not_must_use = "allow"
+same_functions_in_if_condition = "allow"
+similar_names = "allow"
+struct_excessive_bools = "allow"
+too_many_lines = "allow"
+unnecessary_debug_formatting = "allow"
+unnecessary_wraps = "allow"
+unreadable_literal = "allow"
+unused_async = "allow"
+unused_async_trait_impl = "allow"
+unused_self = "allow"
 dbg_macro = "warn"
 todo = "warn"
 

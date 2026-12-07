@@ -162,7 +162,7 @@ fn add_url_probes_then_file_info_starts_the_download() {
     h.run();
     // The address field has focus when the window opens.
     h.query_all_by_role(egui::accesskit::Role::TextInput)
-        .find(|n| n.is_focused())
+        .find(egui_kittest::Node::is_focused)
         .expect("a focused text field")
         .type_text("https://example.invalid/talk.mp4");
     h.run();
@@ -257,7 +257,7 @@ fn file_info_fills_in_the_servers_checksum() {
         h.key_press_modifiers(Modifiers::COMMAND, Key::N);
         h.run();
         h.query_all_by_role(egui::accesskit::Role::TextInput)
-            .find(|n| n.is_focused())
+            .find(egui_kittest::Node::is_focused)
             .expect("a focused text field")
             .type_text("https://example.invalid/withsum/disk.iso");
         h.run();
@@ -393,8 +393,7 @@ fn idle_window_requests_no_repaint() {
     let delay = out
         .viewport_output
         .get(&egui::ViewportId::ROOT)
-        .map(|v| v.repaint_delay)
-        .unwrap_or(Duration::MAX);
+        .map_or(Duration::MAX, |v| v.repaint_delay);
     assert_eq!(
         delay,
         Duration::MAX,
@@ -531,7 +530,7 @@ fn enter_on_an_unfinished_download_opens_its_progress_window() {
     h.get_by_label("Cancel").click();
     h.run();
     assert!(sent(&f).contains(&Request::Pause { ids: vec![3] }));
-    assert!(h.state().progress_windows().is_empty());
+    assert_eq!(h.state().progress_windows(), [] as [i64; 0]);
     assert!(sent(&f).contains(&Request::WatchDetail { id: None }));
 }
 
@@ -643,7 +642,7 @@ fn unreachable_address_can_be_added_anyway() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::N);
     h.run();
     h.query_all_by_role(egui::accesskit::Role::TextInput)
-        .find(|n| n.is_focused())
+        .find(egui_kittest::Node::is_focused)
         .unwrap()
         .type_text("https://offline.invalid/notes.pdf");
     h.run();
@@ -671,7 +670,7 @@ fn duplicate_file_can_be_replaced() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::N);
     h.run();
     h.query_all_by_role(egui::accesskit::Role::TextInput)
-        .find(|n| n.is_focused())
+        .find(egui_kittest::Node::is_focused)
         .unwrap()
         .type_text("https://example.invalid/dup.bin");
     h.run();
@@ -696,7 +695,7 @@ fn added_addresses_are_remembered_and_can_be_cleared() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::N);
     h.run();
     h.query_all_by_role(egui::accesskit::Role::TextInput)
-        .find(|n| n.is_focused())
+        .find(egui_kittest::Node::is_focused)
         .unwrap()
         .type_text("https://example.invalid/one.iso");
     h.run();
@@ -757,7 +756,7 @@ fn when_done_choice_opens_the_folder_instead_of_the_complete_window() {
         by_queue: false,
     });
     h.run();
-    assert!(h.state().progress_windows().is_empty());
+    assert_eq!(h.state().progress_windows(), [] as [i64; 0]);
     assert!(
         h.query_by_label("Don't show this window again").is_none(),
         "the window's choice wins over the setting"

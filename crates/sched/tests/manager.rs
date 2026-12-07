@@ -120,7 +120,7 @@ async fn global_cap_holds_back_the_second_download() {
     );
     assert_eq!(c.item(a.id).unwrap().unwrap().status, ItemStatus::Completed);
     assert_eq!(c.item(b.id).unwrap().unwrap().status, ItemStatus::Completed);
-    assert!(m.running_ids().is_empty());
+    assert_eq!(m.running_ids(), [] as [i64; 0]);
     remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();
 }
 
@@ -258,7 +258,7 @@ async fn start_while_pausing_runs_again_afterwards() {
         Done::Finished(ItemOutcome::Completed, None)
     );
     assert_eq!(c.item(a.id).unwrap().unwrap().status, ItemStatus::Completed);
-    assert!(m.running_ids().is_empty());
+    assert_eq!(m.running_ids(), [] as [i64; 0]);
     let files: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
     assert_eq!(files.len(), 1, "one file, no numbered copy");
     remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();

@@ -207,8 +207,8 @@ impl OptionsWin {
                 }
             }
             QUOTA_KEY => {
-                let limit = v.get("limit_bytes").and_then(|x| x.as_u64());
-                let window = v.get("window_secs").and_then(|x| x.as_i64());
+                let limit = v.get("limit_bytes").and_then(serde_json::Value::as_u64);
+                let window = v.get("window_secs").and_then(serde_json::Value::as_i64);
                 if let (Some(l), Some(w)) = (limit, window) {
                     self.quota_on = true;
                     let gb = 1_000_000_000;

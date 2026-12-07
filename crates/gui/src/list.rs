@@ -141,7 +141,7 @@ pub(crate) fn status_text(it: &ItemView, p: Option<&ProgressView>, pal: &Palette
         ),
         Shown::Probing => st(icon::CIRCLE_DASHED, "Connecting", None, pal.text2),
         Shown::Downloading => {
-            let n = p.map(|p| p.live).unwrap_or(0);
+            let n = p.map_or(0, |p| p.live);
             let d = match n {
                 0 => None,
                 1 => Some("1 connection".to_string()),
@@ -151,7 +151,7 @@ pub(crate) fn status_text(it: &ItemView, p: Option<&ProgressView>, pal: &Palette
         }
         Shown::Finalizing => st(icon::CHECKS, "Finishing", None, pal.text),
         Shown::Retrying => {
-            let a = p.map(|p| p.attempt).unwrap_or(0);
+            let a = p.map_or(0, |p| p.attempt);
             st(
                 icon::ARROWS_CLOCKWISE,
                 "Retrying",
@@ -307,7 +307,7 @@ impl RdmApp {
                 let full = ui.available_rect_before_wrap();
                 let content_w = full.width().max(400.0);
                 let cols = self.layout_cols(full.left(), content_w);
-                let hscroll_w = cols.last().map(|c| c.2 - full.left()).unwrap_or(content_w);
+                let hscroll_w = cols.last().map_or(content_w, |c| c.2 - full.left());
                 egui::ScrollArea::horizontal()
                     .id_salt("list-h")
                     .auto_shrink([false, false])
@@ -322,8 +322,7 @@ impl RdmApp {
     }
 
     fn header(&mut self, ui: &mut Ui, cols: &[(Col, f32, f32)], pal: &Palette) {
-        let width =
-            cols.last().map(|c| c.2).unwrap_or(0.0) - cols.first().map(|c| c.1).unwrap_or(0.0);
+        let width = cols.last().map_or(0.0, |c| c.2) - cols.first().map_or(0.0, |c| c.1);
         let (rect, resp) = ui.allocate_exact_size(vec2(width, HEADER_H), Sense::click());
         let painter = ui.painter_at(rect);
         painter.line_segment(
@@ -429,7 +428,10 @@ impl RdmApp {
             && let Some(px) = ui.ctx().pointer_latest_pos()
         {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-            let at = cols.iter().filter(|x| (x.1 + x.2) / 2.0 < px.x).count();
+            let at = cols
+                .iter()
+                .filter(|x| f32::midpoint(x.1, x.2) < px.x)
+                .count();
             let x = cols
                 .get(at)
                 .map(|x| x.1)
@@ -547,8 +549,7 @@ impl RdmApp {
                 }
             }
         }
-        let width =
-            cols.last().map(|c| c.2).unwrap_or(0.0) - cols.first().map(|c| c.1).unwrap_or(0.0);
+        let width = cols.last().map_or(0.0, |c| c.2) - cols.first().map_or(0.0, |c| c.1);
         let out = scroll.show_rows(ui, row_h, ids.len(), |ui, range| {
             for i in range {
                 let id = ids[i];

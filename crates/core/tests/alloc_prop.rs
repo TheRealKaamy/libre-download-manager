@@ -175,7 +175,7 @@ impl Model {
 
     fn finish(&mut self, w: WorkerId, s: Stream) {
         self.workers.remove(&w);
-        let end = self.t.segment(s.seg).map(|x| x.end).unwrap_or(s.to);
+        let end = self.t.segment(s.seg).map_or(s.to, |x| x.end);
         self.after.insert(w, end);
     }
 
@@ -212,11 +212,12 @@ impl Model {
                     self.apply(&Op::Ready { w });
                 }
             }
-            if self.workers.is_empty() {
-                // Nobody got work although bytes remain: only allowed if every
-                // remaining range is owned by... nobody, which is a liveness bug.
-                panic!("livelock: work remains but no worker can take it");
-            }
+            // Nobody got work although bytes remain: only allowed if every
+            // remaining range is owned by... nobody, which is a liveness bug.
+            assert!(
+                !self.workers.is_empty(),
+                "livelock: work remains but no worker can take it"
+            );
             let ws: Vec<_> = self.workers.keys().copied().collect();
             for w in ws {
                 self.apply(&Op::Recv { w, n: 97 });

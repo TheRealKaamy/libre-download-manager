@@ -24,7 +24,7 @@ pub const SCHEMA_VERSION: i64 = 7;
 
 const MIGRATIONS: &[&str] = &[
     // v1
-    r#"
+    r"
     CREATE TABLE downloads (
       id               INTEGER PRIMARY KEY,
       key              TEXT    NOT NULL UNIQUE,
@@ -68,10 +68,10 @@ const MIGRATIONS: &[&str] = &[
       cap_expires_at  INTEGER,
       latency_ms_ewma REAL
     );
-    "#,
+    ",
     // v2 (additive): the downloads the user sees, queues, categories, site rules,
     // settings.
-    r#"
+    r"
     CREATE TABLE items (
       id            INTEGER PRIMARY KEY,
       key           TEXT    NOT NULL UNIQUE,     -- journal key (downloads.key)
@@ -124,25 +124,25 @@ const MIGRATIONS: &[&str] = &[
       ('Music', 'mp3 flac wav ogg oga m4a aac opus wma', 2),
       ('Video', 'mp4 mkv avi mov webm m4v wmv flv mpg mpeg ts', 3),
       ('Programs', 'exe msi deb rpm appimage dmg pkg apk flatpak snap', 4);
-    "#,
+    ",
     // v3 (additive): the user chose "Overwrite" for a duplicate.
-    r#"
+    r"
     ALTER TABLE items ADD COLUMN overwrite INTEGER NOT NULL DEFAULT 0;
-    "#,
+    ",
     // v4 (additive): per-download speed limit in bytes/s; NULL means none.
-    r#"
+    r"
     ALTER TABLE items ADD COLUMN speed_limit INTEGER;
-    "#,
+    ",
     // v5 (additive): a checksum the user pasted ("sha-256:<hex>", also md5,
     // sha-1, sha-512) and whether the finished file matched it (NULL: not checked).
-    r#"
+    r"
     ALTER TABLE items ADD COLUMN checksum TEXT;
     ALTER TABLE items ADD COLUMN verified INTEGER;
-    "#,
+    ",
     // v6 (additive): a batch's "when every part is done" action, kept
     // across restarts. `action_json` is rdm-ipc's GroupAction; position 0 is the
     // first file. Removing an item drops its membership.
-    r#"
+    r"
     CREATE TABLE batches (
       id          INTEGER PRIMARY KEY,
       action_json TEXT    NOT NULL,
@@ -155,13 +155,13 @@ const MIGRATIONS: &[&str] = &[
       PRIMARY KEY (batch_id, item_id)
     ) WITHOUT ROWID;
     CREATE INDEX batch_items_item ON batch_items(item_id);
-    "#,
+    ",
     // v7 (additive): where an item's checksum came from. NULL: the user typed or
     // pasted it; "server": the server's headers; "checksum-file": a checksum file
     // next to the download. Server checksums are stored once the file matched them.
-    r#"
+    r"
     ALTER TABLE items ADD COLUMN checksum_source TEXT;
-    "#,
+    ",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -233,8 +233,7 @@ pub(crate) fn st(e: impl std::fmt::Display) -> JournalError {
 pub(crate) fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 fn origin_str(o: DigestOrigin) -> &'static str {

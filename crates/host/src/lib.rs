@@ -1,4 +1,4 @@
-//! The rdm host: HostCore (catalog, download manager and queue sessions), the
+//! The rdm host: `HostCore` (catalog, download manager and queue sessions), the
 //! in-process client for the GUI, and the local socket server.
 #![cfg_attr(
     not(test),

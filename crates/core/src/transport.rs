@@ -240,7 +240,7 @@ where
 
 /// Interleave address families, IPv6 first (RFC 8305, section 4).
 fn order_happy_eyeballs(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
-    let (v6, v4): (Vec<_>, Vec<_>) = addrs.into_iter().partition(|a| a.is_ipv6());
+    let (v6, v4): (Vec<_>, Vec<_>) = addrs.into_iter().partition(std::net::SocketAddr::is_ipv6);
     let mut out = Vec::with_capacity(v6.len() + v4.len());
     let (mut a, mut b) = (v6.into_iter(), v4.into_iter());
     loop {
@@ -469,7 +469,7 @@ mod tests {
         .map(|s| s.parse().unwrap())
         .collect();
         let o = order_happy_eyeballs(a);
-        let fam: Vec<bool> = o.iter().map(|x| x.is_ipv6()).collect();
+        let fam: Vec<bool> = o.iter().map(std::net::SocketAddr::is_ipv6).collect();
         assert_eq!(fam, vec![true, false, true, false, false]);
     }
 }

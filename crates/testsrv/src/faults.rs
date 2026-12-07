@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// How the ETag header is produced.
+/// How the `ETag` header is produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EtagMode {
@@ -256,15 +256,12 @@ pub fn percent_decode(s: &str) -> String {
         match b[i] {
             b'%' if i + 2 < b.len() => {
                 let h = |c: u8| (c as char).to_digit(16);
-                match (h(b[i + 1]), h(b[i + 2])) {
-                    (Some(x), Some(y)) => {
-                        out.push((x * 16 + y) as u8);
-                        i += 3;
-                    }
-                    _ => {
-                        out.push(b'%');
-                        i += 1;
-                    }
+                if let (Some(x), Some(y)) = (h(b[i + 1]), h(b[i + 2])) {
+                    out.push((x * 16 + y) as u8);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
                 }
             }
             b'+' => {

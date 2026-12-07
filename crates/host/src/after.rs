@@ -350,8 +350,7 @@ impl Host {
                 .item_view(id)
                 .ok()
                 .flatten()
-                .map(|v| v.name)
-                .unwrap_or_else(|| "The download".into());
+                .map_or_else(|| "The download".into(), |v| v.name);
             self.begin_countdown(a, format!("{name} finished"));
         }
     }
@@ -420,7 +419,7 @@ impl Host {
         let me = self.clone();
         tokio::spawn(async move {
             let verdict = tokio::select! {
-                _ = tokio::time::sleep(grace) => Verdict::RunNow,
+                () = tokio::time::sleep(grace) => Verdict::RunNow,
                 r = rx.wait_for(Option::is_some) => match r {
                     Ok(v) => (*v).unwrap_or(Verdict::Cancel),
                     Err(_) => Verdict::Cancel,

@@ -902,7 +902,7 @@ mod tests {
             ["x", "[File]", r"-oC:\My Files"]
         );
         assert_eq!(split_args(r#"a "" b"#), ["a", "", "b"]);
-        assert!(split_args("   ").is_empty());
+        assert_eq!(split_args("   "), [] as [std::string::String; 0]);
     }
 
     #[test]

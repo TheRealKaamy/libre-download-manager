@@ -1,4 +1,4 @@
-//! HostCore against testsrv (loopback only).
+//! `HostCore` against testsrv (loopback only).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -283,7 +283,7 @@ async fn queue_runs_and_paused_item_stays_paused() {
     .await;
     assert_eq!(status(&h, slow).await, ItemStatus::Paused);
     assert_eq!(status(&h, fast).await, ItemStatus::Completed);
-    assert!(h.manager().running_ids().is_empty());
+    assert_eq!(h.manager().running_ids(), [] as [i64; 0]);
     cleanup(&dir);
 }
 
@@ -317,7 +317,7 @@ async fn remove_unfinished_deletes_part_file() {
     let Reply::Snapshot(s) = call(&h, Request::List).await else {
         panic!()
     };
-    assert!(s.items.is_empty());
+    assert_eq!(s.items, [] as [rdm_ipc::api::ItemView; 0]);
     cleanup(&dir);
 }
 
@@ -455,7 +455,7 @@ async fn overwrite_replaces_the_existing_file() {
     cleanup(&dir);
 }
 
-/// Schedule JSON (rdm_sched::schedule::Schedule) starting daily at `start` and
+/// Schedule JSON (`rdm_sched::schedule::Schedule`) starting daily at `start` and
 /// optionally stopping at `stop`.
 fn schedule(
     start: Option<jiff::civil::Time>,
@@ -573,7 +573,7 @@ async fn stop_time_pauses_a_running_queue() {
         matches!(st, ItemStatus::Paused | ItemStatus::Queued),
         "stopped, not finished: {st:?}"
     );
-    assert!(h.manager().running_ids().is_empty());
+    assert_eq!(h.manager().running_ids(), [] as [i64; 0]);
     cleanup(&dir);
 }
 
@@ -660,7 +660,7 @@ async fn watching_a_paused_download_sends_its_saved_map() {
     };
     assert_eq!(d.progress.id, id);
     assert_eq!(d.progress.phase, Phase::Paused);
-    assert!(d.connections.is_empty());
+    assert_eq!(d.connections, [] as [rdm_ipc::api::ConnectionView; 0]);
     let on_disk: u64 = d.progress.spans.iter().map(|s| s.durable - s.start).sum();
     assert!(on_disk > 0 && on_disk == d.progress.durable);
     cleanup(&dir);
@@ -1362,13 +1362,16 @@ async fn copied_download_links_are_offered_and_others_are_not() {
     let h = host(&dir);
     let mut rx = h.subscribe();
     // A web page address: nothing.
-    assert!(
-        h.clipboard_offer("https://www.example.org/news/today")
-            .is_empty()
+    assert_eq!(
+        h.clipboard_offer("https://www.example.org/news/today"),
+        [] as [std::string::String; 0]
     );
     // Links already in the list (like rdm's own "Copy address"): nothing.
     add(&h, "http://127.0.0.1:9/have.zip".into(), false, None).await;
-    assert!(h.clipboard_offer("http://127.0.0.1:9/have.zip").is_empty());
+    assert_eq!(
+        h.clipboard_offer("http://127.0.0.1:9/have.zip"),
+        [] as [std::string::String; 0]
+    );
     // Two parts of an archive among other text: both, web pages dropped.
     let text = "parts:\nhttps://files.example.org/a.part1.rar\n\
                 https://files.example.org/a.part2.rar\nhttps://example.org/about";
@@ -1398,7 +1401,7 @@ async fn copied_download_links_are_offered_and_others_are_not() {
         },
     )
     .await;
-    assert!(h.clipboard_offer(text).is_empty());
+    assert_eq!(h.clipboard_offer(text), [] as [std::string::String; 0]);
     cleanup(&dir);
 }
 
@@ -1651,7 +1654,10 @@ async fn a_batch_action_is_kept_across_a_restart() {
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].0, GroupAction::OpenFolder);
     assert!(got[0].1.ends_with("kept.part1.rar"), "{:?}", got[0].1);
-    assert!(catalog.batches().unwrap().is_empty());
+    assert_eq!(
+        catalog.batches().unwrap(),
+        [] as [rdm_catalog::queues::Batch; 0]
+    );
     cleanup(&dir);
 }
 
@@ -1844,7 +1850,7 @@ async fn with_a_window_taken_downloads_wait_until_it_fetches_them() {
     );
     wait_for(&mut rx, |e| matches!(e, Event::Captured)).await;
     // Not added yet: the window shows File Info first.
-    assert!(snapshot(&h).await.items.is_empty());
+    assert_eq!(snapshot(&h).await.items, [] as [rdm_ipc::api::ItemView; 0]);
     assert_eq!(
         call(&h, Request::TakeCaptures).await,
         Reply::Captures(vec![cap])

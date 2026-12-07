@@ -38,8 +38,10 @@ pub fn display_name(it: &Item, facts: Option<&ItemFacts>) -> String {
     url::Url::parse(&it.url)
         .ok()
         .and_then(|u| rdm_core::proto::filename_from_url(&u))
-        .map(|n| rdm_core::proto::sanitize_filename(&n))
-        .unwrap_or_else(|| "download".into())
+        .map_or_else(
+            || "download".into(),
+            |n| rdm_core::proto::sanitize_filename(&n),
+        )
 }
 
 pub fn referer(headers: &[(String, String)]) -> Option<String> {
@@ -52,7 +54,7 @@ pub fn referer(headers: &[(String, String)]) -> Option<String> {
 pub fn item_view(it: &Item, facts: Option<&ItemFacts>, queue: Option<i64>) -> ItemView {
     let status = status(it.status);
     let total = facts.and_then(|f| f.total);
-    let mut done = facts.map(|f| f.durable).unwrap_or(0);
+    let mut done = facts.map_or(0, |f| f.durable);
     if status == ItemStatus::Completed {
         done = total.unwrap_or(done);
     }

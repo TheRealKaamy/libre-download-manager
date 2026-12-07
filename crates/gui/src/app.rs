@@ -696,14 +696,18 @@ impl RdmApp {
             (Some(Pending::Captures), Ok(Reply::Captures(c))) => self.captures.extend(c),
             (Some(Pending::LinkBatches), Ok(Reply::LinkBatches(b))) => self.link_batches.extend(b),
             (Some(Pending::BatchQueue), Ok(Reply::QueueCreated(id))) => {
-                self.batch_queue_made(Ok(id))
+                self.batch_queue_made(Ok(id));
             }
             (Some(Pending::BatchQueue), Err(e)) => self.batch_queue_made(Err(e.message)),
             (Some(Pending::Autostart), Ok(Reply::Value(v))) => {
                 if let Some(o) = &mut self.options_win {
-                    let supported = v.get("supported").and_then(|x| x.as_bool()) == Some(true);
-                    o.autostart =
-                        supported.then(|| v.get("on").and_then(|x| x.as_bool()).unwrap_or(false));
+                    let supported =
+                        v.get("supported").and_then(serde_json::Value::as_bool) == Some(true);
+                    o.autostart = supported.then(|| {
+                        v.get("on")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false)
+                    });
                 }
             }
             (Some(Pending::AutostartSet(on)), Err(e)) => {
@@ -1144,8 +1148,7 @@ impl RdmApp {
                         .path
                         .as_deref()
                         .and_then(|p| std::path::Path::new(p).parent())
-                        .map(|p| p.to_path_buf())
-                        .unwrap_or_else(|| it.dest_dir.clone().into());
+                        .map_or_else(|| it.dest_dir.clone().into(), std::path::Path::to_path_buf);
                     if let Err(e) = open::that_detached(&dir) {
                         self.notify(
                             NoticeLevel::Error,
@@ -1205,18 +1208,17 @@ impl RdmApp {
         let Some(d) = self.duplicate.take() else {
             return;
         };
-        match choice {
-            Some(c) => self.send_add(AddRequest {
+        if let Some(c) = choice {
+            self.send_add(AddRequest {
                 on_duplicate: Some(c),
                 ..d.request
-            }),
-            None => {
-                if let Some(f) = &mut self.file_info {
-                    f.busy = false;
-                }
-                if let Some(a) = &mut self.add_url {
-                    a.probing = false;
-                }
+            });
+        } else {
+            if let Some(f) = &mut self.file_info {
+                f.busy = false;
+            }
+            if let Some(a) = &mut self.add_url {
+                a.probing = false;
             }
         }
     }

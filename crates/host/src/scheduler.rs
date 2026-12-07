@@ -109,7 +109,7 @@ pub fn check(
             && !*running
             && !fire.contains(&Fire::Start(*id))
             // Missed while asleep: skip the pass if its window's stop time passed.
-            && !sch.stop_after(&s.window_start).is_some_and(|x| x <= *now)
+            && sch.stop_after(&s.window_start).is_none_or(|x| x > *now)
         {
             fire.push(Fire::Sync(*id, s.window_start));
         }
@@ -166,8 +166,8 @@ pub async fn run(host: Arc<Host>) {
         // Views carry the next start time: refresh them after re-arming.
         host.emit_queues_if_next_changed();
         tokio::select! {
-            _ = tokio::time::sleep(sleep + Duration::from_millis(5)) => {}
-            _ = host.sched_wake.notified() => {}
+            () = tokio::time::sleep(sleep + Duration::from_millis(5)) => {}
+            () = host.sched_wake.notified() => {}
         }
     }
 }

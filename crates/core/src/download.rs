@@ -311,8 +311,8 @@ pub async fn run(
                 progress.send_modify(|v| v.phase = Phase::Retrying);
                 let mut s = stop.clone();
                 tokio::select! {
-                    _ = sleep(delay) => {}
-                    _ = until_stopped(&mut s) => {}
+                    () = sleep(delay) => {}
+                    () = until_stopped(&mut s) => {}
                 }
                 if *stop.borrow() {
                     let rec = journal_load(&journal, &req.key).await?;
@@ -382,8 +382,7 @@ async fn wait_for_space(
             Some(r) => (
                 r.part_path
                     .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| req.dest_dir.clone()),
+                    .map_or_else(|| req.dest_dir.clone(), Path::to_path_buf),
                 r.identity
                     .total
                     .map_or(0, |t| t.saturating_sub(r.durable_bytes())),
@@ -393,8 +392,8 @@ async fn wait_for_space(
         // Wait first: a write can fail with "no space" while statvfs still reports
         // room (quotas, btrfs metadata), and an immediate retry would spin.
         tokio::select! {
-            _ = sleep(Duration::from_secs(15)) => {}
-            _ = until_stopped(&mut stop) => return Ok(false),
+            () = sleep(Duration::from_secs(15)) => {}
+            () = until_stopped(&mut stop) => return Ok(false),
         }
         if storage::check_space(&dir, need).is_ok() {
             return Ok(true);
@@ -669,8 +668,7 @@ fn suggested_name(identity: &Identity, final_url: &Url) -> String {
         .cd_filename
         .clone()
         .or_else(|| proto::filename_from_url(final_url))
-        .map(|n| proto::sanitize_filename(&n))
-        .unwrap_or_else(|| "download".into())
+        .map_or_else(|| "download".into(), |n| proto::sanitize_filename(&n))
 }
 
 /// What a probe learned about a URL, without downloading (the File Info dialog).
@@ -870,7 +868,7 @@ async fn fresh(
     // Nothing exists yet, so a stop while connecting simply ends the attempt.
     let opened = tokio::select! {
         r = open(transport, &req.url, &probe_headers, policy.max_redirects) => r?,
-        _ = until_stopped(&mut stop) => {
+        () = until_stopped(&mut stop) => {
             return Ok(Outcome::Paused { durable: 0, total: None });
         }
     };
@@ -879,11 +877,10 @@ async fn fresh(
 
     let (total, resumable) = classify_probe(head, &identity)?;
 
-    let name = req
-        .file_name
-        .as_deref()
-        .map(proto::sanitize_filename)
-        .unwrap_or_else(|| suggested_name(&identity, &opened.final_url));
+    let name = req.file_name.as_deref().map_or_else(
+        || suggested_name(&identity, &opened.final_url),
+        proto::sanitize_filename,
+    );
     std::fs::create_dir_all(&req.dest_dir).map_err(|e| map_create_error(e, &req.dest_dir))?;
     let dest = if policy.overwrite {
         req.dest_dir.join(&name)
@@ -1124,8 +1121,7 @@ async fn resume(
     let dir = rec
         .part_path
         .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| req.dest_dir.clone());
+        .map_or_else(|| req.dest_dir.clone(), Path::to_path_buf);
     if let Err(e) = storage::check_space(&dir, total.saturating_sub(rec.durable_bytes())) {
         return Err(DownloadError::DiskFull(e.to_string()));
     }
@@ -1140,8 +1136,7 @@ async fn resume(
         .segments
         .iter()
         .find(|s| s.mark > s.start)
-        .map(|s| (s.start, SAMPLE_BYTES.min(s.mark - s.start)))
-        .unwrap_or((0, 0));
+        .map_or((0, 0), |s| (s.start, SAMPLE_BYTES.min(s.mark - s.start)));
     let headers = base_headers(req, policy);
     let mut ph = headers.clone();
     let range = if k > 0 {
@@ -1156,8 +1151,7 @@ async fn resume(
     let original = rec
         .sources
         .first()
-        .map(|s| s.original_url.clone())
-        .unwrap_or_else(|| req.url.to_string());
+        .map_or_else(|| req.url.to_string(), |s| s.original_url.clone());
     // A new address (the user replaced an expired or broken link):
     // it must serve the same file, checked by size and samples of the bytes we
     // already have; then it replaces the old source.
@@ -1175,7 +1169,7 @@ async fn resume(
     };
     let mut opened = tokio::select! {
         r = open(transport, &original, &ph, policy.max_redirects) => r?,
-        _ = until_stopped(&mut stop) => return Ok(paused),
+        () = until_stopped(&mut stop) => return Ok(paused),
     };
     let head = opened.head.clone();
     match head.status {
@@ -1214,7 +1208,7 @@ async fn resume(
     loop {
         let c = tokio::select! {
             c = timeout(policy.stall_timeout, opened.conn.chunk()) => c,
-            _ = until_stopped(&mut stop) => return Ok(paused),
+            () = until_stopped(&mut stop) => return Ok(paused),
         };
         let Some(c) = c.map_err(|_| DownloadError::Stalled("sample read timed out".into()))??
         else {
@@ -1244,7 +1238,7 @@ async fn resume(
             Some((a2, k2)) => {
                 let sample = tokio::select! {
                     r = fetch_sample(transport, &original, &headers, a2, k2, policy) => r?,
-                    _ = until_stopped(&mut stop) => return Ok(paused),
+                    () = until_stopped(&mut stop) => return Ok(paused),
                 };
                 let p = part.clone();
                 let local = blocking(move || {
@@ -1444,7 +1438,7 @@ async fn stream_unknown(
     loop {
         let c = tokio::select! {
             c = timeout(policy.stall_timeout, opened.conn.chunk()) => c,
-            _ = until_stopped(&mut stop) => {
+            () = until_stopped(&mut stop) => {
                 return Ok(Outcome::Paused { durable: 0, total: None });
             }
         };
@@ -1457,8 +1451,8 @@ async fn stream_unknown(
                 off += n;
                 progress.send_modify(|v| v.received = off);
                 tokio::select! {
-                    _ = policy.limiter.wait() => {}
-                    _ = until_stopped(&mut stop) => {
+                    () = policy.limiter.wait() => {}
+                    () = until_stopped(&mut stop) => {
                         return Ok(Outcome::Paused { durable: 0, total: None });
                     }
                 }
@@ -1546,7 +1540,9 @@ struct Shared {
 
 impl Shared {
     fn table(&self) -> MutexGuard<'_, SegmentTable> {
-        self.table.lock().unwrap_or_else(|e| e.into_inner())
+        self.table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn range_headers(&self, from: u64, to: u64) -> HeaderMap {
@@ -1833,8 +1829,7 @@ impl Jitter {
     fn new() -> Self {
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(7);
+            .map_or(7, |d| d.as_nanos() as u64);
         Self(seed | 1)
     }
 
@@ -2163,7 +2158,7 @@ async fn engine(
                             Fault::EndpointBad(why) => {
                                 if let Some(ep) = ep {
                                     warn!(addr = %endpoints[ep].addr, why, "quarantining endpoint");
-                                    endpoints[ep].quarantined_until = Some(Instant::now() + Duration::from_secs(86_400));
+                                    endpoints[ep].quarantined_until = Some(Instant::now() + Duration::from_hours(24));
                                 }
                                 delay = Duration::ZERO;
                             }
@@ -2203,7 +2198,7 @@ async fn engine(
                     let d = b.saturating_sub(i.last_bytes);
                     if d > 0 && i.first_byte_at.is_none() {
                         // Bytes of this first tick arrived during the previous interval.
-                        i.first_byte_at = Some(now - Duration::from_secs_f64(dt));
+                        i.first_byte_at = now.checked_sub(Duration::from_secs_f64(dt)).or(Some(now));
                         i.bytes_at_first = i.last_bytes;
                     }
                     i.last_bytes = b;
@@ -2295,7 +2290,7 @@ async fn engine(
                     }
                 }
             }
-            _ = until_stopped(&mut ext_stop), if !stopping => {
+            () = until_stopped(&mut ext_stop), if !stopping => {
                 info!("stop requested; flushing and pausing");
                 stopping = true;
                 let _ = stop_tx.send(true);
@@ -2404,8 +2399,7 @@ fn choose_endpoint(eps: &mut [Endpoint], now: Instant, primary: usize) -> usize 
         .enumerate()
         .filter(|(_, e)| healthy(e))
         .min_by_key(|(i, e)| (e.live, *i))
-        .map(|(i, _)| i)
-        .unwrap_or(primary)
+        .map_or(primary, |(i, _)| i)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2522,95 +2516,94 @@ async fn worker(
         if *stop.borrow() {
             return Ok(());
         }
-        let active = match current.take() {
-            Some(a) => a,
-            None => {
-                // Connect before asking for work: splits happen at connect time.
-                let t0 = Instant::now();
-                let mut fresh = false;
-                if !conn.as_ref().is_some_and(HttpConn::is_reusable) {
-                    drop(conn.take());
-                    let c = tokio::select! {
-                        r = sh.transport.connect(&sh.url, addr) => r.map_err(|e| WorkerEnd::Fault(Fault::Connect(e)))?,
-                        _ = until_stopped(&mut stop) => return Ok(()),
-                    };
-                    conn = Some(c);
-                    fresh = true;
-                }
-                let (tx, rx) = oneshot::channel();
-                if ev
-                    .send(Ev::Ready {
-                        w,
-                        after: after.take(),
-                        reply: tx,
-                    })
-                    .await
-                    .is_err()
-                {
-                    return Ok(());
-                }
-                let Ok(a) = rx.await else { return Ok(()) };
-                let (seg, from, to) = match a {
-                    Assignment::Retire => return Ok(()),
-                    Assignment::Continue { seg, from, to } | Assignment::Race { seg, from, to } => {
-                        (seg, from, to)
-                    }
+        let active = if let Some(a) = current.take() {
+            a
+        } else {
+            // Connect before asking for work: splits happen at connect time.
+            let t0 = Instant::now();
+            let mut fresh = false;
+            if !conn.as_ref().is_some_and(HttpConn::is_reusable) {
+                drop(conn.take());
+                let c = tokio::select! {
+                    r = sh.transport.connect(&sh.url, addr) => r.map_err(|e| WorkerEnd::Fault(Fault::Connect(e)))?,
+                    () = until_stopped(&mut stop) => return Ok(()),
                 };
-                let headers = sh.range_headers(from, to);
-                let mut attempt = 0;
-                let head = loop {
-                    let Some(c) = conn.as_mut() else {
-                        return Err(WorkerEnd::Fault(Fault::Transient("no connection".into())));
-                    };
-                    let r = tokio::select! {
-                        r = c.get(&sh.url, &headers) => r,
-                        _ = until_stopped(&mut stop) => { sh.table().release(w); return Ok(()) }
-                    };
-                    match r {
-                        Ok(h) => break h,
-                        // A kept-alive connection may have been closed by the server: reconnect once.
-                        Err(_) if !fresh && attempt == 0 => {
-                            attempt += 1;
-                            let c = tokio::select! {
-                                r = sh.transport.connect(&sh.url, addr) => r,
-                                _ = until_stopped(&mut stop) => { sh.table().release(w); return Ok(()) }
-                            };
-                            let c = c.map_err(|e| {
-                                sh.table().release(w);
-                                WorkerEnd::Fault(Fault::Connect(e))
-                            })?;
-                            conn = Some(c);
-                            fresh = true;
-                        }
-                        Err(e) => {
+                conn = Some(c);
+                fresh = true;
+            }
+            let (tx, rx) = oneshot::channel();
+            if ev
+                .send(Ev::Ready {
+                    w,
+                    after: after.take(),
+                    reply: tx,
+                })
+                .await
+                .is_err()
+            {
+                return Ok(());
+            }
+            let Ok(a) = rx.await else { return Ok(()) };
+            let (seg, from, to) = match a {
+                Assignment::Retire => return Ok(()),
+                Assignment::Continue { seg, from, to } | Assignment::Race { seg, from, to } => {
+                    (seg, from, to)
+                }
+            };
+            let headers = sh.range_headers(from, to);
+            let mut attempt = 0;
+            let head = loop {
+                let Some(c) = conn.as_mut() else {
+                    return Err(WorkerEnd::Fault(Fault::Transient("no connection".into())));
+                };
+                let r = tokio::select! {
+                    r = c.get(&sh.url, &headers) => r,
+                    () = until_stopped(&mut stop) => { sh.table().release(w); return Ok(()) }
+                };
+                match r {
+                    Ok(h) => break h,
+                    // A kept-alive connection may have been closed by the server: reconnect once.
+                    Err(_) if !fresh && attempt == 0 => {
+                        attempt += 1;
+                        let c = tokio::select! {
+                            r = sh.transport.connect(&sh.url, addr) => r,
+                            () = until_stopped(&mut stop) => { sh.table().release(w); return Ok(()) }
+                        };
+                        let c = c.map_err(|e| {
                             sh.table().release(w);
-                            return Err(WorkerEnd::Fault(Fault::Transient(e.to_string())));
-                        }
+                            WorkerEnd::Fault(Fault::Connect(e))
+                        })?;
+                        conn = Some(c);
+                        fresh = true;
                     }
-                };
-                if fresh {
-                    let _ = ev
-                        .send(Ev::Connected {
-                            w,
-                            secs: t0.elapsed().as_secs_f64(),
-                        })
-                        .await;
-                }
-                let req_end = match sh.validate(&head, from, addr) {
-                    Ok(e) => e,
                     Err(e) => {
-                        if let Some(c) = conn.as_mut() {
-                            c.abandon();
-                        }
                         sh.table().release(w);
-                        return Err(e);
+                        return Err(WorkerEnd::Fault(Fault::Transient(e.to_string())));
                     }
-                };
-                Active {
-                    seg,
-                    pos: from,
-                    req_end,
                 }
+            };
+            if fresh {
+                let _ = ev
+                    .send(Ev::Connected {
+                        w,
+                        secs: t0.elapsed().as_secs_f64(),
+                    })
+                    .await;
+            }
+            let req_end = match sh.validate(&head, from, addr) {
+                Ok(e) => e,
+                Err(e) => {
+                    if let Some(c) = conn.as_mut() {
+                        c.abandon();
+                    }
+                    sh.table().release(w);
+                    return Err(e);
+                }
+            };
+            Active {
+                seg,
+                pos: from,
+                req_end,
             }
         };
 
@@ -2672,7 +2665,7 @@ async fn stream(
     loop {
         let r = tokio::select! {
             r = timeout(sh.stall, c.chunk()) => r,
-            _ = until_stopped(stop) => return Ok(StreamEnd::Stopped),
+            () = until_stopped(stop) => return Ok(StreamEnd::Stopped),
         };
         let data: Bytes = match r {
             Err(_) => return Err(WorkerEnd::Fault(Fault::Stall)),
@@ -2713,14 +2706,14 @@ async fn stream(
         // Speed limit: wait out the debt before reading more (stall timer not running).
         if sh.limiter.rate().is_some() {
             tokio::select! {
-                _ = sh.limiter.wait() => {}
-                _ = until_stopped(stop) => return Ok(StreamEnd::Stopped),
+                () = sh.limiter.wait() => {}
+                () = until_stopped(stop) => return Ok(StreamEnd::Stopped),
             }
         }
     }
 }
 
-/// Journal commit, always in this order: snapshot, sync_data, commit, mark
+/// Journal commit, always in this order: snapshot, `sync_data`, commit, mark
 /// durable. The order is what makes a crash safe: the journal never counts bytes
 /// that aren't on disk yet.
 async fn commit(

@@ -144,13 +144,10 @@ async fn soak() {
         .unwrap_or_else(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(1)
+                .map_or(1, |d| d.as_nanos() as u64)
                 | 1
         });
-    let base = std::env::var("RDM_SOAK_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
+    let base = std::env::var("RDM_SOAK_DIR").map_or_else(|_| std::env::temp_dir(), PathBuf::from);
     let dir = base.join(format!("rdm-soak-{}", std::process::id()));
     remove_tree_within(&dir, &base, "rdm-soak-").unwrap();
     std::fs::create_dir_all(&dir).unwrap();

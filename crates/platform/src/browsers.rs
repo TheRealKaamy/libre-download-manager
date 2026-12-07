@@ -149,8 +149,7 @@ pub fn by_id(id: &str) -> Option<Browser> {
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
 fn env_path(var: &str) -> Option<PathBuf> {

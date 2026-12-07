@@ -812,17 +812,14 @@ pub(crate) async fn pump(sink: &mut Sink, p: &StreamPlan, mut on_sent: impl FnMu
         if let Some(s) = p.stall_after {
             if !stalled && sent >= s {
                 stalled = true;
-                match p.stall_ms {
-                    Some(ms) => {
-                        tokio::select! {
-                            _ = sleep(Duration::from_millis(ms)) => {}
-                            _ = sink.closed() => return PumpEnd::Gone,
-                        }
+                if let Some(ms) = p.stall_ms {
+                    tokio::select! {
+                        () = sleep(Duration::from_millis(ms)) => {}
+                        () = sink.closed() => return PumpEnd::Gone,
                     }
-                    None => {
-                        sink.closed().await;
-                        return PumpEnd::Gone;
-                    }
+                } else {
+                    sink.closed().await;
+                    return PumpEnd::Gone;
                 }
             } else if !stalled {
                 n = n.min(s - sent);
@@ -831,15 +828,15 @@ pub(crate) async fn pump(sink: &mut Sink, p: &StreamPlan, mut on_sent: impl FnMu
         if let Some(r) = p.rate {
             let due = start + Duration::from_secs_f64(sent as f64 / r.max(1) as f64);
             tokio::select! {
-                _ = sleep_until(due) => {}
-                _ = sink.closed() => return PumpEnd::Gone,
+                () = sleep_until(due) => {}
+                () = sink.closed() => return PumpEnd::Gone,
             }
         }
         if let Some(a) = &p.agg {
             let at = a.reserve(n);
             tokio::select! {
-                _ = sleep_until(at) => {}
-                _ = sink.closed() => return PumpEnd::Gone,
+                () = sleep_until(at) => {}
+                () = sink.closed() => return PumpEnd::Gone,
             }
         }
         let mut buf = vec![0u8; n as usize];

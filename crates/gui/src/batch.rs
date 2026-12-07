@@ -413,12 +413,11 @@ impl Batch {
         let mut c = SpaceCheck::default();
         let mut need: Vec<(String, u64)> = Vec::new();
         for url in self.chosen() {
-            let bytes = match self.sizes.get(&url) {
-                Some(Size::Known { bytes: Some(b), .. }) => *b,
-                _ => {
-                    c.unknown += 1;
-                    continue;
-                }
+            let bytes = if let Some(Size::Known { bytes: Some(b), .. }) = self.sizes.get(&url) {
+                *b
+            } else {
+                c.unknown += 1;
+                continue;
             };
             c.total += bytes;
             if let Some(dir) = self.dir_of(&url) {
@@ -710,7 +709,7 @@ impl RdmApp {
                 Source::Browser => {
                     let from = b
                         .page_host()
-                        .map_or("the browser".to_string(), |h| h.to_string());
+                        .map_or("the browser".to_string(), |h| h.clone());
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!("Links you selected on {from}")).color(pal.text2),

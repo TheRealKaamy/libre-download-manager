@@ -255,7 +255,7 @@ impl RdmApp {
                 let l = self.live.entry(w.id).or_insert_with(|| Live::new(pv));
                 l.advance(Instant::now(), total)
             }
-            _ => (p.as_ref().map(|p| p.received).unwrap_or(it.done), 0.0),
+            _ => (p.as_ref().map_or(it.done, |p| p.received), 0.0),
         };
         let done = if finished {
             total.unwrap_or(it.done)
@@ -329,7 +329,7 @@ impl RdmApp {
                 ),
                 1 => {
                     set_limit =
-                        speed_limit_page(&mut page, &mut next, it.speed_limit, live_speed, active)
+                        speed_limit_page(&mut page, &mut next, it.speed_limit, live_speed, active);
                 }
                 _ => {
                     let finished = it.status == rdm_ipc::api::ItemStatus::Completed;
@@ -540,7 +540,7 @@ fn download_page(
     controls::fact(
         ui,
         "File size",
-        &total.map(fmt::size).unwrap_or_else(|| "Unknown".into()),
+        &total.map_or_else(|| "Unknown".into(), fmt::size),
     );
     // Live values sit in fixed slots: what follows them never moves.
     let got = fmt::size_precise(done);
@@ -606,12 +606,11 @@ fn download_page(
         _ => "-".into(),
     };
     controls::fact(ui, "Time left", &eta);
-    let resumable = p.map(|p| p.resumable).unwrap_or(it.resumable);
+    let resumable = p.map_or(it.resumable, |p| p.resumable);
     controls::fact(ui, "Resume", if resumable { "Yes" } else { "No" });
     let limit = it
         .speed_limit
-        .map(|l| fmt::speed(l as f64))
-        .unwrap_or_else(|| "None".into());
+        .map_or_else(|| "None".into(), |l| fmt::speed(l as f64));
     controls::fact(ui, "Speed limit", &limit);
 }
 
@@ -841,9 +840,9 @@ fn connection_table(ui: &mut Ui, detail: Option<&DetailView>, active: bool) {
     let fixed = [36.0, 0.0, 104.0, 168.0];
     let flex = w - fixed.iter().sum::<f32>();
     let widths = fixed.map(|x| if x == 0.0 { flex } else { x });
-    let max_speed = detail
-        .map(|d| d.connections.iter().map(|c| c.speed).fold(1.0, f64::max))
-        .unwrap_or(1.0);
+    let max_speed = detail.map_or(1.0, |d| {
+        d.connections.iter().map(|c| c.speed).fold(1.0, f64::max)
+    });
     let line = |ui: &mut Ui,
                 cells: [String; 4],
                 color: egui::Color32,

@@ -46,11 +46,11 @@ fn args() -> anyhow::Result<Args> {
             "--headless" => a.headless = true,
             "--minimized" => a.minimized = true,
             "--state-dir" => {
-                a.state_dir = Some(it.next().context("--state-dir needs a path")?.into())
+                a.state_dir = Some(it.next().context("--state-dir needs a path")?.into());
             }
             "-s" | "/s" | "--start-queue" => a.start_queue = Some("main".into()),
             x if x.starts_with("--start-queue=") => {
-                a.start_queue = Some(x["--start-queue=".len()..].to_string())
+                a.start_queue = Some(x["--start-queue=".len()..].to_string());
             }
             x if x.starts_with("--titlebar") => {
                 let style = x.strip_prefix("--titlebar=").unwrap_or("windows");
@@ -414,8 +414,8 @@ async fn quit_signal(host: &Host) {
     let term = std::future::pending::<()>();
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
-        _ = term => {}
-        _ = host.quit_requested() => {}
+        () = term => {}
+        () = host.quit_requested() => {}
     }
 }
 

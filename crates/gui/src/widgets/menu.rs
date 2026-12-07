@@ -174,7 +174,7 @@ pub fn submenu(ui: &mut Ui, lead: Lead<'_>, label: &str, add: impl FnOnce(&mut U
         .config(egui::containers::menu::MenuConfig::new().style(style()))
         .show(ui, &resp, |ui| {
             ui.set_min_width(theme::MENU_MIN_W);
-            add(ui)
+            add(ui);
         });
 }
 

@@ -1,5 +1,5 @@
 //! Is there a network? Linux: a default route in `/proc/net/route`
-//! or `/proc/net/ipv6_route` (works with NetworkManager, systemd-networkd, iwd and
+//! or `/proc/net/ipv6_route` (works with `NetworkManager`, systemd-networkd, iwd and
 //! others; no D-Bus needed). Windows: a route to a public address in the routing
 //! table (`GetBestInterface`, nothing is sent). Other systems: unknown for now
 //! (`None`), so rdm never treats them as offline.
@@ -27,7 +27,7 @@ pub fn has_default_route() -> Option<bool> {
 }
 
 /// `/proc/net/route`: a line with destination 00000000, mask 00000000 and the
-/// RTF_UP flag, on an interface other than `lo`.
+/// `RTF_UP` flag, on an interface other than `lo`.
 pub fn v4_has_default(text: &str) -> bool {
     text.lines().skip(1).any(|l| {
         let f: Vec<&str> = l.split_whitespace().collect();
