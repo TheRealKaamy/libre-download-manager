@@ -297,6 +297,68 @@ async fn a_wrong_range_is_asked_again_and_a_lying_server_fails_clearly() {
     cleanup(&dir);
 }
 
+/// The file changes on the server mid-download, and the server sends only
+/// Last-Modified, or a weak ETag (no strong ETag for If-Range). Every response is
+/// checked against the file's validators, so old and new bytes are never mixed:
+/// without consent the download stops with "the file has changed"; with it, the
+/// download starts over and finishes as the new version (found by the fuzz test:
+/// only a strong ETag used to be checked).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_changed_mid_download_is_never_mixed_whatever_its_validators() {
+    let srv = Arc::new(TestServer::start().await.unwrap());
+    let size = 6u64 << 20;
+    for (i, validators) in ["etag=none", "etag=weak"].into_iter().enumerate() {
+        for consent in [false, true] {
+            let dir = tmpdir(&format!("mix{i}{consent}"));
+            let name = format!("mix{i}{consent}.bin");
+            let url = srv.url(&format!(
+                "/file/{name}?size=6MiB&seed={i}&agg_rate=3MB&{validators}"
+            ));
+            // Responses break every 1 MB, so connections keep asking for new
+            // ranges after the change.
+            srv.set_script(
+                &name,
+                Script::new().from(
+                    1,
+                    Faults {
+                        drop_after: Some(1_000_000),
+                        ..Faults::default()
+                    },
+                ),
+            );
+            let (s2, n2) = (srv.clone(), name.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                s2.bump(&n2);
+            });
+            let pol = Policy {
+                max_connections: 4,
+                restart_if_changed: consent,
+                ..Policy::default()
+            };
+            let out = run(&url, &dir, pol, Arc::new(MemJournal::default()), None).await;
+            match (consent, out) {
+                (false, Err(DownloadError::FileChanged(_))) => {
+                    assert!(
+                        !dir.join(&name).exists(),
+                        "{validators}: a file was finished"
+                    );
+                }
+                (true, Ok(Outcome::Completed(c))) => {
+                    assert_eq!(
+                        sha256_file(&c.path),
+                        content::sha256(size, i as u64, 1),
+                        "{validators}: not the new version"
+                    );
+                    assert!(leftovers(&dir).is_empty());
+                }
+                (_, other) => panic!("{validators}, consent {consent}: {other:?}"),
+            }
+            cleanup(&dir);
+        }
+    }
+}
+
 /// What a case does to the download.
 #[derive(Debug, Default)]
 struct Case {

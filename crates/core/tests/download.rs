@@ -891,19 +891,26 @@ async fn speed_limit_holds_and_can_change_while_running() {
     use rdm_core::limit::Limiter;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("limit");
-    // 2 MiB at 1 MB/s: about 2 s (the first burst is free).
+    // 2 MiB at 1 MB/s over one connection. The limiter lets one burst through at
+    // once (a quarter second: 250 kB) and charges each chunk after it arrives, so
+    // the last chunk is never waited for (at most one hyper read: 8 KiB + 400 KiB,
+    // hyper's default maximum). Everything else waits: at least
+    // (2 MiB - 250 kB - 408 KiB) / 1 MB/s, about 1.43 s.
     let url = srv.url("/file/lim.bin?size=2MiB&seed=3");
     let pol = Policy {
         limiter: Limiter::new(Some(1_000_000)),
+        max_connections: 1,
         ..policy()
     };
     let t = std::time::Instant::now();
     let r = get(&url, &dir, pol, Arc::new(MemJournal::default())).await;
     let took = t.elapsed();
     assert_content(completed(&r), 2 << 20, 3, 0);
+    let free = 250_000.0 + 417_792.0;
+    let least = Duration::from_secs_f64(((2u64 << 20) as f64 - free) / 1_000_000.0);
     assert!(
-        took >= Duration::from_millis(1700) && took < Duration::from_secs(5),
-        "limited to 1 MB/s, took {took:?}"
+        took >= least && took < Duration::from_secs(5),
+        "limited to 1 MB/s: took {took:?}, at least {least:?}"
     );
 
     // 4 MiB at 100 kB/s would take 40 s; lifting the limit after 0.5 s finishes it.
@@ -979,6 +986,16 @@ async fn a_new_address_for_the_same_file_resumes_where_it_stopped() {
         panic!("expected pause, got {:?}", r.out)
     };
     assert!(durable > 4 << 20, "too little downloaded: {durable}");
+    // What was saved, exactly: the spans the new address must not be asked for.
+    let saved: Vec<(u64, u64)> = j
+        .load("k")
+        .unwrap()
+        .unwrap()
+        .segments
+        .iter()
+        .filter(|s| s.mark > s.start)
+        .map(|s| (s.start, s.mark))
+        .collect();
 
     // A different file at the new address (other bytes, same size): refused, data kept.
     let wrong = srv.url("/file/wrong.bin?size=72MiB&seed=10");
@@ -1007,10 +1024,24 @@ async fn a_new_address_for_the_same_file_resumes_where_it_stopped() {
     let c = completed(&r);
     assert!(c.resumed);
     assert_content(c, 72 << 20, 9, 0);
-    assert!(
-        srv.stats("new.bin").bytes_sent < (72 << 20) - durable + (4 << 20),
-        "the new address re-downloaded what we had"
-    );
+    // Apart from the small check samples, no request asks for a saved byte. (The
+    // server's own byte count isn't used: it includes what it pushed into the
+    // socket before a connection rdm no longer needed was closed.)
+    for l in &srv.stats("new.bin").log {
+        let Some((a, b)) = l.range.as_deref().and_then(|r| {
+            let (a, b) = r.strip_prefix("bytes=")?.split_once('-')?;
+            Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()? + 1))
+        }) else {
+            continue;
+        };
+        if b - a <= 64 << 10 {
+            continue; // a check sample
+        }
+        assert!(
+            saved.iter().all(|&(s, e)| b <= s || a >= e),
+            "the new address was asked for saved bytes: {a}-{b} (saved {saved:?})"
+        );
+    }
     // Two small samples (start and end) were checked before going on.
     let samples = srv
         .stats("new.bin")

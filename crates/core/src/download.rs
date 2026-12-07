@@ -311,6 +311,16 @@ pub async fn run(
                     });
                 }
             }
+            // The file changed on the server mid-download and the user agreed to
+            // start over: the next attempt's resume check sees the change and
+            // restarts from zero (as it does for a change found on resume).
+            Err(DownloadError::FileChanged(why))
+                if policy.restart_if_changed
+                    && attempt < policy.max_attempts
+                    && !*stop.borrow() =>
+            {
+                info!(why, "the file changed while downloading; starting over");
+            }
             Err(DownloadError::DiskFull(why)) if !*stop.borrow() => {
                 // A full disk pauses, then resumes when space returns.
                 attempt = attempt.saturating_sub(1);
@@ -1419,6 +1429,8 @@ struct Shared {
     /// The server answered the probe with ranges: a replacement connection can
     /// continue mid-file.
     resumable: bool,
+    /// `Policy::ignore_mtime`: a changed Last-Modified alone isn't a new file.
+    ignore_mtime: bool,
     total: u64,
     transport: HttpTransport,
     stall: Duration,
@@ -1503,12 +1515,16 @@ impl Shared {
         {
             return Err(changed("encoded range".into()));
         }
-        if let (Some(want), Some(got)) = (
-            self.identity.strong_etag(),
-            head.header(header::ETAG).and_then(proto::ETag::parse),
-        ) && want.tag != got.tag
-        {
-            return Err(changed("ETag changed".into()));
+        // The same comparison as on resume: any ETag, strong or weak, and
+        // Last-Modified (unless the user ignores it). Checking only a strong ETag
+        // let a file changed mid-download mix old and new bytes when the server
+        // sends a weak ETag or only Last-Modified (found by the fuzz test).
+        let now = Identity::from_response(head.status, &head.headers);
+        if matches!(
+            self.identity.compare(&now, self.ignore_mtime),
+            IdentityDiff::ValidatorChanged | IdentityDiff::SizeChanged
+        ) {
+            return Err(changed("its ETag or Last-Modified changed".into()));
         }
         Ok(end + 1)
     }
@@ -1776,6 +1792,7 @@ async fn engine(
             .and_then(|v| HeaderValue::from_str(&v).ok()),
         identity: ctx.identity.clone(),
         resumable: ctx.resumable,
+        ignore_mtime: policy.ignore_mtime,
         total: ctx.total,
         transport,
         stall: policy.stall_timeout,
