@@ -1330,11 +1330,14 @@ async fn the_global_speed_limit_holds_for_all_downloads_together() {
         wait_for(&mut rx, |e| matches!(e, Event::Finished { .. })).await;
         left -= 1;
     }
-    // About 4 s at the limit; the first burst and the chunks each connection reads
-    // before it sees the shared debt make it a bit faster. Unlimited: milliseconds.
+    // About 3.9 s at the limit (2 MiB at 500 kB/s after the first 0.25 s burst);
+    // what each connection has buffered when it finishes makes it a bit faster
+    // (measured 3.5 to 3.9 s). Before connections got small receive buffers under
+    // a limit, a final read could take ~365 KiB at once and this took 2.5 s about
+    // one run in five. Unlimited: milliseconds.
     let took = t0.elapsed();
     assert!(
-        took > Duration::from_millis(2500),
+        took > Duration::from_millis(3000),
         "limit not held: {took:?}"
     );
     // A limit only at other hours is not in force now.

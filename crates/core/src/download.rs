@@ -274,7 +274,7 @@ pub async fn run(
     progress: watch::Sender<DownloadView>,
     stop: watch::Receiver<bool>,
 ) -> Result<Outcome, DownloadError> {
-    let transport = HttpTransport::new(policy.http.clone())?;
+    let transport = HttpTransport::new(policy.http.clone())?.with_limiter(policy.limiter.clone());
     let mut attempt = 0u32;
     let mut rng = Jitter::new();
     // Re-resolving is allowed again whenever the previous attempt made durable progress.
@@ -694,7 +694,7 @@ pub async fn probe(
     headers: &[(String, String)],
     policy: &Policy,
 ) -> Result<ProbeInfo, DownloadError> {
-    let transport = HttpTransport::new(policy.http.clone())?;
+    let transport = HttpTransport::new(policy.http.clone())?.with_limiter(policy.limiter.clone());
     let req = DownloadRequest {
         key: String::new(),
         url: url.clone(),
@@ -1873,7 +1873,7 @@ async fn engine(
     progress: &watch::Sender<DownloadView>,
     mut ext_stop: watch::Receiver<bool>,
 ) -> Result<EngineEnd, DownloadError> {
-    let transport = HttpTransport::new(policy.http.clone())?;
+    let transport = HttpTransport::new(policy.http.clone())?.with_limiter(policy.limiter.clone());
     let (stop_tx, stop_rx) = watch::channel(false);
     let primary = match &first {
         FirstConn::Streaming { conn, .. } | FirstConn::Idle(conn) => conn.peer(),
@@ -2838,7 +2838,7 @@ pub async fn check_remote(
     known: &Identity,
     policy: &Policy,
 ) -> Result<RemoteState, DownloadError> {
-    let transport = HttpTransport::new(policy.http.clone())?;
+    let transport = HttpTransport::new(policy.http.clone())?.with_limiter(policy.limiter.clone());
     let req = DownloadRequest {
         key: String::new(),
         url: url.clone(),

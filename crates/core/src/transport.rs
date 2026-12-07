@@ -19,7 +19,7 @@ use hyper::client::conn::http1::{self, SendRequest};
 use hyper_util::rt::TokioIo;
 use rustls::ClientConfig;
 use rustls::pki_types::{CertificateDer, ServerName};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use url::Url;
@@ -92,6 +92,8 @@ impl Default for HttpConfig {
 pub struct HttpTransport {
     cfg: HttpConfig,
     tls: Arc<ClientConfig>,
+    /// The download's speed limit, read at each connect (see [`Self::with_limiter`]).
+    limiter: Option<crate::limit::Limiter>,
 }
 
 impl std::fmt::Debug for HttpTransport {
@@ -132,7 +134,14 @@ impl HttpTransport {
         Ok(Self {
             cfg,
             tls: Arc::new(tls),
+            limiter: None,
         })
+    }
+
+    /// Open connections to suit this speed limit (live: read at each connect).
+    pub fn with_limiter(mut self, limiter: crate::limit::Limiter) -> Self {
+        self.limiter = Some(limiter);
+        self
     }
 
     pub fn config(&self) -> &HttpConfig {
@@ -181,7 +190,8 @@ impl HttpTransport {
             .trim_matches(['[', ']'])
             .to_string();
         let started = Instant::now();
-        let tcp = match timeout(self.cfg.connect_timeout, TcpStream::connect(addr)).await {
+        let rate = self.limiter.as_ref().and_then(crate::limit::Limiter::rate);
+        let tcp = match timeout(self.cfg.connect_timeout, tcp_connect(addr, rate)).await {
             Ok(Ok(s)) => s,
             Ok(Err(source)) => return Err(TransportError::Connect { addr, source }),
             Err(_) => return Err(TransportError::ConnectTimeout(addr)),
@@ -409,9 +419,42 @@ impl Drop for HttpConn {
     }
 }
 
+/// Open a TCP connection. Under a speed limit the receive buffer is kept small
+/// (a quarter second of the limit, see [`limited_recv_buffer`]): otherwise Linux
+/// grows it to several MiB, the server fills it at full speed while we wait out
+/// the limit, and a single later read takes hundreds of KiB at once. Without a
+/// limit the system default (autotuning) stays, so fast links keep full speed.
+async fn tcp_connect(addr: SocketAddr, rate: Option<u64>) -> io::Result<TcpStream> {
+    let Some(rate) = rate else {
+        return TcpStream::connect(addr).await;
+    };
+    let s = if addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    // Best effort: if the system refuses, the limiter still paces reads.
+    let _ = s.set_recv_buffer_size(limited_recv_buffer(rate));
+    s.connect(addr).await
+}
+
+/// Receive buffer for a connection under a `rate` B/s limit: a quarter second of
+/// it (the limiter's burst), at least 64 KiB so the window stays useful, at most
+/// 4 MiB. A quarter second covers round trips up to about 250 ms at the full rate.
+pub(crate) fn limited_recv_buffer(rate: u64) -> u32 {
+    (rate / 4).clamp(64 << 10, 4 << 20) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limited_receive_buffer_is_a_quarter_second_within_bounds() {
+        assert_eq!(limited_recv_buffer(500_000), 125_000);
+        assert_eq!(limited_recv_buffer(1_000), 64 << 10, "never tiny");
+        assert_eq!(limited_recv_buffer(100_000_000), 4 << 20, "never huge");
+    }
 
     #[test]
     fn happy_eyeballs_interleaves() {
