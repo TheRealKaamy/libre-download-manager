@@ -107,15 +107,52 @@ windows_target := "x86_64-pc-windows-gnu"
 # Linux and Windows packages.
 dist: package-linux package-windows
 
-# Linux package: dist/rdm-<version>-linux-x86_64.tar.gz (bin/, icons, install.sh).
-package-linux:
+# Container for portable Linux builds (docker or podman; RDM_CONTAINER overrides)
+# and its image (RDM_BUILD_IMAGE overrides; any Debian 12 image with gcc, libc6-dev,
+# pkg-config and a writable /cargo works).
+container := env_var_or_default("RDM_CONTAINER", "docker")
+build_image := env_var_or_default("RDM_BUILD_IMAGE", "rdm-build:debian-12")
+
+# One-time: build the portable-build image (downloads debian:12-slim + gcc, ~100 MB).
+build-image:
+    {{container}} build -t rdm-build:debian-12 -f packaging/linux/build-image/Containerfile packaging/linux/build-image
+
+# Offline: the host's pinned toolchain and cargo cache are mounted, and the
+# container has no network. Runs on most current distributions.
+# Linux binaries built in Debian 12 (glibc 2.36) into target/debian12/dist.
+build-linux-portable:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{low}} cargo build -p rdm-host -p rdm-cli --profile dist
+    if ! {{container}} image inspect {{build_image}} >/dev/null 2>&1; then
+      echo "No build image {{build_image}}. Run 'just build-image' once (about 100 MB download)," >&2
+      echo "or set RDM_BUILD_IMAGE to an existing Debian 12 image with gcc." >&2
+      exit 1
+    fi
+    toolchain=$(dirname "$(dirname "$(rustup which cargo)")")
+    registry=${CARGO_HOME:-$HOME/.cargo}/registry
+    mkdir -p target/debian12
+    {{container}} run --rm --network none --user "$(id -u):$(id -g)" \
+      -v "$PWD":/src -w /src -v "$toolchain":/rust:ro -v "$registry":/cargo/registry \
+      -e CARGO_HOME=/cargo -e HOME=/tmp -e CARGO_TARGET_DIR=/src/target/debian12 \
+      -e PATH=/rust/bin:/usr/local/bin:/usr/bin:/bin \
+      {{build_image}} nice -n 10 cargo build --offline --locked -p rdm-host -p rdm-cli --profile dist
+
+# `native` builds on this machine instead (needs this machine's glibc or newer).
+# Linux package dist/rdm-<version>-linux-x86_64.tar.gz, built in Debian 12.
+package-linux MODE="portable":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "{{MODE}}" = native ]; then
+      {{low}} cargo build -p rdm-host -p rdm-cli --profile dist
+      bin=target/dist
+    else
+      just build-linux-portable
+      bin=target/debian12/dist
+    fi
     name=rdm-{{version}}-linux-x86_64
     out=dist/$name
     mkdir -p "$out/bin" "$out/icons" "$out/licenses"
-    cp target/dist/rdm target/dist/rdm-cli "$out/bin/"
+    cp "$bin/rdm" "$bin/rdm-cli" "$out/bin/"
     cp packaging/icons/rdm-*.png "$out/icons/"
     cp packaging/linux/rdm.desktop packaging/linux/install.sh packaging/linux/uninstall.sh "$out/"
     cp LICENSE "$out/licenses/LICENSE-rdm.txt"
@@ -127,7 +164,7 @@ package-linux:
     ls -lh "dist/$name.tar.gz"
 
 # Install for this user into ~/.local (`just install --autostart`: tray at login).
-install *ARGS: package-linux
+install *ARGS: (package-linux "native")
     dist/rdm-{{version}}-linux-x86_64/install.sh {{ARGS}}
 
 # Remove what `just install` put in place (settings and download list stay).
