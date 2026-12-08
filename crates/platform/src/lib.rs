@@ -2,6 +2,10 @@
 //! sleep hold, network state, clipboard watching, app paths, process info, and
 //! browser (native messaging) registration. Each concern keeps its per-OS code in
 //! one module.
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 pub mod autostart;
 pub mod browsers;

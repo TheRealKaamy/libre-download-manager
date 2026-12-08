@@ -1,4 +1,8 @@
 //! `rdm-testsrv`: run the fault-injecting test server standalone.
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use std::net::IpAddr;
 use std::path::PathBuf;

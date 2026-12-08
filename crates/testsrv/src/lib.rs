@@ -13,6 +13,10 @@
 //! let stats = srv.stats("a.bin");
 //! # let _ = (url, stats); Ok(()) }
 //! ```
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 pub mod content;
 pub mod faults;

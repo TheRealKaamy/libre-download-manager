@@ -1,5 +1,9 @@
 //! `rdm-cli`: the command line tool. For now `get` and the queue commands run the
 //! engine in-process, without the app.
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use std::io::{IsTerminal, Write};
 

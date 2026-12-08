@@ -3,6 +3,10 @@
 //! Transport: local socket (Unix domain socket / Windows named pipe) carrying
 //! length-prefixed JSON-RPC 2.0. Each frame is a 4-byte big-endian length followed by
 //! a UTF-8 JSON body. The protocol is versioned by [`PROTOCOL_VERSION`].
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use serde::{Deserialize, Serialize};
 

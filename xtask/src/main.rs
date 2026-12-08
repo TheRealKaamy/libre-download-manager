@@ -3,6 +3,10 @@
 //! - `crash`: kills downloads at random points, resumes them, compares the files
 //! - `bench`: speed benchmark against curl and aria2c, on loopback
 //! - `icons`: app icon files for packaging (`packaging/icons/`)
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use std::fmt::Write as _;
 use std::io::Read;

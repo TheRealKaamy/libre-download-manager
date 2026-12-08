@@ -1,11 +1,15 @@
 //! `rdm`: the host process (engine, catalog, scheduler and GUI).
-// Release builds on Windows are GUI apps: no console window behind the main window.
-// Logs then go to `%LOCALAPPDATA%\rdm\rdm.log` (see `log_target`).
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //!
 //! `rdm [--headless | --minimized] [--state-dir DIR] [-s]`. One host per state
 //! folder: a second launch shows the running one's window. Closing the window keeps
 //! the host in the tray where there is one.
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+// Release builds on Windows are GUI apps: no console window behind the main window.
+// Logs then go to `%LOCALAPPDATA%\rdm\rdm.log` (see `log_target`).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -14,6 +14,10 @@
 //!
 //! Any failure answers `{"error": "..."}`; the extension then lets the browser
 //! download the file as usual.
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
