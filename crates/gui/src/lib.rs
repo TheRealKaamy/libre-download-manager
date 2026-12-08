@@ -9,7 +9,6 @@ mod about;
 mod app;
 mod batch;
 pub mod chrome;
-mod dialogs;
 pub mod fmt;
 mod list;
 mod options_win;
@@ -19,6 +18,7 @@ mod sidebar;
 pub mod store;
 pub mod theme;
 pub mod widgets;
+mod win;
 
 pub use about::GraphicsInfo;
 pub use app::{Action, Density, RdmApp};

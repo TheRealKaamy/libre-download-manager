@@ -8,11 +8,12 @@ use egui_phosphor::regular as icon;
 use rdm_ipc::api::AppReq;
 use rdm_ipc::api::{DiagnosticsView, NoticeLevel};
 
-use crate::app::{Pending, RdmApp};
 use crate::fmt;
+use crate::options_win::OptionsWin;
 use crate::theme;
 use crate::widgets::controls::{self, Kind};
 use crate::widgets::form;
+use crate::win::{Act, Shared};
 
 /// The GPU the window draws with (from wgpu when the window opened).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -77,20 +78,12 @@ const GRAPHICS_INFO: &str = "rdm uses your graphics card to draw its window. If 
 const LOG_INFO: &str = "rdm writes notes about what it does to this file. If \
     something goes wrong, send this file with your report.";
 
-impl RdmApp {
-    /// The page opened: ask the host for fresh numbers.
-    pub(crate) fn refresh_diagnostics(&mut self) {
-        self.request(AppReq::Diagnostics, Pending::Diagnostics);
-    }
-
+impl OptionsWin {
     #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
-    pub(crate) fn about_page(&mut self, ui: &mut Ui) {
+    pub(crate) fn about_page(&mut self, ui: &mut Ui, sh: &Shared, acts: &mut Vec<Act>) {
         let pal = theme::palette(ui.ctx());
-        let Some(o) = self.options_win.as_ref() else {
-            return;
-        };
-        let d = o.diagnostics.clone();
-        let gfx = self.graphics.clone();
+        let d = self.diagnostics.clone();
+        let gfx = sh.graphics.cloned();
         let version = d
             .as_ref()
             .map_or_else(|| env!("CARGO_PKG_VERSION").into(), |d| d.version.clone());
@@ -189,15 +182,18 @@ impl RdmApp {
         if copy {
             ui.ctx()
                 .copy_text(report(d.as_ref(), gfx.as_ref(), &version));
-            self.notify(NoticeLevel::Info, "Copied");
+            acts.push(Act::Notify(NoticeLevel::Info, "Copied".into()));
         }
         if let Some(p) = open
             && let Err(e) = open::that_detached(&p)
         {
-            self.notify(NoticeLevel::Error, format!("Couldn't open {p}: {e}"));
+            acts.push(Act::Notify(
+                NoticeLevel::Error,
+                format!("Couldn't open {p}: {e}"),
+            ));
         }
         if refresh {
-            self.refresh_diagnostics();
+            acts.push(Act::Send(AppReq::Diagnostics.into()));
         }
     }
 }

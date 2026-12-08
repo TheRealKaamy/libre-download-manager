@@ -1112,6 +1112,36 @@ fn custom_queues_can_be_deleted_after_confirming() {
 }
 
 #[test]
+fn a_refused_queue_change_shows_in_its_window_and_the_list_is_read_again() {
+    let (mut h, f) = harness(queue_snapshot());
+    f.s.lock().unwrap().refuse_queue_changes = true;
+    h.get_by_label("Scheduler").click();
+    h.run();
+    h.get_by_label("nightly").click();
+    h.run();
+    h.get_by_label("Settings").click();
+    h.run();
+    let reads = |f: &common::Fake| {
+        f.sent()
+            .iter()
+            .filter(|r| **r == Request::App(AppReq::Snapshot))
+            .count()
+    };
+    let before = reads(&f);
+    h.get_by_label("Delete queue...").click();
+    h.run();
+    h.get_by_label("Delete queue").click();
+    h.run();
+    // The answer went back to the window that asked: shown there, not as a notice.
+    assert_eq!(
+        h.query_all_by_label_contains("Couldn't delete the queue: the queue is busy")
+            .count(),
+        1
+    );
+    assert!(reads(&f) > before, "the list is read again");
+}
+
+#[test]
 fn options_apply_right_away() {
     let (mut h, f) = harness(three());
     h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);

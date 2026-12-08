@@ -13,6 +13,7 @@
 //! each new value, redrawing at about 30 fps only while the window has focus and the
 //! download runs (otherwise it redraws on each sample).
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use egui::{Align, Key, Layout, RichText, Ui, vec2};
@@ -21,8 +22,7 @@ use rdm_ipc::api::ItemReq;
 use rdm_ipc::api::{DetailView, ItemId, ItemView, ProgressView, Span};
 use rdm_model::num;
 
-use crate::app::{Action, Pending, RdmApp};
-use crate::dialogs::{Spec, close_requested, disclosure, footer, muted};
+use crate::app::Action;
 use crate::fmt;
 use crate::list::{bar_state, galley, status_text, type_icon};
 use crate::store::{Shown, shown};
@@ -33,6 +33,8 @@ use crate::widgets::form;
 use crate::widgets::graph;
 use crate::widgets::menu::{self, Lead};
 use crate::widgets::segbar::{self, Bar, BarState};
+use crate::win::frame::{close_requested, disclosure, footer, muted};
+use crate::win::{Act, Shared, Spec, Window};
 
 /// What happens when this download finishes, chosen per window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +45,7 @@ pub enum OnDone {
     Nothing,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct ProgressWin {
     pub id: ItemId,
     pub details: bool,
@@ -55,6 +57,12 @@ pub struct ProgressWin {
     /// Speed limit form: amount in `limit_unit`s (0 = KB/s, 1 = MB/s).
     pub limit_amount: u32,
     pub limit_unit: usize,
+    /// Eased live numbers while it runs.
+    live: Option<Live>,
+    /// Speed samples for the Speed tab.
+    pub hist: VecDeque<(Instant, f64)>,
+    /// This frame's numbers, from `spec`.
+    frame: Option<Frame>,
 }
 
 /// Window width; the height follows the content.
@@ -140,129 +148,80 @@ impl Live {
     }
 }
 
-impl RdmApp {
-    /// Open (or bring forward) the download window of `id`.
-    pub(crate) fn show_progress(&mut self, id: ItemId) {
-        if self.progress_wins.iter().any(|w| w.id == id) {
-            self.focus_dialog(("progress", id));
-            return;
-        }
-        let limit = self.store.items.get(&id).and_then(|i| i.speed_limit);
+impl ProgressWin {
+    pub(crate) fn new(id: ItemId, store: &crate::store::Store) -> Self {
+        let limit = store.items.get(&id).and_then(|i| i.speed_limit);
         let (limit_amount, limit_unit) = limit_form(limit);
-        self.progress_wins.push(ProgressWin {
+        Self {
             id,
             details: true,
             tab: 0,
             detail_tab: 0,
-            on_done: if self.flow.complete {
+            on_done: if store.settings.show_complete {
                 OnDone::ShowWindow
             } else {
                 OnDone::Nothing
             },
             limit_amount,
             limit_unit,
-        });
-    }
-
-    /// A download finished: close its window and do what it was told to.
-    pub(crate) fn progress_finished(&mut self, id: ItemId, by_queue: bool) {
-        let win = self.progress_wins.iter().find(|w| w.id == id).cloned();
-        self.progress_wins.retain(|w| w.id != id);
-        self.dl_hist.remove(&id);
-        self.live.remove(&id);
-        match win.map(|w| w.on_done) {
-            Some(OnDone::ShowWindow) => self.show_complete(id),
-            Some(OnDone::OpenFile) => self.act(Action::Open(id)),
-            Some(OnDone::OpenFolder) => self.act(Action::OpenFolder(id)),
-            // No window: the setting decides; never for queue runs.
-            None if self.flow.complete && !by_queue => self.show_complete(id),
-            Some(OnDone::Nothing) | None => {}
+            live: None,
+            hist: VecDeque::new(),
+            frame: None,
         }
     }
 
-    /// New progress samples: speed history (graph) and live values of downloads
-    /// with an open window.
-    pub(crate) fn sample_download_speeds(&mut self, ps: &[ProgressView]) {
+    /// A new progress sample of this download: the live numbers and the speed
+    /// history (graph).
+    pub(crate) fn sample(&mut self, p: &ProgressView) {
+        match &mut self.live {
+            Some(l) => l.sample(p),
+            None => self.live = Some(Live::new(p)),
+        }
         let now = Instant::now();
-        for p in ps {
-            if !self.progress_wins.iter().any(|w| w.id == p.id) {
-                continue;
-            }
-            match self.live.get_mut(&p.id) {
-                Some(l) => l.sample(p),
-                None => {
-                    self.live.insert(p.id, Live::new(p));
-                }
-            }
-            let h = self.dl_hist.entry(p.id).or_default();
-            if h.back()
-                .is_some_and(|(t, _)| now.duration_since(*t) < Duration::from_millis(450))
-            {
-                continue;
-            }
-            h.push_back((now, p.speed));
-            while h
-                .front()
-                .is_some_and(|(t, _)| now.duration_since(*t).as_secs_f32() > GRAPH_SPAN + 5.0)
-            {
-                h.pop_front();
-            }
-        }
-    }
-
-    /// Ask the host for connection detail of the newest window showing details.
-    pub(crate) fn update_watch(&mut self) {
-        let wins = &self.progress_wins;
-        self.dl_hist
-            .retain(|id, _| wins.iter().any(|w| w.id == *id));
-        self.live.retain(|id, _| wins.iter().any(|w| w.id == *id));
-        // The newest window, details shown or not (the average speed comes with it).
-        let want = wins.last().map(|w| w.id);
-        if want != self.watched {
-            self.watched = want;
-            self.request(
-                ItemReq::WatchDetail { id: want },
-                Pending::Other("Couldn't read download details"),
-            );
-        }
-    }
-
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
-    pub(crate) fn progress_dialog(
-        &mut self,
-        ctx: &egui::Context,
-        inline: &mut Option<&mut Ui>,
-        w: &ProgressWin,
-    ) {
-        // The item may not have arrived yet (the Add reply can beat its event);
-        // the window goes away on ItemRemoved.
-        let Some(it) = self.store.items.get(&w.id).cloned() else {
+        let h = &mut self.hist;
+        if h.back()
+            .is_some_and(|(t, _)| now.duration_since(*t) < Duration::from_millis(450))
+        {
             return;
-        };
-        let detail = self
+        }
+        h.push_back((now, p.speed));
+        while h
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t).as_secs_f32() > GRAPH_SPAN + 5.0)
+        {
+            h.pop_front();
+        }
+    }
+}
+
+impl Window for ProgressWin {
+    /// Work out this frame's numbers; the title shows the live percentage. `None`
+    /// until the download is in the list (the add's answer can come first).
+    fn spec(&mut self, sh: &Shared) -> Option<Spec> {
+        let it = sh.store.items.get(&self.id)?.clone();
+        let detail = sh
             .store
             .detail
             .as_ref()
-            .filter(|d| d.progress.id == w.id)
+            .filter(|d| d.progress.id == self.id)
             .cloned();
-        let p = self.store.progress.get(&w.id).cloned();
+        let p = sh.store.progress.get(&self.id).cloned();
         let s = shown(&it, p.as_ref());
         // Numbers from the detail when there is one (it carries all spans).
         let p = match (&p, &detail) {
             (Some(_), Some(d)) => Some(d.progress.clone()),
             _ => p,
         };
-        let finished = s == Shown::Completed;
         let active = s.is_active();
         let total = p.as_ref().and_then(|p| p.total).or(it.total);
         let (live_recv, live_speed) = match (&p, active) {
-            (Some(pv), true) => {
-                let l = self.live.entry(w.id).or_insert_with(|| Live::new(pv));
-                l.advance(Instant::now(), total)
-            }
+            (Some(pv), true) => self
+                .live
+                .get_or_insert_with(|| Live::new(pv))
+                .advance(Instant::now(), total),
             _ => (p.as_ref().map_or(it.done, |p| p.received), 0.0),
         };
-        let done = if finished {
+        let done = if s == Shown::Completed {
             total.unwrap_or(it.done)
         } else {
             live_recv
@@ -272,256 +231,270 @@ impl RdmApp {
             Some(v) if active => format!("{v:.0}% {}", it.name),
             _ => it.name.clone(),
         };
+        self.frame = Some(Frame {
+            it,
+            detail,
+            p,
+            s,
+            total,
+            done,
+            pct,
+            live_speed,
+        });
         // Fixed size (floats on tiling compositors); the height fits the content.
-        let spec = Spec::new(("progress", w.id), title, (WIDTH, 560.0));
+        Some(Spec::new(("progress", self.id), title, (WIDTH, 560.0)))
+    }
+
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
+    fn show(&mut self, ui: &mut Ui, sh: &Shared) -> Vec<Act> {
+        let Some(Frame {
+            it,
+            detail,
+            p,
+            s,
+            total,
+            done,
+            pct,
+            live_speed,
+        }) = self.frame.take()
+        else {
+            return Vec::new();
+        };
+        let finished = s == Shown::Completed;
+        let active = s.is_active();
         let hist: Vec<(f32, f64)> = {
             let now = Instant::now();
-            self.dl_hist
-                .get(&w.id)
-                .map(|h| {
-                    h.iter()
-                        .map(|(t, v)| (now.duration_since(*t).as_secs_f32(), *v))
-                        .collect()
-                })
-                .unwrap_or_default()
+            self.hist
+                .iter()
+                .map(|(t, v)| (now.duration_since(*t).as_secs_f32(), *v))
+                .collect()
         };
-        let mut animate = false;
-        self.window(ctx, inline, spec, |app, ui| {
-            let pal = theme::palette(ui.ctx());
-            let mut close = close_requested(ui);
-            let mut next = w.clone();
-            let mut set_limit: Option<Option<u64>> = None;
-            let focused = ui.input(|i| i.viewport().focused.unwrap_or(false));
-            animate = active && focused;
-            ui.spacing_mut().item_spacing.y = theme::SP1 + 2.0;
+        let pal = theme::palette(ui.ctx());
+        let mut close = close_requested(ui);
+        let mut acts = Vec::new();
+        let mut set_limit: Option<Option<u64>> = None;
+        let focused = ui.input(|i| i.viewport().focused.unwrap_or(false));
+        if active && focused {
+            acts.push(Act::RepaintAfter(FRAME));
+        }
+        ui.spacing_mut().item_spacing.y = theme::SP1 + 2.0;
 
-            // -- pages ------------------------------------------------------------
-            let pages = ["Download", "Speed limit", "When done"];
-            let (fwd, back) = ui.input_mut(|i| {
-                (
-                    i.consume_key(egui::Modifiers::CTRL, Key::Tab),
-                    i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::Tab),
-                )
-            });
-            if fwd {
-                next.tab = (next.tab + 1) % pages.len();
-            } else if back {
-                next.tab = (next.tab + pages.len() - 1) % pages.len();
+        // -- pages ------------------------------------------------------------
+        let pages = ["Download", "Speed limit", "When done"];
+        let (fwd, back) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::CTRL, Key::Tab),
+                i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::Tab),
+            )
+        });
+        if fwd {
+            self.tab = (self.tab + 1) % pages.len();
+        } else if back {
+            self.tab = (self.tab + pages.len() - 1) % pages.len();
+        }
+        form::tabs(ui, "pw-tabs", &mut self.tab, &pages);
+        ui.add_space(theme::SP3);
+        // The pages share one fixed-height area, so the bar and details below
+        // never move when switching tabs.
+        let (page_rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), PAGE_H), egui::Sense::hover());
+        let mut page = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(page_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        page.set_clip_rect(page_rect.intersect(ui.clip_rect()));
+        match self.tab {
+            0 => download_page(
+                &mut page,
+                &it,
+                p.as_ref(),
+                detail.as_ref(),
+                s,
+                total,
+                done,
+                pct,
+                live_speed,
+            ),
+            1 => {
+                set_limit = speed_limit_page(&mut page, self, it.speed_limit, live_speed, active);
             }
-            form::tabs(ui, "pw-tabs", &mut next.tab, &pages);
+            _ => {
+                let finished = it.status == rdm_ipc::api::ItemStatus::Completed;
+                let holder = crate::store::Holder::Item(it.id);
+                let tip = crate::queues_win::when_done_tip(sh.store.armed(), holder);
+                if let Some(a) =
+                    when_done(&mut page, &mut self.on_done, it.when_done, finished, &tip)
+                {
+                    acts.push(Act::Do(Action::SetWhenDone(holder, a)));
+                }
+            }
+        }
+
+        // -- progress ---------------------------------------------------------
+        ui.add_space(theme::SP3);
+        let pct_w = 56.0;
+        let (row, bresp) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 10.0), egui::Sense::hover());
+        let bar = egui::Rect::from_min_max(row.min, egui::pos2(row.right() - pct_w, row.bottom()));
+        // The overall bar: the list's bar drawn as one span (gradient, on-disk
+        // band), so it reads the same as in the main window.
+        segbar::paint(
+            ui.painter(),
+            bar,
+            &Bar {
+                total: if finished { total.or(Some(1)) } else { total },
+                done,
+                spans: &[],
+                state: bar_state(s),
+                ticks: false,
+            },
+            pal,
+        );
+        let pt = pct.map(|v| format!("{v:.1}%")).unwrap_or_default();
+        let g = galley(
+            ui.painter(),
+            &pt,
+            theme::font_bold(theme::BODY),
+            pal.text,
+            pct_w,
+        );
+        ui.painter().galley(
+            egui::pos2(row.right() - g.size().x, row.center().y - g.size().y / 2.0),
+            g,
+            pal.text,
+        );
+        if let Some(v) = pct {
+            bresp.on_hover_text(format!("{v:.1}% received"));
+        }
+        // Where each connection is (the classic second bar).
+        ui.add_space(theme::SP1);
+        let (strip, sresp) = ui.allocate_exact_size(
+            vec2(ui.available_width() - pct_w, 6.0),
+            egui::Sense::hover(),
+        );
+        let spans: Vec<Span> = match (&detail, &p) {
+            (Some(d), _) => d.progress.spans.clone(),
+            (None, Some(p)) => p.spans.clone(),
+            _ => Vec::new(),
+        };
+        segbar::paint(
+            ui.painter(),
+            strip,
+            &Bar {
+                total: if finished { total.or(Some(1)) } else { total },
+                done,
+                spans: &spans,
+                state: bar_state(s),
+                ticks: true,
+            },
+            pal,
+        );
+        sresp.on_hover_text("Where each connection is downloading");
+
+        // -- details ----------------------------------------------------------
+        if self.details {
+            ui.add_space(theme::SP4);
+            form::tabs(
+                ui,
+                "pw-detail-tabs",
+                &mut self.detail_tab,
+                &["Disk map", "Connections", "Speed"],
+            );
             ui.add_space(theme::SP3);
-            // The pages share one fixed-height area, so the bar and details below
-            // never move when switching tabs.
-            let (page_rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), PAGE_H), egui::Sense::hover());
+            let (area, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), DETAILS_H), egui::Sense::hover());
             let mut page = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(page_rect)
+                    .max_rect(area)
                     .layout(Layout::top_down(Align::Min)),
             );
-            page.set_clip_rect(page_rect.intersect(ui.clip_rect()));
-            match next.tab {
-                0 => download_page(
+            match self.detail_tab {
+                0 => disk_map(
                     &mut page,
-                    &it,
-                    p.as_ref(),
-                    detail.as_ref(),
-                    s,
                     total,
-                    done,
-                    pct,
-                    live_speed,
+                    detail.as_ref(),
+                    p.as_ref().map(|p| p.spans.as_slice()),
+                    if finished { done } else { it.done },
+                    bar_state(s),
                 ),
-                1 => {
-                    set_limit =
-                        speed_limit_page(&mut page, &mut next, it.speed_limit, live_speed, active);
-                }
-                _ => {
-                    let finished = it.status == rdm_ipc::api::ItemStatus::Completed;
-                    let holder = crate::store::Holder::Item(it.id);
-                    let tip = crate::queues_win::when_done_tip(app.store.armed(), holder);
-                    if let Some(a) =
-                        when_done(&mut page, &mut next.on_done, it.when_done, finished, &tip)
-                    {
-                        app.set_when_done(holder, a);
-                    }
-                }
+                1 => connection_table(&mut page, detail.as_ref(), active),
+                _ => speed_page(&mut page, &hist, detail.as_ref(), active),
             }
-
-            // -- progress ---------------------------------------------------------
-            ui.add_space(theme::SP3);
-            let pct_w = 56.0;
-            let (row, bresp) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 10.0), egui::Sense::hover());
-            let bar =
-                egui::Rect::from_min_max(row.min, egui::pos2(row.right() - pct_w, row.bottom()));
-            // The overall bar: the list's bar drawn as one span (gradient, on-disk
-            // band), so it reads the same as in the main window.
-            segbar::paint(
-                ui.painter(),
-                bar,
-                &Bar {
-                    total: if finished { total.or(Some(1)) } else { total },
-                    done,
-                    spans: &[],
-                    state: bar_state(s),
-                    ticks: false,
-                },
-                pal,
-            );
-            let pt = pct.map(|v| format!("{v:.1}%")).unwrap_or_default();
-            let g = galley(
-                ui.painter(),
-                &pt,
-                theme::font_bold(theme::BODY),
-                pal.text,
-                pct_w,
-            );
-            ui.painter().galley(
-                egui::pos2(row.right() - g.size().x, row.center().y - g.size().y / 2.0),
-                g,
-                pal.text,
-            );
-            if let Some(v) = pct {
-                bresp.on_hover_text(format!("{v:.1}% received"));
-            }
-            // Where each connection is (the classic second bar).
-            ui.add_space(theme::SP1);
-            let (strip, sresp) = ui.allocate_exact_size(
-                vec2(ui.available_width() - pct_w, 6.0),
-                egui::Sense::hover(),
-            );
-            let spans: Vec<Span> = match (&detail, &p) {
-                (Some(d), _) => d.progress.spans.clone(),
-                (None, Some(p)) => p.spans.clone(),
-                _ => Vec::new(),
-            };
-            segbar::paint(
-                ui.painter(),
-                strip,
-                &Bar {
-                    total: if finished { total.or(Some(1)) } else { total },
-                    done,
-                    spans: &spans,
-                    state: bar_state(s),
-                    ticks: true,
-                },
-                pal,
-            );
-            sresp.on_hover_text("Where each connection is downloading");
-
-            // -- details ----------------------------------------------------------
-            if w.details {
-                ui.add_space(theme::SP4);
-                form::tabs(
-                    ui,
-                    "pw-detail-tabs",
-                    &mut next.detail_tab,
-                    &["Disk map", "Connections", "Speed"],
-                );
-                ui.add_space(theme::SP3);
-                let (area, _) = ui.allocate_exact_size(
-                    vec2(ui.available_width(), DETAILS_H),
-                    egui::Sense::hover(),
-                );
-                let mut page = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(area)
-                        .layout(Layout::top_down(Align::Min)),
-                );
-                match next.detail_tab {
-                    0 => disk_map(
-                        &mut page,
-                        total,
-                        detail.as_ref(),
-                        p.as_ref().map(|p| p.spans.as_slice()),
-                        if finished { done } else { it.done },
-                        bar_state(s),
-                    ),
-                    1 => connection_table(&mut page, detail.as_ref(), active),
-                    _ => speed_page(&mut page, &hist, detail.as_ref(), active),
-                }
-            }
-
-            // -- button bar ---------------------------------------------------------
-            let mut pause = false;
-            let mut resume = false;
-            let mut new_address = false;
-            footer(ui, |ui| {
-                // Right to left: Cancel on the far right, Pause/Resume to its left.
-                if controls::button(ui, "Cancel", Kind::Secondary, true)
-                    .on_hover_text("Stop the download and close")
-                    .clicked()
-                {
-                    if active || s == Shown::Queued {
-                        pause = true;
-                    }
-                    close = true;
-                }
-                if active {
-                    if controls::button(ui, "Pause", Kind::Secondary, true).clicked() {
-                        pause = true;
-                    }
-                } else if !finished && controls::button(ui, "Resume", Kind::Primary, true).clicked()
-                {
-                    resume = true;
-                }
-                // A failed download often has an expired link: offer a new one.
-                if s == Shown::Failed
-                    && controls::button(ui, "New address...", Kind::Secondary, true).clicked()
-                {
-                    new_address = true;
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    if disclosure(ui, w.details, "Hide details", "Show details") {
-                        next.details = !next.details;
-                    }
-                });
-            });
-            let typing = ui.ctx().egui_wants_keyboard_input();
-            if !typing && ui.input(|i| i.key_pressed(Key::Space)) {
-                if active {
-                    pause = true;
-                } else if !finished {
-                    resume = true;
-                }
-            }
-            if new_address {
-                app.act(crate::app::Action::NewAddress(w.id));
-            }
-            if pause {
-                app.request(
-                    ItemReq::Pause { ids: vec![w.id] },
-                    Pending::Other("Couldn't pause"),
-                );
-            }
-            if resume {
-                app.request(
-                    ItemReq::Start { ids: vec![w.id] },
-                    Pending::Other("Couldn't resume"),
-                );
-            }
-            if let Some(limit) = set_limit {
-                if let Some(i) = app.store.items.get_mut(&w.id) {
-                    i.speed_limit = limit;
-                }
-                app.request(
-                    ItemReq::SetSpeedLimit { id: w.id, limit },
-                    Pending::Other("Couldn't set the speed limit"),
-                );
-            }
-            if close {
-                app.progress_wins.retain(|x| x.id != w.id);
-            } else if next != *w
-                && let Some(x) = app.progress_wins.iter_mut().find(|x| x.id == w.id)
-            {
-                *x = next;
-            }
-        });
-        if animate {
-            ctx.request_repaint_after(FRAME);
         }
+
+        // -- button bar ---------------------------------------------------------
+        let mut pause = false;
+        let mut resume = false;
+        let mut new_address = false;
+        footer(ui, |ui| {
+            // Right to left: Cancel on the far right, Pause/Resume to its left.
+            if controls::button(ui, "Cancel", Kind::Secondary, true)
+                .on_hover_text("Stop the download and close")
+                .clicked()
+            {
+                if active || s == Shown::Queued {
+                    pause = true;
+                }
+                close = true;
+            }
+            if active {
+                if controls::button(ui, "Pause", Kind::Secondary, true).clicked() {
+                    pause = true;
+                }
+            } else if !finished && controls::button(ui, "Resume", Kind::Primary, true).clicked() {
+                resume = true;
+            }
+            // A failed download often has an expired link: offer a new one.
+            if s == Shown::Failed
+                && controls::button(ui, "New address...", Kind::Secondary, true).clicked()
+            {
+                new_address = true;
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                if disclosure(ui, self.details, "Hide details", "Show details") {
+                    self.details = !self.details;
+                }
+            });
+        });
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        if !typing && ui.input(|i| i.key_pressed(Key::Space)) {
+            if active {
+                pause = true;
+            } else if !finished {
+                resume = true;
+            }
+        }
+        if new_address {
+            acts.push(Act::Do(Action::NewAddress(self.id)));
+        }
+        if pause {
+            acts.push(Act::Send(ItemReq::Pause { ids: vec![self.id] }.into()));
+        }
+        if resume {
+            acts.push(Act::Send(ItemReq::Start { ids: vec![self.id] }.into()));
+        }
+        if let Some(limit) = set_limit {
+            acts.push(Act::SpeedLimit(self.id, limit));
+        }
+        if close {
+            acts.push(Act::Close);
+        }
+        acts
     }
+}
+
+/// What one frame of the window shows.
+#[derive(Debug)]
+struct Frame {
+    it: ItemView,
+    detail: Option<DetailView>,
+    p: Option<ProgressView>,
+    s: Shown,
+    total: Option<u64>,
+    done: u64,
+    pct: Option<f32>,
+    live_speed: f64,
 }
 
 #[allow(clippy::too_many_arguments)]

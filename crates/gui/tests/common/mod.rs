@@ -23,6 +23,8 @@ pub struct Shared {
     pub captures: Vec<Capture>,
     /// Link lists from the browser, handed out by `browser.take_links`.
     pub link_batches: Vec<rdm_ipc::api::LinkBatch>,
+    /// Refuse changes to queues (updates and deletes).
+    pub refuse_queue_changes: bool,
 }
 
 /// Answers `List` with a fixed snapshot, settings with null, everything else `Ok`.
@@ -57,7 +59,14 @@ impl Fake {
 
 impl Client for Fake {
     fn send(&self, tag: u64, req: Request) {
+        let refuse = self.s.lock().unwrap().refuse_queue_changes;
         let result = match &req {
+            Request::Queues(QueueReq::Update { .. } | QueueReq::Delete { .. }) if refuse => {
+                Err(ApiError {
+                    code: ErrorCode::InvalidRequest,
+                    message: "the queue is busy".into(),
+                })
+            }
             Request::Browser(BrowserReq::Take) => Ok(Reply::Captures(std::mem::take(
                 &mut self.s.lock().unwrap().captures,
             ))),

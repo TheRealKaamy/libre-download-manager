@@ -181,6 +181,14 @@ in `crates/gui/src/widgets`, and all colors and sizes come from
 `crates/gui/src/theme.rs`. The window doesn't redraw while nothing changes, so
 an idle rdm uses no CPU.
 
+`RdmApp` holds the connection to the host, the store (what the host told it),
+the main window and a list of the other open windows. Each of those windows is
+a component (`crates/gui/src/win`): a struct with its own state that implements
+`Window`. Its `show` reads what the app shares and changes nothing else; it
+returns what should happen instead (send a request, close, open another window,
+change a setting), and the app does it after drawing. Each request remembers
+which window sent it, so the answer goes back to that window's `on_reply`.
+
 `just renders` draws the screens into PNG files without opening a window. This
 is how we check GUI changes.
 

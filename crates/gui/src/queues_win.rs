@@ -8,14 +8,17 @@ use std::fmt::Write as _;
 use egui::{Align, Key, Layout, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use jiff::civil::{Date, Time};
-use rdm_ipc::api::{AppReq, QueueReq};
+use rdm_ipc::api::{ApiError, QueueReq, Reply, Request};
 use rdm_ipc::api::{ItemId, QueueId, QueueKind, QueuePatch, QueueView, WhenDone};
-use rdm_model::actions::{when_done_of, with_when_done};
+use rdm_model::actions::when_done_of;
 use rdm_model::queue_display_name;
 use rdm_model::schedule::{Days, Schedule};
 
-use crate::app::{Pending, RdmApp};
-use crate::dialogs::{Spec, close_requested, footer, heading, muted};
+use crate::app::Action;
+use crate::win::frame::{close_requested, footer, heading, muted};
+use crate::win::{Act, Shared, Spec, Window, failed, failure_text};
+
+pub(crate) const KEY: &str = "queues";
 use crate::fmt;
 use crate::list::{galley, status_text};
 use crate::store::Holder;
@@ -97,221 +100,9 @@ pub(crate) fn when_done_tip(armed: Option<crate::store::Armed>, here: Holder) ->
     t
 }
 
-impl RdmApp {
-    pub(crate) fn open_queues(&mut self, sel: Option<QueueId>) {
-        let sel = sel.or_else(|| self.store.queues.first().map(|q| q.id));
-        match &mut self.queues_win {
-            Some(w) => {
-                if sel.is_some() {
-                    w.sel = sel;
-                }
-                self.focus_dialog("queues");
-            }
-            None => self.queues_win = Some(QueuesWin::new(sel)),
-        }
-    }
-
-    /// Set (or clear) the one "when done" action on a download or a queue. The store
-    /// shows the move at once: the host takes it away from every other holder.
-    pub(crate) fn set_when_done(&mut self, holder: Holder, a: Option<WhenDone>) {
-        if a.is_some() {
-            for it in self.store.items.values_mut() {
-                if holder != Holder::Item(it.id) {
-                    it.when_done = None;
-                }
-            }
-            for q in &mut self.store.queues {
-                if holder != Holder::Queue(q.id) && when_done_of(&q.actions).is_some() {
-                    q.actions = with_when_done(&q.actions, None);
-                }
-            }
-        }
-        match holder {
-            Holder::Item(id) => {
-                if let Some(it) = self.store.items.get_mut(&id) {
-                    it.when_done = a;
-                }
-                self.request(
-                    AppReq::SetWhenDone { id, action: a },
-                    Pending::Other("Couldn't set that"),
-                );
-            }
-            Holder::Queue(id) => {
-                let Some(actions) = self
-                    .store
-                    .queues
-                    .iter()
-                    .find(|q| q.id == id)
-                    .map(|q| with_when_done(&q.actions, a))
-                else {
-                    return;
-                };
-                self.patch_queue(
-                    id,
-                    QueuePatch {
-                        actions: Some(actions),
-                        ..QueuePatch::default()
-                    },
-                );
-            }
-        }
-    }
-
-    /// Change a queue now in the store (so the form shows it) and tell the host.
-    fn patch_queue(&mut self, id: QueueId, patch: QueuePatch) {
-        if let Some(q) = self.store.queues.iter_mut().find(|q| q.id == id) {
-            if let Some(n) = patch.max_parallel {
-                q.max_parallel = n;
-            }
-            if let Some(r) = patch.retry_cap {
-                q.retry_cap = r;
-            }
-            if let Some(s) = &patch.schedule {
-                q.schedule.clone_from(s);
-            }
-            if let Some(a) = &patch.actions {
-                q.actions.clone_from(a);
-            }
-        }
-        self.request(
-            QueueReq::Update { id, patch },
-            Pending::Queue("Couldn't change the queue"),
-        );
-    }
-
-    fn set_schedule(&mut self, id: QueueId, s: &Schedule) {
-        let v = s.is_set().then(|| s.clone());
-        self.patch_queue(
-            id,
-            QueuePatch {
-                schedule: Some(v),
-                ..QueuePatch::default()
-            },
-        );
-    }
-
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
-    pub(crate) fn queues_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
-        let mut spec = Spec::new("queues", "Queues and scheduler", size::QUEUES);
-        spec.resizable = true;
-        let now = self.now.clone();
-        self.window(ctx, inline, spec, |app, ui| {
-            let pal = theme::palette(ui.ctx());
-            let mut close = close_requested(ui);
-            let queues = app.store.queues.clone();
-            let sel = {
-                let Some(w) = app.queues_win.as_mut() else {
-                    return;
-                };
-                if !w.sel.is_some_and(|s| queues.iter().any(|q| q.id == s)) {
-                    w.sel = queues.first().map(|q| q.id);
-                }
-                w.sel
-            };
-            let mut pick: Option<QueueId> = None;
-            let body_h = ui.available_height() - theme::CONTROL_H - theme::SP4 - MARGIN_GAP;
-            let mut new_queue = false;
-            ui.horizontal_top(|ui| {
-                // Queue list.
-                ui.vertical(|ui| {
-                    ui.set_width(LIST_W);
-                    ui.set_height(body_h);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for q in &queues {
-                        let glyph = if q.kind == QueueKind::Sync {
-                            icon::ARROWS_CLOCKWISE
-                        } else {
-                            icon::QUEUE
-                        };
-                        let badge = if q.running {
-                            Some((icon::PLAY, pal.done))
-                        } else if q.next_start_unix.is_some() {
-                            Some((icon::CLOCK, pal.text2))
-                        } else {
-                            None
-                        };
-                        let r = form::nav_item(
-                            ui,
-                            glyph,
-                            queue_display_name(&q.name),
-                            sel == Some(q.id),
-                            badge,
-                        );
-                        if r.clicked() {
-                            pick = Some(q.id);
-                        }
-                    }
-                    ui.add_space(theme::SP2);
-                    if controls::button(
-                        ui,
-                        &format!("{}  New queue", icon::PLUS),
-                        Kind::Secondary,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        new_queue = true;
-                    }
-                });
-                let (sep, _) = ui.allocate_exact_size(vec2(1.0, body_h), egui::Sense::hover());
-                ui.painter().vline(
-                    sep.center().x,
-                    sep.y_range(),
-                    egui::Stroke::new(1.0, pal.hairline),
-                );
-                ui.add_space(theme::SP4);
-                ui.vertical(|ui| {
-                    ui.set_height(body_h);
-                    if let Some(q) = sel.and_then(|s| queues.iter().find(|q| q.id == s)) {
-                        app.queue_page(ui, q, &now);
-                    } else {
-                        muted(ui, "No queues.");
-                    }
-                });
-            });
-            if let Some(id) = pick
-                && let Some(w) = app.queues_win.as_mut()
-                && w.sel != Some(id)
-            {
-                w.sel = Some(id);
-                w.file_sel = None;
-                w.confirm_delete = false;
-                w.error = None;
-            }
-            if new_queue {
-                let mut n = 1;
-                let name = loop {
-                    let candidate = if n == 1 {
-                        "New queue".to_string()
-                    } else {
-                        format!("New queue {n}")
-                    };
-                    if !queues.iter().any(|q| q.name == candidate) {
-                        break candidate;
-                    }
-                    n += 1;
-                };
-                app.request(
-                    QueueReq::Create {
-                        name,
-                        kind: QueueKind::Download,
-                    },
-                    Pending::QueueCreated,
-                );
-            }
-            footer(ui, |ui| {
-                if controls::button(ui, "Close", Kind::Primary, true).clicked() {
-                    close = true;
-                }
-            });
-            if close {
-                app.queues_win = None;
-            }
-        });
-    }
-
+impl QueuesWin {
     /// The right side: header, tabs, page.
-    fn queue_page(&mut self, ui: &mut Ui, q: &QueueView, now: &jiff::Zoned) {
+    fn queue_page(&mut self, ui: &mut Ui, q: &QueueView, sh: &Shared, acts: &mut Vec<Act>) {
         let pal = theme::palette(ui.ctx());
         let name = queue_display_name(&q.name);
         ui.horizontal(|ui| {
@@ -327,7 +118,7 @@ impl RdmApp {
                 let state = if q.running {
                     "Running".to_string()
                 } else if let Some(t) = q.next_start_unix {
-                    format!("Starts {}", when(t, now))
+                    format!("Starts {}", when(t, sh.now))
                 } else {
                     "Not scheduled".to_string()
                 };
@@ -340,39 +131,35 @@ impl RdmApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if q.running {
                     if controls::button(ui, "Stop", Kind::Secondary, true).clicked() {
-                        self.request(
-                            QueueReq::Stop { id: q.id },
-                            Pending::Other("Couldn't stop the queue"),
-                        );
+                        acts.push(Act::Send(QueueReq::Stop { id: q.id }.into()));
                     }
                 } else if controls::button(ui, "Start now", Kind::Secondary, true).clicked() {
-                    self.request(
-                        QueueReq::Start { id: q.id },
-                        Pending::Other("Couldn't start the queue"),
-                    );
+                    acts.push(Act::Send(QueueReq::Start { id: q.id }.into()));
                 }
             });
         });
         ui.add_space(theme::SP2);
-        let Some(w) = self.queues_win.as_mut() else {
-            return;
-        };
-        form::tabs(ui, "q-tabs", &mut w.tab, &["Schedule", "Files", "Settings"]);
+        form::tabs(
+            ui,
+            "q-tabs",
+            &mut self.tab,
+            &["Schedule", "Files", "Settings"],
+        );
         ui.add_space(theme::SP3);
-        let tab = w.tab;
-        if let Some(e) = w.error.clone() {
+        let tab = self.tab;
+        if let Some(e) = self.error.clone() {
             controls::message(ui, icon::WARNING_CIRCLE, &e, pal.error);
             ui.add_space(theme::SP2);
         }
         match tab {
-            0 => self.schedule_page(ui, q),
-            1 => self.files_page(ui, q),
-            _ => self.settings_page(ui, q),
+            0 => self.schedule_page(ui, q, sh, acts),
+            1 => self.files_page(ui, q, sh, acts),
+            _ => self.settings_page(ui, q, sh, acts),
         }
     }
 
     #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
-    fn schedule_page(&mut self, ui: &mut Ui, q: &QueueView) {
+    fn schedule_page(&mut self, ui: &mut Ui, q: &QueueView, sh: &Shared, acts: &mut Vec<Act>) {
         let pal = theme::palette(ui.ctx());
         let mut s = schedule_of(q);
         let before = s.clone();
@@ -396,14 +183,11 @@ impl RdmApp {
                 t = time_of(v);
             }
         });
-        let Some(w) = self.queues_win.as_mut() else {
-            return;
-        };
-        if w.date_for != Some(q.id) {
-            w.date_for = Some(q.id);
-            w.date = match &days {
+        if self.date_for != Some(q.id) {
+            self.date_for = Some(q.id);
+            self.date = match &days {
                 Days::Once(d) => d.to_string(),
-                _ => self.now.date().to_string(),
+                _ => sh.now.date().to_string(),
             };
         }
         let mut bad_date = false;
@@ -422,7 +206,7 @@ impl RdmApp {
                 ui.add_space(theme::SP3);
                 if form::radio(ui, matches!(days, Days::Once(_)), "Once").clicked()
                     && !matches!(days, Days::Once(_))
-                    && let Ok(d) = w.date.trim().parse::<Date>()
+                    && let Ok(d) = self.date.trim().parse::<Date>()
                 {
                     days = Days::Once(d);
                 }
@@ -452,18 +236,18 @@ impl RdmApp {
                         let r = controls::field(
                             ui,
                             egui::Id::new(("q-date", q.id)),
-                            &mut w.date,
+                            &mut self.date,
                             "YYYY-MM-DD",
                         );
                         if r.changed() {
-                            match w.date.trim().parse::<Date>() {
+                            match self.date.trim().parse::<Date>() {
                                 Ok(x) => *d = x,
                                 Err(_) => bad_date = true,
                             }
                         }
                     });
                 });
-                if bad_date || w.date.trim().parse::<Date>().is_err() {
+                if bad_date || self.date.trim().parse::<Date>().is_err() {
                     form::problem(ui, indent, "Use the format 2026-12-24.");
                 }
             }
@@ -525,20 +309,23 @@ impl RdmApp {
             });
         }
         if s != before && !bad_date {
-            self.set_schedule(q.id, &s);
+            acts.push(Act::PatchQueue(
+                q.id,
+                QueuePatch {
+                    schedule: Some(s.is_set().then_some(s)),
+                    ..QueuePatch::default()
+                },
+            ));
         }
     }
 
     #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
-    fn files_page(&mut self, ui: &mut Ui, q: &QueueView) {
+    fn files_page(&mut self, ui: &mut Ui, q: &QueueView, sh: &Shared, acts: &mut Vec<Act>) {
         let pal = theme::palette(ui.ctx());
-        let Some(w) = self.queues_win.as_mut() else {
-            return;
-        };
-        if w.file_sel.is_some_and(|f| !q.items.contains(&f)) {
-            w.file_sel = None;
+        if self.file_sel.is_some_and(|f| !q.items.contains(&f)) {
+            self.file_sel = None;
         }
-        let file_sel = w.file_sel;
+        let file_sel = self.file_sel;
         let list_h = ui.available_height() - theme::CONTROL_H - theme::SP3;
         let mut clicked: Option<ItemId> = None;
         let mut open: Option<ItemId> = None;
@@ -569,7 +356,7 @@ impl RdmApp {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for (i, id) in q.items.iter().enumerate() {
-                            let Some(it) = self.store.items.get(id) else {
+                            let Some(it) = sh.store.items.get(id) else {
                                 continue;
                             };
                             let (r, resp) = ui.allocate_exact_size(
@@ -584,7 +371,7 @@ impl RdmApp {
                                 ui.painter()
                                     .rect_filled(r, theme::RADIUS_ITEM, pal.row_hover);
                             }
-                            let p = self.store.progress.get(id);
+                            let p = sh.store.progress.get(id);
                             let num = galley(
                                 ui.painter(),
                                 format!("{}", i + 1),
@@ -644,13 +431,10 @@ impl RdmApp {
                         }
                     });
             });
-        let Some(w) = self.queues_win.as_mut() else {
-            return;
-        };
         if let Some(c) = clicked {
-            w.file_sel = Some(c);
+            self.file_sel = Some(c);
         }
-        let pos = w
+        let pos = self
             .file_sel
             .and_then(|f| q.items.iter().position(|x| *x == f));
         let typing = ui.ctx().egui_wants_keyboard_input();
@@ -701,60 +485,51 @@ impl RdmApp {
         {
             let mut order = q.items.clone();
             order.swap(p, to);
-            if let Some(x) = self.store.queues.iter_mut().find(|x| x.id == q.id) {
-                x.items.clone_from(&order);
-            }
-            self.request(
-                QueueReq::SetOrder {
-                    id: q.id,
-                    ids: order,
-                },
-                Pending::Other("Couldn't reorder the queue"),
-            );
+            acts.push(Act::Reorder(q.id, order));
         }
-        if remove && let Some(id) = self.queues_win.as_ref().and_then(|w| w.file_sel) {
-            self.request(
+        if remove && let Some(id) = self.file_sel {
+            acts.push(Act::Send(
                 QueueReq::MoveItems {
                     ids: vec![id],
                     to: None,
-                },
-                Pending::Other("Couldn't remove from the queue"),
-            );
+                }
+                .into(),
+            ));
         }
         if let Some(id) = open {
-            self.activate(id);
+            acts.extend(crate::win::activate(sh.store, id).map(Act::Do));
         }
     }
 
     #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
-    fn settings_page(&mut self, ui: &mut Ui, q: &QueueView) {
+    fn settings_page(&mut self, ui: &mut Ui, q: &QueueView, sh: &Shared, acts: &mut Vec<Act>) {
         let pal = theme::palette(ui.ctx());
         ui.spacing_mut().item_spacing.y = theme::SP2;
-        let Some(w) = self.queues_win.as_mut() else {
-            return;
-        };
         let mut rename: Option<String> = None;
         if q.builtin {
             controls::fact(ui, "Name", queue_display_name(&q.name));
         } else {
-            if w.name_for != Some(q.id) {
-                w.name_for = Some(q.id);
-                w.name.clone_from(&q.name);
+            if self.name_for != Some(q.id) {
+                self.name_for = Some(q.id);
+                self.name.clone_from(&q.name);
             }
             let r = controls::field_row(
                 ui,
                 "Name",
                 egui::Id::new(("q-name", q.id)),
-                &mut w.name,
+                &mut self.name,
                 "queue name",
             );
-            if w.focus_name {
-                w.focus_name = false;
+            if self.focus_name {
+                self.focus_name = false;
                 r.request_focus();
             }
             let enter = r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if (r.lost_focus() || enter) && w.name.trim() != q.name && !w.name.trim().is_empty() {
-                rename = Some(w.name.trim().to_string());
+            if (r.lost_focus() || enter)
+                && self.name.trim() != q.name
+                && !self.name.trim().is_empty()
+            {
+                rename = Some(self.name.trim().to_string());
             }
         }
         controls::fact(
@@ -813,7 +588,7 @@ impl RdmApp {
             .iter()
             .find(|(a, _)| *a == finish)
             .map_or("Do nothing", |(_, l)| *l);
-        let tip = when_done_tip(self.store.armed(), Holder::Queue(q.id));
+        let tip = when_done_tip(sh.store.armed(), Holder::Queue(q.id));
         controls::row(ui, "When done", |ui| {
             controls::dropdown(ui, "When the queue finishes", shown, 280.0, |ui| {
                 for (a, label) in fmt::WHEN_DONE_CHOICES {
@@ -837,7 +612,7 @@ impl RdmApp {
         let mut delete = false;
         if !q.builtin {
             ui.add_space(theme::SP4);
-            if w.confirm_delete {
+            if self.confirm_delete {
                 ui.horizontal(|ui| {
                     ui.label(format!(
                         "Delete {}? Its downloads stay in your list.",
@@ -850,54 +625,198 @@ impl RdmApp {
                         delete = true;
                     }
                     if controls::button(ui, "Keep it", Kind::Secondary, true).clicked() {
-                        w.confirm_delete = false;
+                        self.confirm_delete = false;
                     }
                 });
             } else if controls::button(ui, "Delete queue...", Kind::Secondary, true).clicked() {
-                w.confirm_delete = true;
+                self.confirm_delete = true;
             }
         }
         if let Some(name) = rename {
-            self.request(
+            acts.push(Act::Send(
                 QueueReq::Update {
                     id: q.id,
                     patch: QueuePatch {
                         name: Some(name),
                         ..QueuePatch::default()
                     },
-                },
-                Pending::Queue("Couldn't rename the queue"),
-            );
+                }
+                .into(),
+            ));
         }
         if par_changed {
-            self.patch_queue(
+            acts.push(Act::PatchQueue(
                 q.id,
                 QueuePatch {
                     max_parallel: Some(par),
                     ..QueuePatch::default()
                 },
-            );
+            ));
         }
         if cap_changed {
-            self.patch_queue(
+            acts.push(Act::PatchQueue(
                 q.id,
                 QueuePatch {
                     retry_cap: Some(capped.then_some(cap)),
                     ..QueuePatch::default()
                 },
-            );
+            ));
         }
         if let Some(a) = new_finish {
-            self.set_when_done(Holder::Queue(q.id), a);
+            acts.push(Act::Do(Action::SetWhenDone(Holder::Queue(q.id), a)));
         }
         if delete {
-            if let Some(w) = self.queues_win.as_mut() {
-                w.confirm_delete = false;
-            }
-            self.request(
-                QueueReq::Delete { id: q.id },
-                Pending::Queue("Couldn't delete the queue"),
+            self.confirm_delete = false;
+            acts.push(Act::Send(QueueReq::Delete { id: q.id }.into()));
+        }
+    }
+}
+
+impl Window for QueuesWin {
+    fn spec(&mut self, _sh: &Shared) -> Option<Spec> {
+        Some(Spec::new(KEY, "Queues and scheduler", size::QUEUES).resizable())
+    }
+
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
+    fn show(&mut self, ui: &mut Ui, sh: &Shared) -> Vec<Act> {
+        let pal = theme::palette(ui.ctx());
+        let mut close = close_requested(ui);
+        let mut acts = Vec::new();
+        let queues = &sh.store.queues;
+        if !self.sel.is_some_and(|s| queues.iter().any(|q| q.id == s)) {
+            self.sel = queues.first().map(|q| q.id);
+        }
+        let sel = self.sel;
+        let mut pick: Option<QueueId> = None;
+        let body_h = ui.available_height() - theme::CONTROL_H - theme::SP4 - MARGIN_GAP;
+        let mut new_queue = false;
+        ui.horizontal_top(|ui| {
+            // Queue list.
+            ui.vertical(|ui| {
+                ui.set_width(LIST_W);
+                ui.set_height(body_h);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for q in queues {
+                    let glyph = if q.kind == QueueKind::Sync {
+                        icon::ARROWS_CLOCKWISE
+                    } else {
+                        icon::QUEUE
+                    };
+                    let badge = if q.running {
+                        Some((icon::PLAY, pal.done))
+                    } else if q.next_start_unix.is_some() {
+                        Some((icon::CLOCK, pal.text2))
+                    } else {
+                        None
+                    };
+                    let r = form::nav_item(
+                        ui,
+                        glyph,
+                        queue_display_name(&q.name),
+                        sel == Some(q.id),
+                        badge,
+                    );
+                    if r.clicked() {
+                        pick = Some(q.id);
+                    }
+                }
+                ui.add_space(theme::SP2);
+                if controls::button(
+                    ui,
+                    &format!("{}  New queue", icon::PLUS),
+                    Kind::Secondary,
+                    true,
+                )
+                .clicked()
+                {
+                    new_queue = true;
+                }
+            });
+            let (sep, _) = ui.allocate_exact_size(vec2(1.0, body_h), egui::Sense::hover());
+            ui.painter().vline(
+                sep.center().x,
+                sep.y_range(),
+                egui::Stroke::new(1.0, pal.hairline),
             );
+            ui.add_space(theme::SP4);
+            ui.vertical(|ui| {
+                ui.set_height(body_h);
+                if let Some(q) = sel.and_then(|s| queues.iter().find(|q| q.id == s)) {
+                    self.queue_page(ui, q, sh, &mut acts);
+                } else {
+                    muted(ui, "No queues.");
+                }
+            });
+        });
+        if let Some(id) = pick
+            && self.sel != Some(id)
+        {
+            self.sel = Some(id);
+            self.file_sel = None;
+            self.confirm_delete = false;
+            self.error = None;
+        }
+        if new_queue {
+            let mut n = 1;
+            let name = loop {
+                let candidate = if n == 1 {
+                    "New queue".to_string()
+                } else {
+                    format!("New queue {n}")
+                };
+                if !queues.iter().any(|q| q.name == candidate) {
+                    break candidate;
+                }
+                n += 1;
+            };
+            acts.push(Act::Send(
+                QueueReq::Create {
+                    name,
+                    kind: QueueKind::Download,
+                }
+                .into(),
+            ));
+        }
+        footer(ui, |ui| {
+            if controls::button(ui, "Close", Kind::Primary, true).clicked() {
+                close = true;
+            }
+        });
+        if close {
+            acts.push(Act::Close);
+        }
+        acts
+    }
+
+    /// Changes to a queue show their errors in the window, other requests as
+    /// usual. A refused change was already shown, so the list is read again.
+    fn on_reply(&mut self, req: &Request, r: Result<Reply, ApiError>) -> Vec<Act> {
+        let here = matches!(
+            req,
+            Request::Queues(
+                QueueReq::Create { .. } | QueueReq::Update { .. } | QueueReq::Delete { .. }
+            )
+        );
+        match r {
+            Ok(Reply::QueueCreated(id)) => {
+                self.sel = Some(id);
+                self.tab = 2;
+                self.focus_name = true;
+                self.error = None;
+                Vec::new()
+            }
+            Ok(_) => {
+                if here {
+                    self.error = None;
+                }
+                Vec::new()
+            }
+            Err(e) if here => {
+                let what = failure_text(req).unwrap_or("Couldn't change the queue");
+                self.error = Some(format!("{what}: {}", e.message));
+                vec![Act::Reload]
+            }
+            Err(e) => vec![failed(req, &e)],
         }
     }
 }

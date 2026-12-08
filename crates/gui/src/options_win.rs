@@ -7,6 +7,7 @@ use std::sync::mpsc;
 
 use egui::{Key, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
+use rdm_ipc::api::{ApiError, AppReq, NoticeLevel, Reply, Request};
 use rdm_ipc::api::{
     BROWSER_TYPES_DEFAULT, BrowserSetup, BrowserView, CategoryView, GlobalLimit, Quota, Settings,
     SettingsPatch,
@@ -15,8 +16,11 @@ use rdm_ipc::api::{BrowserReq, QueueReq, SettingsReq};
 use rdm_model::num;
 use rdm_model::settings::MAX_PARALLEL;
 
-use crate::app::{Density, Pending, RdmApp};
-use crate::dialogs::{Spec, close_requested, footer, heading, pick_folder};
+use crate::app::Density;
+use crate::win::frame::{close_requested, footer, heading, pick_folder};
+use crate::win::{Act, Shared, Spec, Window, failed};
+
+pub(crate) const KEY: &str = "options";
 use crate::theme;
 use crate::widgets::controls::{self, Kind};
 use crate::widgets::form;
@@ -222,104 +226,9 @@ pub mod size {
 
 const NAV_W: f32 = 190.0;
 
-impl RdmApp {
-    pub(crate) fn open_options(&mut self) {
-        if self.options_win.is_some() {
-            self.focus_dialog("options");
-            return;
-        }
-        let dir = self
-            .store
-            .info
-            .as_ref()
-            .map(|i| i.default_dir.clone())
-            .unwrap_or_default();
-        let mut o = OptionsWin::new(dir, &self.store.categories);
-        o.load(&self.store.settings);
-        self.options_win = Some(o);
-        self.request(BrowserReq::List, Pending::Browsers);
-        self.request(SettingsReq::Autostart, Pending::Autostart);
-    }
-
-    pub(crate) fn options_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
-        let mut spec = Spec::new("options", "Options", size::OPTIONS);
-        spec.resizable = true;
-        let repaint = ctx.clone();
-        self.window(ctx, inline, spec, |app, ui| {
-            let pal = theme::palette(ui.ctx());
-            let mut close = close_requested(ui);
-            let Some(o) = app.options_win.as_mut() else {
-                return;
-            };
-            // A folder picked with Browse arrives here.
-            let mut picked: Option<(PickFor, String)> = None;
-            if let Some((target, rx)) = &o.picking
-                && let Ok(p) = rx.try_recv()
-            {
-                if let Some(p) = p {
-                    picked = Some((target.clone(), p.to_string_lossy().into_owned()));
-                }
-                o.picking = None;
-            }
-            let body_h = ui.available_height() - theme::CONTROL_H - theme::SP4 - theme::SP5;
-            let mut page = o.page;
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(NAV_W);
-                    ui.set_height(body_h);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for (i, (g, l)) in PAGES.iter().enumerate() {
-                        if form::nav_item(ui, g, l, page == i, None).clicked() {
-                            page = i;
-                        }
-                    }
-                });
-                let (sep, _) = ui.allocate_exact_size(vec2(1.0, body_h), egui::Sense::hover());
-                ui.painter().vline(
-                    sep.center().x,
-                    sep.y_range(),
-                    egui::Stroke::new(1.0, pal.hairline),
-                );
-                ui.add_space(theme::SP5);
-                ui.vertical(|ui| {
-                    ui.set_height(body_h);
-                    heading(ui, PAGES[page].1);
-                    ui.add_space(theme::SP3);
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = theme::SP2;
-                            match page {
-                                0 => app.general_page(ui),
-                                1 => app.downloads_page(ui, &repaint, &mut picked),
-                                2 => app.save_to_page(ui, &repaint, &mut picked),
-                                LIMITS_PAGE => app.limits_page(ui),
-                                ABOUT_PAGE => app.about_page(ui),
-                                _ => app.browsers_page(ui),
-                            }
-                        });
-                });
-            });
-            if let Some(o) = app.options_win.as_mut() {
-                let opened_about = page == ABOUT_PAGE && o.page != ABOUT_PAGE;
-                o.page = page;
-                if opened_about {
-                    app.refresh_diagnostics();
-                }
-            }
-            footer(ui, |ui| {
-                if controls::button(ui, "Close", Kind::Primary, true).clicked() {
-                    close = true;
-                }
-            });
-            if close {
-                app.options_win = None;
-            }
-        });
-    }
-
-    fn general_page(&mut self, ui: &mut Ui) {
-        let pref = ui.ctx().options(|o| o.theme_preference);
+impl OptionsWin {
+    fn general_page(&mut self, ui: &mut Ui, sh: &Shared, acts: &mut Vec<Act>) {
+        let pref = ui.ctx().options(|x| x.theme_preference);
         controls::row(ui, "Appearance", |ui| {
             let cur = match pref {
                 egui::ThemePreference::System => "Follow the system",
@@ -339,11 +248,11 @@ impl RdmApp {
                 }
             });
             if let Some(p) = set {
-                self.set_theme(p);
+                acts.push(Act::Theme(p));
             }
         });
         controls::row(ui, "List rows", |ui| {
-            let cur = match self.density {
+            let cur = match sh.density {
                 Density::Comfortable => "Comfortable (two lines)",
                 Density::Compact => "Compact",
             };
@@ -353,17 +262,17 @@ impl RdmApp {
                     (Density::Comfortable, "Comfortable (two lines)"),
                     (Density::Compact, "Compact"),
                 ] {
-                    if menu::item(ui, Lead::Radio(self.density == d), l, None, true).clicked() {
+                    if menu::item(ui, Lead::Radio(sh.density == d), l, None, true).clicked() {
                         set = Some(d);
                     }
                 }
             });
             if let Some(d) = set {
-                self.set_density(d);
+                acts.push(Act::Density(d));
             }
         });
         controls::row(ui, "Font", |ui| {
-            let cur = self.font;
+            let cur = sh.font;
             let mut set = None;
             controls::dropdown(ui, "Font", cur.label(), 240.0, |ui| {
                 for f in crate::theme::UiFont::ALL {
@@ -373,10 +282,10 @@ impl RdmApp {
                 }
             });
             if let Some(f) = set {
-                self.set_font(f);
+                acts.push(Act::Font(f));
             }
         });
-        let mut autostart = self.options_win.as_ref().and_then(|o| o.autostart);
+        let mut autostart = self.autostart;
         if let Some(on) = autostart.as_mut() {
             ui.add_space(theme::SP3);
             form::group(ui, "Startup");
@@ -394,10 +303,8 @@ impl RdmApp {
                 .inner;
             if changed {
                 let on = *on;
-                if let Some(o) = self.options_win.as_mut() {
-                    o.autostart = Some(on);
-                }
-                self.request(SettingsReq::SetAutostart { on }, Pending::AutostartSet(on));
+                self.autostart = Some(on);
+                acts.push(Act::Send((SettingsReq::SetAutostart { on }).into()));
             }
         }
     }
@@ -408,22 +315,21 @@ impl RdmApp {
         ui: &mut Ui,
         repaint: &egui::Context,
         picked: &mut Option<(PickFor, String)>,
+        sh: &Shared,
+        acts: &mut Vec<Act>,
     ) {
         let pal = theme::palette(ui.ctx());
-        let Some(o) = self.options_win.as_mut() else {
-            return;
-        };
         let mut apply_dir = false;
         if let Some((PickFor::Default, d)) = picked.take_if(|p| p.0 == PickFor::Default) {
-            o.default_dir = d;
+            self.default_dir = d;
             apply_dir = true;
         }
-        let picking = o.picking.is_some();
+        let picking = self.picking.is_some();
         let (r, browse) = form::folder_row(
             ui,
             "Folder",
             egui::Id::new("opt-dir"),
-            &mut o.default_dir,
+            &mut self.default_dir,
             "folder",
             !picking,
             Some(
@@ -435,10 +341,13 @@ impl RdmApp {
             apply_dir = true;
         }
         if browse {
-            o.picking = Some((PickFor::Default, pick_folder(repaint, o.default_dir.trim())));
+            self.picking = Some((
+                PickFor::Default,
+                pick_folder(repaint, self.default_dir.trim()),
+            ));
         }
         ui.add_space(theme::SP2);
-        let mut n = o.max_conns;
+        let mut n = self.max_conns;
         let conns = controls::row(ui, "Connections", |ui| {
             let c = form::spin(ui, egui::Id::new("opt-conns"), &mut n, 1..=32, false, true);
             ui.label(RichText::new("per download, at most").color(pal.text2));
@@ -451,10 +360,10 @@ impl RdmApp {
             c
         });
         if conns {
-            o.max_conns = n;
+            self.max_conns = n;
         }
         ui.add_space(theme::SP2);
-        let mut total = o.max_total;
+        let mut total = self.max_total;
         let total_changed = controls::row(ui, "At once", |ui| {
             let c = form::spin(
                 ui,
@@ -469,14 +378,14 @@ impl RdmApp {
         });
 
         if total_changed {
-            o.max_total = total;
+            self.max_total = total;
         }
         ui.add_space(theme::SP2);
         let awake_changed = ui
             .horizontal(|ui| {
                 let c = controls::checkbox(
                     ui,
-                    &mut o.keep_awake,
+                    &mut self.keep_awake,
                     "Keep the computer from sleeping while downloading",
                 )
                 .changed();
@@ -488,11 +397,12 @@ impl RdmApp {
                 c
             })
             .inner;
-        let keep_awake = o.keep_awake;
+        let keep_awake = self.keep_awake;
         let clip_changed = ui
             .horizontal(|ui| {
-                let c = controls::checkbox(ui, &mut o.clipboard, "Offer to download links I copy")
-                    .changed();
+                let c =
+                    controls::checkbox(ui, &mut self.clipboard, "Offer to download links I copy")
+                        .changed();
                 form::info(
                     ui,
                     "When you copy a link to a file, like a .zip or .mp4, rdm asks if \
@@ -502,12 +412,12 @@ impl RdmApp {
                 c
             })
             .inner;
-        let clipboard = o.clipboard;
+        let clipboard = self.clipboard;
         let sums_changed = ui
             .horizontal(|ui| {
                 let c = controls::checkbox(
                     ui,
-                    &mut o.checksum_files,
+                    &mut self.checksum_files,
                     "Look for a checksum file next to each download",
                 )
                 .changed();
@@ -522,11 +432,11 @@ impl RdmApp {
                 c
             })
             .inner;
-        let checksum_files = o.checksum_files;
-        let dir = o.default_dir.trim().to_string();
+        let checksum_files = self.checksum_files;
+        let dir = self.default_dir.trim().to_string();
         ui.add_space(theme::SP3);
         form::group(ui, "Windows");
-        let mut flow = self.flow;
+        let mut flow = sh.flow();
         let mut p = SettingsPatch::default();
         if ui
             .horizontal(|ui| {
@@ -572,7 +482,6 @@ impl RdmApp {
         {
             p.show_complete = Some(flow.complete);
         }
-        self.flow = flow;
         if conns {
             p.max_connections = Some(n);
         }
@@ -589,15 +498,14 @@ impl RdmApp {
             p.clipboard_watch = Some(clipboard);
         }
         if apply_dir {
-            let cur = self.store.info.as_ref().map(|i| i.default_dir.clone());
+            let cur = sh.store.info.as_ref().map(|i| i.default_dir.clone());
             if !dir.is_empty() && cur.as_deref() != Some(dir.as_str()) {
-                if let Some(i) = self.store.info.as_mut() {
-                    i.default_dir.clone_from(&dir);
-                }
                 p.default_dir = Some(dir);
             }
         }
-        self.update_settings(p);
+        if !p.is_empty() {
+            acts.push(Act::Settings(p));
+        }
     }
 
     fn save_to_page(
@@ -605,6 +513,8 @@ impl RdmApp {
         ui: &mut Ui,
         repaint: &egui::Context,
         picked: &mut Option<(PickFor, String)>,
+        sh: &Shared,
+        acts: &mut Vec<Act>,
     ) {
         let pal = theme::palette(ui.ctx());
         ui.label(
@@ -615,20 +525,17 @@ impl RdmApp {
             .color(pal.text2),
         );
         ui.add_space(theme::SP2);
-        let Some(o) = self.options_win.as_mut() else {
-            return;
-        };
         let mut apply: Vec<usize> = Vec::new();
         if let Some((PickFor::Category(c), d)) =
             picked.take_if(|p| matches!(p.0, PickFor::Category(_)))
-            && let Some(i) = o.cats.iter().position(|x| x.0 == c)
+            && let Some(i) = self.cats.iter().position(|x| x.0 == c)
         {
-            o.cats[i].2 = d;
+            self.cats[i].2 = d;
             apply.push(i);
         }
-        let picking = o.picking.is_some();
+        let picking = self.picking.is_some();
         let mut pick: Option<(String, String)> = None;
-        for (i, (name, exts, folder)) in o.cats.iter_mut().enumerate() {
+        for (i, (name, exts, folder)) in self.cats.iter_mut().enumerate() {
             ui.add_space(theme::SP1);
             form::group(ui, name);
             let r = controls::field_row(
@@ -658,13 +565,13 @@ impl RdmApp {
             }
         }
         if let Some((name, start)) = pick {
-            o.picking = Some((PickFor::Category(name), pick_folder(repaint, start.trim())));
+            self.picking = Some((PickFor::Category(name), pick_folder(repaint, start.trim())));
         }
         apply.sort_unstable();
         apply.dedup();
         let rows: Vec<CategoryView> = apply
             .into_iter()
-            .filter_map(|i| o.cats.get(i))
+            .filter_map(|i| self.cats.get(i))
             .map(|(name, exts, folder)| CategoryView {
                 name: name.clone(),
                 extensions: exts
@@ -676,27 +583,22 @@ impl RdmApp {
             })
             .collect();
         for c in rows {
-            if self.store.categories.contains(&c) {
+            if sh.store.categories.contains(&c) {
                 continue;
             }
-            self.request(
-                QueueReq::SetCategory(c),
-                Pending::Other("Couldn't save the category"),
-            );
+            acts.push(Act::Send((QueueReq::SetCategory(c)).into()));
         }
     }
 
     #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
-    fn browsers_page(&mut self, ui: &mut Ui) {
+    fn browsers_page(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let pal = theme::palette(ui.ctx());
-        let Some(o) = self.options_win.as_mut() else {
-            return;
-        };
         let mut save = SettingsPatch::default();
         let capture_changed = ui
             .horizontal(|ui| {
-                let c = controls::checkbox(ui, &mut o.capture, "Take downloads from the browser")
-                    .changed();
+                let c =
+                    controls::checkbox(ui, &mut self.capture, "Take downloads from the browser")
+                        .changed();
                 form::info(
                     ui,
                     "When you download one of these file types in your browser, rdm \
@@ -708,27 +610,27 @@ impl RdmApp {
             })
             .inner;
         if capture_changed {
-            save.browser_capture = Some(o.capture);
+            save.browser_capture = Some(self.capture);
         }
-        let on = o.capture;
+        let on = self.capture;
         let types = text_row(
             ui,
             "File types",
             egui::Id::new("opt-br-types"),
-            &mut o.capture_types,
+            &mut self.capture_types,
             on,
             "The file types rdm takes from the browser: the ending of the file \
              name, with spaces between them. Example: zip exe mp4",
         );
         if types {
-            let t = o.capture_types.trim().to_string();
+            let t = self.capture_types.trim().to_string();
             save.browser_types = Some(t);
         }
         let sites = text_row(
             ui,
             "Skip sites",
             egui::Id::new("opt-br-sites"),
-            &mut o.skip_sites,
+            &mut self.skip_sites,
             on,
             "Downloads from these sites stay in the browser. Put spaces between the \
              sites.\n\n\
@@ -736,7 +638,7 @@ impl RdmApp {
              in .example.com.",
         );
         if sites {
-            let t = o.skip_sites.trim().to_string();
+            let t = self.skip_sites.trim().to_string();
             save.browser_skip_sites = Some(t);
         }
 
@@ -754,21 +656,26 @@ impl RdmApp {
                  Click Set up, and rdm shows you what to do.",
             );
         });
-        let shown: Vec<BrowserView> = if o.browsers.iter().any(|b| b.installed) {
-            o.browsers.iter().filter(|b| b.installed).cloned().collect()
+        let shown: Vec<BrowserView> = if self.browsers.iter().any(|b| b.installed) {
+            self.browsers
+                .iter()
+                .filter(|b| b.installed)
+                .cloned()
+                .collect()
         } else {
-            o.browsers.clone()
+            self.browsers.clone()
         };
         let mut setup = None;
         for b in &shown {
-            let busy = o.setting_up.as_deref() == Some(b.id.as_str());
+            let busy = self.setting_up.as_deref() == Some(b.id.as_str());
             controls::row(ui, &b.name, |ui| {
                 let label = if b.registered {
                     "Set up again"
                 } else {
                     "Set up"
                 };
-                if controls::button(ui, label, Kind::Secondary, o.setting_up.is_none()).clicked() {
+                if controls::button(ui, label, Kind::Secondary, self.setting_up.is_none()).clicked()
+                {
                     setup = Some(b.id.clone());
                 }
                 if busy {
@@ -778,32 +685,31 @@ impl RdmApp {
                 }
             });
         }
-        if let Some(e) = &o.setup_error {
+        if let Some(e) = &self.setup_error {
             form::problem(ui, controls::FACT_LABEL_W, e);
         }
-        let copy = o.setup.as_ref().and_then(|s| setup_steps(ui, s));
+        let copy = self.setup.as_ref().and_then(|s| setup_steps(ui, s));
         if let Some(t) = copy {
             ui.ctx().copy_text(t);
         }
         if let Some(id) = setup {
-            o.setting_up = Some(id.clone());
-            o.setup_error = None;
-            o.setup = None;
-            self.request(BrowserReq::Setup { id }, Pending::BrowserSetup);
+            self.setting_up = Some(id.clone());
+            self.setup_error = None;
+            self.setup = None;
+            acts.push(Act::Send((BrowserReq::Setup { id }).into()));
         }
-        self.update_settings(save);
+        if !save.is_empty() {
+            acts.push(Act::Settings(save));
+        }
     }
 
     #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
-    fn limits_page(&mut self, ui: &mut Ui) {
+    fn limits_page(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let pal = theme::palette(ui.ctx());
-        let Some(o) = self.options_win.as_mut() else {
-            return;
-        };
-        let before = o.quota_value();
+        let before = self.quota_value();
         form::group(ui, "Download limit");
         ui.horizontal(|ui| {
-            controls::checkbox(ui, &mut o.quota_on, "Limit how much queues download");
+            controls::checkbox(ui, &mut self.quota_on, "Limit how much queues download");
             form::info(
                 ui,
                 "Queues stop when they have downloaded this much in the time you set. \
@@ -812,21 +718,21 @@ impl RdmApp {
                  Downloads you start yourself are not counted.",
             );
         });
-        let on = o.quota_on;
+        let on = self.quota_on;
         form::line(ui, |ui| {
             ui.add_space(26.0);
             ui.label(RichText::new("At most").color(pal.text2));
             form::spin(
                 ui,
                 egui::Id::new("opt-q-amount"),
-                &mut o.quota_amount,
+                &mut self.quota_amount,
                 1..=9999,
                 false,
                 on,
             );
             ui.add_enabled_ui(on, |ui| {
                 let units = ["MB", "GB"];
-                let mut unit = o.quota_unit;
+                let mut unit = self.quota_unit;
                 controls::dropdown(ui, "Unit", units[unit.min(1)], 84.0, |ui| {
                     for (i, u) in units.iter().enumerate() {
                         if menu::item(ui, Lead::Radio(unit == i), u, None, true).clicked() {
@@ -834,13 +740,13 @@ impl RdmApp {
                         }
                     }
                 });
-                o.quota_unit = unit;
+                self.quota_unit = unit;
             });
             ui.label(RichText::new("every").color(pal.text2));
             form::spin(
                 ui,
                 egui::Id::new("opt-q-hours"),
-                &mut o.quota_hours,
+                &mut self.quota_hours,
                 1..=720,
                 false,
                 on,
@@ -848,20 +754,17 @@ impl RdmApp {
             ui.label(RichText::new("hours").color(pal.text2));
         });
         ui.add_space(theme::SP3);
-        let after = o.quota_value();
+        let after = self.quota_value();
         if after != before {
-            self.update_settings(SettingsPatch {
+            acts.push(Act::Settings(SettingsPatch {
                 quota: Some(after),
                 ..SettingsPatch::default()
-            });
+            }));
         }
-        let Some(o) = self.options_win.as_mut() else {
-            return;
-        };
-        let before = o.speed_value();
+        let before = self.speed_value();
         form::group(ui, "Speed limit");
         ui.horizontal(|ui| {
-            controls::checkbox(ui, &mut o.speed_on, "Limit the total download speed");
+            controls::checkbox(ui, &mut self.speed_on, "Limit the total download speed");
             form::info(
                 ui,
                 "The highest speed for all downloads together, so they don't use all \
@@ -869,21 +772,21 @@ impl RdmApp {
                  You can also give one download its own limit in its window.",
             );
         });
-        let on = o.speed_on;
+        let on = self.speed_on;
         form::line(ui, |ui| {
             ui.add_space(26.0);
             ui.label(RichText::new("At most").color(pal.text2));
             form::spin(
                 ui,
                 egui::Id::new("opt-speed"),
-                &mut o.speed_amount,
+                &mut self.speed_amount,
                 1..=99_999,
                 false,
                 on,
             );
             ui.add_enabled_ui(on, |ui| {
                 let units = ["KB/s", "MB/s"];
-                let mut unit = o.speed_unit;
+                let mut unit = self.speed_unit;
                 controls::dropdown(ui, "Speed unit", units[unit.min(1)], 96.0, |ui| {
                     for (i, u) in units.iter().enumerate() {
                         if menu::item(ui, Lead::Radio(unit == i), u, None, true).clicked() {
@@ -891,13 +794,13 @@ impl RdmApp {
                         }
                     }
                 });
-                o.speed_unit = unit;
+                self.speed_unit = unit;
             });
         });
         form::line(ui, |ui| {
             ui.add_space(26.0);
             ui.add_enabled_ui(on, |ui| {
-                controls::checkbox(ui, &mut o.speed_hours, "Only during these hours");
+                controls::checkbox(ui, &mut self.speed_hours, "Only during these hours");
             });
             form::info(
                 ui,
@@ -905,10 +808,10 @@ impl RdmApp {
                  speed during the day, and download at full speed at night.",
             );
         });
-        let hours = on && o.speed_hours;
+        let hours = on && self.speed_hours;
         for (label, id, t) in [
-            ("From", "opt-speed-from", &mut o.speed_from),
-            ("To", "opt-speed-to", &mut o.speed_to),
+            ("From", "opt-speed-from", &mut self.speed_from),
+            ("To", "opt-speed-to", &mut self.speed_to),
         ] {
             form::line(ui, |ui| {
                 ui.add_space(52.0);
@@ -924,13 +827,120 @@ impl RdmApp {
                 form::time(ui, egui::Id::new(id), t, hours);
             });
         }
-        let after = o.speed_value();
+        let after = self.speed_value();
         if after != before {
-            self.update_settings(SettingsPatch {
+            acts.push(Act::Settings(SettingsPatch {
                 global_limit: Some(after),
                 ..SettingsPatch::default()
-            });
+            }));
         }
+    }
+}
+
+impl Window for OptionsWin {
+    fn spec(&mut self, _sh: &Shared) -> Option<Spec> {
+        Some(Spec::new(KEY, "Options", size::OPTIONS).resizable())
+    }
+
+    fn show(&mut self, ui: &mut Ui, sh: &Shared) -> Vec<Act> {
+        let mut acts = Vec::new();
+        let repaint = ui.ctx().clone();
+        let pal = theme::palette(ui.ctx());
+        let mut close = close_requested(ui);
+        // A folder picked with Browse arrives here.
+        let mut picked: Option<(PickFor, String)> = None;
+        if let Some((target, rx)) = &self.picking
+            && let Ok(p) = rx.try_recv()
+        {
+            if let Some(p) = p {
+                picked = Some((target.clone(), p.to_string_lossy().into_owned()));
+            }
+            self.picking = None;
+        }
+        let body_h = ui.available_height() - theme::CONTROL_H - theme::SP4 - theme::SP5;
+        let mut page = self.page;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(NAV_W);
+                ui.set_height(body_h);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (i, (g, l)) in PAGES.iter().enumerate() {
+                    if form::nav_item(ui, g, l, page == i, None).clicked() {
+                        page = i;
+                    }
+                }
+            });
+            let (sep, _) = ui.allocate_exact_size(vec2(1.0, body_h), egui::Sense::hover());
+            ui.painter().vline(
+                sep.center().x,
+                sep.y_range(),
+                egui::Stroke::new(1.0, pal.hairline),
+            );
+            ui.add_space(theme::SP5);
+            ui.vertical(|ui| {
+                ui.set_height(body_h);
+                heading(ui, PAGES[page].1);
+                ui.add_space(theme::SP3);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = theme::SP2;
+                        match page {
+                            0 => self.general_page(ui, sh, &mut acts),
+                            1 => self.downloads_page(ui, &repaint, &mut picked, sh, &mut acts),
+                            2 => self.save_to_page(ui, &repaint, &mut picked, sh, &mut acts),
+                            LIMITS_PAGE => self.limits_page(ui, &mut acts),
+                            ABOUT_PAGE => self.about_page(ui, sh, &mut acts),
+                            _ => self.browsers_page(ui, &mut acts),
+                        }
+                    });
+            });
+        });
+        let opened_about = page == ABOUT_PAGE && self.page != ABOUT_PAGE;
+        self.page = page;
+        if opened_about {
+            acts.push(Act::Send(AppReq::Diagnostics.into()));
+        }
+        footer(ui, |ui| {
+            if controls::button(ui, "Close", Kind::Primary, true).clicked() {
+                close = true;
+            }
+        });
+        if close {
+            acts.push(Act::Close);
+        }
+        acts
+    }
+
+    fn on_reply(&mut self, req: &Request, r: Result<Reply, ApiError>) -> Vec<Act> {
+        match (req, r) {
+            (_, Ok(Reply::Autostart { supported, on })) => {
+                self.autostart = supported.then_some(on);
+            }
+            (Request::Settings(SettingsReq::SetAutostart { on }), Err(e)) => {
+                // It didn't change: show what is true, and why.
+                self.autostart = Some(!on);
+                return vec![Act::Notify(NoticeLevel::Error, e.message)];
+            }
+            (_, Ok(Reply::Diagnostics(d))) => self.diagnostics = Some(d),
+            (_, Ok(Reply::Browsers(b))) => self.browsers = b,
+            (Request::Browser(BrowserReq::Setup { .. }), r) => {
+                self.setting_up = None;
+                match r {
+                    Ok(Reply::BrowserSetup(s)) => {
+                        if let Some(b) = self.browsers.iter_mut().find(|b| b.id == s.browser.id) {
+                            *b = s.browser.clone();
+                        }
+                        self.setup = Some(s);
+                    }
+                    Ok(_) => {}
+                    Err(e) => self.setup_error = Some(e.message),
+                }
+            }
+            (_, Err(e)) => return vec![failed(req, &e)],
+            (_, Ok(_)) => {}
+        }
+        Vec::new()
     }
 }
 

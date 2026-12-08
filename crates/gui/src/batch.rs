@@ -6,23 +6,11 @@
 //! all of them.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use egui::{Key, RichText, Ui, vec2};
-use egui_phosphor::regular as icon;
-use rdm_ipc::api::{AddRequest, GroupAction, ItemId, LinkBatch, QueueId, QueueKind, split_args};
-use rdm_ipc::api::{AppReq, ItemReq, QueueReq, SettingsReq};
-
-use crate::app::{Pending, RdmApp};
-use crate::dialogs::{Spec, close_requested, footer, muted, pick_folder, pressed};
-use crate::fmt;
-use crate::theme;
-use crate::widgets::controls::{self, Kind};
-use crate::widgets::form;
-use crate::widgets::menu::{self, Lead};
+use rdm_ipc::api::{GroupAction, ItemId, LinkBatch, QueueId, split_args};
 
 /// More than this is almost certainly a typo in the range.
 pub const MAX_ADDRESSES: usize = 10_000;
@@ -155,14 +143,14 @@ pub enum After {
 }
 
 impl After {
-    const ALL: [After; 4] = [
+    pub(crate) const ALL: [After; 4] = [
         After::Nothing,
         After::OpenFolder,
         After::OpenFirst,
         After::Run,
     ];
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             After::Nothing => "Do nothing",
             After::OpenFolder => "Open the folder",
@@ -227,8 +215,8 @@ pub struct Batch {
     pub added: usize,
     pub skipped: usize,
     pub failed: Vec<String>,
-    picking: Option<mpsc::Receiver<Option<PathBuf>>>,
-    focused: bool,
+    pub(crate) picking: Option<mpsc::Receiver<Option<PathBuf>>>,
+    pub(crate) focused: bool,
     /// Sizes looked up so far, by address.
     pub sizes: HashMap<String, Size>,
     /// Free bytes per folder ("" = the default folder).
@@ -243,10 +231,12 @@ pub struct Batch {
     pub args: String,
     /// Downloads made from the list (index in the list, id), for the action.
     /// (index in the list, id, added now rather than already in the list)
-    ids: Vec<(usize, ItemId, bool)>,
-    picking_program: Option<mpsc::Receiver<Option<PathBuf>>>,
+    pub(crate) ids: Vec<(usize, ItemId, bool)>,
+    pub(crate) picking_program: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// Start the downloads (not in a queue) once the action is set.
-    start_after: bool,
+    pub(crate) start_after: bool,
+    /// The addresses last sent, in list order (answers find their place by them).
+    pub(crate) sent: Vec<String>,
 }
 
 impl Batch {
@@ -283,6 +273,7 @@ impl Batch {
             ids: Vec::new(),
             picking_program: None,
             start_after: false,
+            sent: Vec::new(),
         }
     }
 
@@ -331,7 +322,7 @@ impl Batch {
     }
 
     /// The browser context a link is sent with: (referrer, cookies, User-Agent).
-    fn context(&self, url: &str) -> (Option<String>, Option<String>, Option<String>) {
+    pub(crate) fn context(&self, url: &str) -> (Option<String>, Option<String>, Option<String>) {
         match &self.browser {
             Some(b) => (
                 b.page.clone(),
@@ -353,7 +344,7 @@ impl Batch {
 
     /// Regenerate the list when an input changed; keeps check marks of addresses
     /// that are still there.
-    fn refresh(&mut self) {
+    pub(crate) fn refresh(&mut self) {
         // Browser links are the list itself.
         if self.source == Source::Browser {
             return;
@@ -439,7 +430,7 @@ impl Batch {
 
     /// The next lookups to send: addresses without a size, and folders without a
     /// free-space figure. Marks them as asked.
-    fn next_lookups(&mut self) -> (Vec<String>, Vec<String>) {
+    pub(crate) fn next_lookups(&mut self) -> (Vec<String>, Vec<String>) {
         let mut urls = Vec::new();
         if self.changed_at.elapsed() >= SETTLE {
             let want: Vec<String> = self
@@ -471,7 +462,7 @@ impl Batch {
     }
 
     /// Sizes are still being looked up (or will be, once the list settles).
-    fn sizing(&self) -> bool {
+    pub(crate) fn sizing(&self) -> bool {
         self.probing > 0
             || self
                 .list
@@ -490,616 +481,9 @@ impl Batch {
 }
 
 /// The window's size (logical px); the height fits the content.
-const SIZE: (f32, f32) = (680.0, 560.0);
+pub(crate) const SIZE: (f32, f32) = (680.0, 560.0);
 /// Height of the review list.
-const LIST_H: f32 = 200.0;
-
-impl RdmApp {
-    pub(crate) fn open_batch(&mut self, links: Option<&str>) {
-        let queue = self.default_batch_queue();
-        match (&mut self.batch, links) {
-            (Some(b), Some(t)) => {
-                b.source = Source::Pasted;
-                b.pasted = t.trim().to_string();
-            }
-            (Some(_), None) => {}
-            (None, Some(t)) => self.batch = Some(Batch::from_links(t, queue)),
-            (None, None) => self.batch = Some(Batch::new(queue)),
-        }
-        self.focus_dialog("batch");
-    }
-
-    /// The queue the user is looking at, else the main queue.
-    pub(crate) fn default_batch_queue(&self) -> Option<QueueId> {
-        match self.store.view() {
-            crate::store::View::Queue(q) => Some(*q),
-            _ => self.store.queues.iter().find(|q| q.is_main()).map(|q| q.id),
-        }
-    }
-
-    /// One add of a batch was answered: `index` in the list, the download's id.
-    pub(crate) fn batch_reply(
-        &mut self,
-        index: usize,
-        id: Option<ItemId>,
-        outcome: Result<bool, String>,
-    ) {
-        let Some(b) = self.batch.as_mut() else {
-            return;
-        };
-        b.waiting = b.waiting.saturating_sub(1);
-        if let Some(id) = id {
-            b.ids.push((index, id, outcome == Ok(true)));
-        }
-        match outcome {
-            Ok(true) => b.added += 1,
-            Ok(false) => b.skipped += 1,
-            Err(e) => b.failed.push(e),
-        }
-        if b.waiting > 0 {
-            return;
-        }
-        let (added, skipped, failed) = (b.added, b.skipped, b.failed.clone());
-        let start_queue = b.start.then_some(b.queue).flatten();
-        b.ids.sort_by_key(|(i, _, _)| *i);
-        let group = b
-            .group_action()
-            .filter(|_| !b.ids.is_empty())
-            .map(|a| (b.ids.iter().map(|(_, id, _)| *id).collect::<Vec<_>>(), a));
-        let start_ids: Vec<ItemId> = if b.start_after {
-            b.ids
-                .iter()
-                .filter(|(_, _, new)| *new)
-                .map(|(_, id, _)| *id)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        b.start_after = false;
-        b.ids.clear();
-        // Before the queue starts, so no part finishes without it.
-        if let Some((ids, action)) = group {
-            self.request(
-                AppReq::SetGroupAction { ids, action },
-                Pending::Other("Couldn't set the batch action"),
-            );
-        }
-        if failed.is_empty() {
-            self.batch = None;
-        } else if let Some(b) = self.batch.as_mut() {
-            b.error = Some(format!(
-                "{} couldn't be added: {}",
-                failed.len(),
-                failed.first().cloned().unwrap_or_default()
-            ));
-            b.added = 0;
-            b.skipped = 0;
-            b.failed.clear();
-        }
-        if !start_ids.is_empty() {
-            self.request(
-                ItemReq::Start { ids: start_ids },
-                Pending::Other("Couldn't start the downloads"),
-            );
-        }
-        if added > 0
-            && let Some(id) = start_queue
-        {
-            self.request(
-                QueueReq::Start { id },
-                Pending::Other("Couldn't start the queue"),
-            );
-        }
-        let mut text = format!(
-            "Added {added} download{}",
-            if added == 1 { "" } else { "s" }
-        );
-        if skipped > 0 {
-            let _ = write!(text, " ({skipped} already in the list)");
-        }
-        self.notify(rdm_ipc::api::NoticeLevel::Info, text);
-    }
-
-    /// Send the size and free-space lookups the batch list needs.
-    fn batch_lookups(&mut self, ctx: &egui::Context) {
-        let Some(b) = self.batch.as_mut() else {
-            return;
-        };
-        let (urls, dirs) = b.next_lookups();
-        let waiting = b.sizing();
-        let probes: Vec<ItemReq> = urls
-            .iter()
-            .map(|url| {
-                // Links behind a login need the browser's cookies to be checked.
-                let (referer, cookies, user_agent) = b.context(url);
-                ItemReq::Probe {
-                    url: url.clone(),
-                    referer,
-                    cookies,
-                    user_agent,
-                }
-            })
-            .collect();
-        for (url, req) in urls.into_iter().zip(probes) {
-            self.request(req, Pending::BatchProbe(url));
-        }
-        for dir in dirs {
-            self.request(
-                SettingsReq::FreeSpace { dir: dir.clone() },
-                Pending::BatchFree(dir),
-            );
-        }
-        if waiting {
-            // Until the list settles and the answers are in (not while idle).
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
-    }
-
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
-    pub(crate) fn batch_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
-        self.batch_lookups(ctx);
-        let browser = self
-            .batch
-            .as_ref()
-            .is_some_and(|b| b.source == Source::Browser);
-        let title = if browser {
-            "Download links"
-        } else {
-            "Add many downloads"
-        };
-        let spec = Spec::new("batch", title, SIZE);
-        let queues: Vec<(QueueId, String)> = self
-            .store
-            .queues
-            .iter()
-            .filter(|q| q.kind == rdm_ipc::api::QueueKind::Download)
-            .map(|q| (q.id, rdm_model::queue_display_name(&q.name).to_string()))
-            .collect();
-        let repaint = ctx.clone();
-        self.window(ctx, inline, spec, |app, ui| {
-            let Some(b) = app.batch.as_mut() else {
-                return;
-            };
-            if let Some(rx) = &b.picking
-                && let Ok(pick) = rx.try_recv()
-            {
-                if let Some(p) = pick {
-                    b.dest_dir = p.to_string_lossy().into_owned();
-                }
-                b.picking = None;
-            }
-            if let Some(rx) = &b.picking_program
-                && let Ok(pick) = rx.try_recv()
-            {
-                if let Some(p) = pick {
-                    b.program = p.to_string_lossy().into_owned();
-                }
-                b.picking_program = None;
-            }
-            let pal = theme::palette(ui.ctx());
-            let busy = b.waiting > 0;
-            let mut cancel = close_requested(ui) && !busy;
-            let mut add = false;
-            ui.spacing_mut().item_spacing.y = theme::SP2;
-            if b.source != Source::Browser {
-                let mut tab = match b.source {
-                    Source::Pasted => 1,
-                    _ => 0,
-                };
-                if form::tabs(
-                    ui,
-                    "batch-tabs",
-                    &mut tab,
-                    &["From a pattern", "Pasted links"],
-                ) {
-                    b.focused = false;
-                }
-                b.source = if tab == 0 {
-                    Source::Template
-                } else {
-                    Source::Pasted
-                };
-                ui.add_space(theme::SP1);
-            }
-            match b.source {
-                Source::Browser => {
-                    let from = b
-                        .page_host()
-                        .map_or("the browser".to_string(), |h| h.clone());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("Links you selected on {from}")).color(pal.text2),
-                        );
-                        form::info(
-                            ui,
-                            "Uncheck the links you don't want. rdm downloads each one with \
-                             your browser's login for that site, like the browser would.",
-                        );
-                    });
-                }
-                Source::Template => {
-                    let r = controls::field_row(
-                        ui,
-                        "Address",
-                        egui::Id::new("batch-template"),
-                        &mut b.template,
-                        "https://example.com/file.part*.rar",
-                    );
-                    if !b.focused {
-                        b.focused = true;
-                        r.request_focus();
-                    }
-                    controls::row(ui, "From", |ui| {
-                        ui.spacing_mut().item_spacing.x = theme::SP2;
-                        ui.allocate_ui(vec2(90.0, theme::CONTROL_H + 4.0), |ui| {
-                            controls::field(ui, egui::Id::new("batch-from"), &mut b.from, "1")
-                        });
-                        ui.label(RichText::new("to").color(pal.text2));
-                        ui.allocate_ui(vec2(90.0, theme::CONTROL_H + 4.0), |ui| {
-                            controls::field(ui, egui::Id::new("batch-to"), &mut b.to, "16")
-                        });
-                        ui.add_space(theme::SP3);
-                        ui.label(RichText::new("every").color(pal.text2));
-                        form::spin(
-                            ui,
-                            egui::Id::new("batch-step"),
-                            &mut b.step,
-                            1..=1000,
-                            false,
-                            true,
-                        );
-                        form::info(
-                            ui,
-                            "Write * in the address where the number goes. rdm adds one \
-                             download for each number from the first to the last.\n\n\
-                             Example: file.part*.rar from 1 to 3 gives file.part1.rar, \
-                             file.part2.rar and file.part3.rar.\n\n\
-                             Letters work too (a to z). To get 01, 02, 03, write 01 as \
-                             the first number.",
-                        );
-                    });
-                }
-                Source::Pasted => {
-                    controls::row(ui, "Links", |ui| {
-                        let r = ui.add_sized(
-                            vec2(ui.available_width(), 84.0),
-                            egui::TextEdit::multiline(&mut b.pasted)
-                                .id(egui::Id::new("batch-pasted"))
-                                .hint_text("Paste links here, one per line")
-                                .font(egui::TextStyle::Monospace),
-                        );
-                        if !b.focused {
-                            b.focused = true;
-                            r.request_focus();
-                        }
-                    });
-                }
-            }
-            b.refresh();
-
-            // -- review list ------------------------------------------------------
-            ui.add_space(theme::SP1);
-            let n = b.list.len();
-            let chosen = b.list.iter().filter(|(_, on)| *on).count();
-            let space = b.space();
-            let sizing = b.sizing();
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(if n == 0 {
-                        "No addresses yet".to_string()
-                    } else {
-                        format!("{chosen} of {n} addresses")
-                    })
-                    .font(theme::font_bold(theme::BODY)),
-                );
-                if chosen > 0 && (space.total > 0 || sizing) {
-                    let t = if sizing {
-                        "Checking sizes...".to_string()
-                    } else if space.unknown > 0 {
-                        format!("{} + {} unknown", fmt::size(space.total), space.unknown)
-                    } else {
-                        fmt::size(space.total)
-                    };
-                    ui.label(RichText::new(t).color(pal.text2));
-                }
-                if n > 0 {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if controls::flat_button(ui, icon::SQUARE, "None").clicked() {
-                            b.list.iter_mut().for_each(|(_, on)| *on = false);
-                        }
-                        if controls::flat_button(ui, icon::CHECK_SQUARE, "All").clicked() {
-                            b.list.iter_mut().for_each(|(_, on)| *on = true);
-                        }
-                    });
-                }
-            });
-            let frame = egui::Frame::NONE
-                .fill(pal.bg_sunken)
-                .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
-                .inner_margin(egui::Margin::same(theme::margin(theme::SP2)));
-            frame.show(ui, |ui| {
-                ui.set_min_size(vec2(ui.available_width(), LIST_H));
-                ui.set_max_height(LIST_H);
-                if let Some(e) = &b.error {
-                    controls::message(ui, icon::WARNING_CIRCLE, e, pal.error);
-                } else if n == 0 {
-                    muted(
-                        ui,
-                        match b.source {
-                            Source::Template => "The addresses appear here as you type.",
-                            Source::Pasted => "The links you paste appear here.",
-                            Source::Browser => "The selection had no links.",
-                        },
-                    );
-                } else {
-                    let row_h = 24.0;
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .max_height(LIST_H)
-                        .show_rows(ui, row_h, n, |ui, rows| {
-                            let w = ui.available_width();
-                            for i in rows {
-                                let size = match b.sizes.get(&b.list[i].0) {
-                                    Some(Size::Known { bytes: Some(s), .. }) => fmt::size(*s),
-                                    Some(Size::Known { bytes: None, .. }) => "?".into(),
-                                    Some(Size::Failed) => "-".into(),
-                                    _ => String::new(),
-                                };
-                                let text = b
-                                    .browser
-                                    .as_ref()
-                                    .and_then(|x| x.texts.get(&b.list[i].0))
-                                    .cloned();
-                                let (u, on) = &mut b.list[i];
-                                let label = u.clone();
-                                ui.horizontal(|ui| {
-                                    ui.allocate_ui(vec2(w - 90.0, row_h), |ui| {
-                                        let r = controls::checkbox(ui, on, &label);
-                                        if let Some(t) = &text {
-                                            r.on_hover_text(t);
-                                        }
-                                    });
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(size)
-                                                    .size(theme::SMALL)
-                                                    .color(pal.text2),
-                                            );
-                                        },
-                                    );
-                                });
-                            }
-                        });
-                }
-            });
-
-            for (dir, need, free) in &space.short {
-                let where_ = if dir.is_empty() {
-                    "the download folder"
-                } else {
-                    dir
-                };
-                controls::message(
-                    ui,
-                    icon::WARNING,
-                    &format!(
-                        "Not enough space in {where_}: needs {}, {} free.",
-                        fmt::size(*need),
-                        fmt::size(*free)
-                    ),
-                    pal.paused,
-                );
-            }
-
-            // -- where ------------------------------------------------------------
-            ui.add_space(theme::SP2);
-            let picking = b.picking.is_some();
-            let (_, browse) = form::folder_row(
-                ui,
-                "Save to",
-                egui::Id::new("batch-dir"),
-                &mut b.dest_dir,
-                "Category folder, else the default folder",
-                !picking,
-                None,
-            );
-            if browse {
-                b.picking = Some(pick_folder(&repaint, b.dest_dir.trim()));
-            }
-            let current = if b.new_queue.is_some() {
-                "New queue".to_string()
-            } else {
-                b.queue
-                    .and_then(|q| queues.iter().find(|(id, _)| *id == q))
-                    .map_or("No queue".to_string(), |(_, n)| n.clone())
-            };
-            let suggested = new_queue_name(
-                b.page_host().as_deref(),
-                queues.iter().map(|(_, n)| n.as_str()),
-            );
-            let mut name_focus = false;
-            controls::row(ui, "Queue", |ui| {
-                controls::dropdown(ui, "Queue", &current, 240.0, |ui| {
-                    let none = b.queue.is_none() && b.new_queue.is_none();
-                    if menu::item(ui, Lead::Radio(none), "No queue", None, true).clicked() {
-                        b.queue = None;
-                        b.new_queue = None;
-                    }
-                    for (id, name) in &queues {
-                        let on = b.new_queue.is_none() && b.queue == Some(*id);
-                        if menu::item(ui, Lead::Radio(on), name, None, true).clicked() {
-                            b.queue = Some(*id);
-                            b.new_queue = None;
-                        }
-                    }
-                    menu::separator(ui);
-                    if menu::item(ui, Lead::Icon(icon::PLUS), "New queue...", None, true).clicked()
-                    {
-                        b.new_queue = Some(suggested.clone());
-                        name_focus = true;
-                    }
-                });
-                ui.add_space(theme::SP3);
-                controls::checkbox(
-                    ui,
-                    &mut b.start,
-                    if b.queue.is_some() || b.new_queue.is_some() {
-                        "Start the queue"
-                    } else {
-                        "Start now"
-                    },
-                );
-            });
-            if let Some(name) = b.new_queue.as_mut() {
-                let r = controls::field_row(
-                    ui,
-                    "Queue name",
-                    egui::Id::new("batch-new-queue"),
-                    name,
-                    "Name of the new queue",
-                );
-                if name_focus {
-                    r.request_focus();
-                }
-            }
-            controls::row(ui, "When done", |ui| {
-                controls::dropdown(ui, "When done", b.after.label(), 240.0, |ui| {
-                    for a in After::ALL {
-                        if menu::item(ui, Lead::Radio(b.after == a), a.label(), None, true)
-                            .clicked()
-                        {
-                            b.after = a;
-                        }
-                    }
-                });
-                form::info(
-                    ui,
-                    "rdm does this one time, after all the files in this list are \
-                     downloaded.\n\n\"The first file\" is the top file in the list. For a \
-                     split archive, that is part 1.",
-                );
-            });
-            if b.after == After::Run {
-                let (_, browse) = form::folder_row(
-                    ui,
-                    "Program",
-                    egui::Id::new("batch-program"),
-                    &mut b.program,
-                    "Program to run",
-                    b.picking_program.is_none(),
-                    None,
-                );
-                if browse {
-                    b.picking_program = Some(pick_program(&repaint));
-                }
-                form::field_info_row(
-                    ui,
-                    "Arguments",
-                    egui::Id::new("batch-args"),
-                    &mut b.args,
-                    "[File]",
-                    "What rdm passes to the program. rdm puts the path of the first \
-                     file where you write [File].\n\n\
-                     Example, to unpack with 7-Zip: x [File]\n\n\
-                     If a part has spaces in it, put it in quotes.",
-                );
-            }
-            let run_ok = b.after != After::Run || !b.program.trim().is_empty();
-            let queue_ok = b.new_queue.as_ref().is_none_or(|n| !n.trim().is_empty());
-            let can_add = chosen > 0 && !busy && run_ok && queue_ok;
-            footer(ui, |ui| {
-                let label = if busy {
-                    "Adding...".to_string()
-                } else {
-                    format!("Add {chosen}")
-                };
-                if controls::button(ui, &label, Kind::Primary, can_add).clicked() {
-                    add = true;
-                }
-                if controls::button(ui, "Cancel", Kind::Secondary, !busy).clicked() {
-                    cancel = true;
-                }
-            });
-            if can_add && pressed(ui, Key::Enter) && ui.ctx().memory(|m| m.focused().is_none()) {
-                add = true;
-            }
-            if cancel {
-                app.batch = None;
-            } else if add {
-                app.send_batch();
-            }
-        });
-    }
-
-    fn send_batch(&mut self) {
-        let Some(b) = self.batch.as_mut() else {
-            return;
-        };
-        // A new queue first; the downloads go in once it exists (`batch_queue_made`).
-        if let Some(name) = b.new_queue.clone() {
-            b.waiting = 1;
-            b.error = None;
-            self.request(
-                QueueReq::Create {
-                    name: name.trim().to_string(),
-                    kind: QueueKind::Download,
-                },
-                Pending::BatchQueue,
-            );
-            return;
-        }
-        let urls = b.chosen();
-        b.waiting = urls.len();
-        b.added = 0;
-        b.skipped = 0;
-        b.failed.clear();
-        b.error = None;
-        let dest_dir = Some(b.dest_dir.trim().to_string()).filter(|d| !d.is_empty());
-        let (queue, start) = (b.queue, b.start);
-        // With an action, the downloads start only once it is set (below,
-        // when every add is answered), so none can finish without it.
-        let start_now = start && queue.is_none() && b.after == After::Nothing;
-        b.start_after = start && queue.is_none() && !start_now;
-        let reqs: Vec<AddRequest> = urls
-            .into_iter()
-            .map(|url| {
-                let (referer, cookies, user_agent) = b.context(&url);
-                AddRequest {
-                    url,
-                    dest_dir: dest_dir.clone(),
-                    queue,
-                    // In a queue the queue starts them (in order, at its pace).
-                    start: start_now,
-                    referer,
-                    cookies,
-                    user_agent,
-                    ..AddRequest::default()
-                }
-            })
-            .collect();
-        for (i, req) in reqs.into_iter().enumerate() {
-            self.request(ItemReq::Add(req), Pending::BatchAdd(i));
-        }
-    }
-
-    /// The batch's new queue exists (`Ok`) or couldn't be made: add the list to it.
-    pub(crate) fn batch_queue_made(&mut self, made: Result<QueueId, String>) {
-        let Some(b) = self.batch.as_mut() else {
-            return;
-        };
-        b.waiting = 0;
-        match made {
-            Ok(id) => {
-                b.queue = Some(id);
-                b.new_queue = None;
-                self.send_batch();
-            }
-            Err(e) => b.error = Some(format!("Couldn't make the queue: {e}")),
-        }
-    }
-}
+pub(crate) const LIST_H: f32 = 200.0;
 
 /// A name for a new queue: after the site the links came from, made unique.
 pub fn new_queue_name<'a>(site: Option<&str>, taken: impl Iterator<Item = &'a str>) -> String {
@@ -1118,7 +502,7 @@ pub fn new_queue_name<'a>(site: Option<&str>, taken: impl Iterator<Item = &'a st
 }
 
 /// Ask for a program to run (on its own thread; the dialog blocks).
-fn pick_program(ctx: &egui::Context) -> mpsc::Receiver<Option<PathBuf>> {
+pub(crate) fn pick_program(ctx: &egui::Context) -> mpsc::Receiver<Option<PathBuf>> {
     let (tx, rx) = mpsc::channel();
     let ctx = ctx.clone();
     std::thread::spawn(move || {

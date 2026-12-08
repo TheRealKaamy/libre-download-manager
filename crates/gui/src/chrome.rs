@@ -836,10 +836,7 @@ impl RdmApp {
                             )
                             .on_hover_text("Total speed limit. Click to change it.");
                         if r.clicked() {
-                            self.open_options();
-                            if let Some(o) = self.options_win.as_mut() {
-                                o.page = crate::options_win::LIMITS_PAGE;
-                            }
+                            self.open_options(Some(crate::options_win::LIMITS_PAGE));
                         }
                     }
                     if self.store.offline {
@@ -1099,12 +1096,17 @@ pub(crate) fn title_bar(ui: &mut Ui, style: TitleStyle, title: &str) {
 impl RdmApp {
     /// The debug title bar as a top panel of the current viewport.
     pub(crate) fn fake_title_panel(&self, ui: &mut Ui, id: &str, title: &str) {
-        let Some(style) = self.fake_titlebar else {
-            return;
-        };
-        egui::Panel::top(egui::Id::new(("fake-title", id)))
-            .exact_size(style.height())
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| title_bar(ui, style, title));
+        fake_title_panel(self.frames.titlebar, ui, id, title);
     }
+}
+
+/// The debug title bar across the top of a window (see `Frames::titlebar`).
+pub(crate) fn fake_title_panel(style: Option<TitleStyle>, ui: &mut Ui, id: &str, title: &str) {
+    let Some(style) = style else {
+        return;
+    };
+    egui::Panel::top(egui::Id::new(("fake-title", id)))
+        .exact_size(style.height())
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| title_bar(ui, style, title));
 }
