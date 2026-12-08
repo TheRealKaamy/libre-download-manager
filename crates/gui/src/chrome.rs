@@ -227,6 +227,7 @@ impl RdmApp {
             });
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn menus(&mut self, ui: &mut Ui) {
         use menu::{Lead, item};
         let sel = !self.sel.is_empty();
@@ -763,6 +764,7 @@ impl RdmApp {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     pub(crate) fn status_bar(&mut self, ui: &mut Ui) {
         let pal = theme::palette(ui.ctx());
         egui::Panel::bottom("status")
@@ -955,6 +957,7 @@ impl TitleStyle {
 }
 
 /// Draw the title bar across the top of `ui` (a whole viewport).
+#[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
 pub(crate) fn title_bar(ui: &mut Ui, style: TitleStyle, title: &str) {
     let pal = theme::palette(ui.ctx());
     let h = style.height();
@@ -1050,12 +1053,12 @@ pub(crate) fn title_bar(ui: &mut Ui, style: TitleStyle, title: &str) {
                 let c = pos2(rect.right() - 20.0 - 32.0 * (2 - i) as f32, rect.center().y);
                 let r = egui::Rect::from_center_size(c, vec2(24.0, 24.0));
                 let resp = ui.interact(r, ui.id().with(("tb", i)), Sense::click());
-                let fill = if resp.hovered() {
+                let bg = if resp.hovered() {
                     pal.button_hover
                 } else {
                     pal.button
                 };
-                ui.painter().circle_filled(c, 12.0, fill);
+                ui.painter().circle_filled(c, 12.0, bg);
                 let g = galley(ui.painter(), glyph, theme::font(12.0), fg, 24.0);
                 ui.painter().galley(c - g.size() / 2.0, g, fg);
                 if resp.on_hover_text(name).clicked() {

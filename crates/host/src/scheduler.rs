@@ -187,7 +187,7 @@ mod tests {
     }
 
     fn json(s: &Schedule) -> Option<String> {
-        Some(serde_json::to_string(s).unwrap())
+        serde_json::to_string(s).ok()
     }
 
     #[test]
@@ -199,7 +199,7 @@ mod tests {
         let q = vec![(1, json(&s), false)];
         let mut t = Timers::default();
         let (f, sleep) = check(&mut t, &q, &at(1, 59));
-        assert!(f.is_empty());
+        assert_eq!(f, Vec::<Fire>::new());
         assert_eq!(sleep, Duration::from_secs(30), "capped");
         assert_eq!(t.next_for(1), Some(&at(2, 0)));
         let (f, _) = check(&mut t, &q, &at(2, 0));
@@ -229,7 +229,7 @@ mod tests {
         let mut t = Timers::default();
         check(&mut t, &q, &at(1, 0));
         let q2 = vec![(1, json(&s), false)];
-        assert!(check(&mut t, &q2, &at(2, 30)).0.is_empty());
+        assert_eq!(check(&mut t, &q2, &at(2, 30)).0, Vec::<Fire>::new());
         assert_eq!(t.next_for(1), Some(&at(3, 0)));
     }
 
@@ -241,10 +241,9 @@ mod tests {
         };
         let mut t = Timers::default();
         check(&mut t, &[(1, json(&s), true)], &at(1, 0));
-        assert!(
-            check(&mut t, &[(1, json(&s), true)], &at(2, 0))
-                .0
-                .is_empty()
+        assert_eq!(
+            check(&mut t, &[(1, json(&s), true)], &at(2, 0)).0,
+            Vec::<Fire>::new()
         );
         check(&mut t, &[(1, None, false)], &at(2, 1));
         assert_eq!(t.next_for(1), None);
@@ -266,7 +265,7 @@ mod tests {
         );
         let q = vec![(1, json(&s), false)];
         let (f, sleep) = check(&mut t, &q, &at(2, 29));
-        assert!(f.is_empty());
+        assert_eq!(f, Vec::<Fire>::new());
         assert_eq!(sleep, Duration::from_secs(30));
         let (f, _) = check(&mut t, &q, &at(2, 30));
         assert_eq!(f, vec![Fire::Sync(1, at(2, 0))]);

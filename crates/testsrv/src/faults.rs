@@ -160,7 +160,7 @@ faults! {
     cr_total: u64,
     /// Bump the content version on the key's N-th request.
     version_after: u64,
-    /// ETag flavor (default strong).
+    /// `ETag` flavor (default strong).
     etag: EtagMode,
     /// Send `Last-Modified` (default true).
     lm: bool,
@@ -311,6 +311,7 @@ impl Script {
     }
 
     /// Apply `faults` to request number `n` only.
+    #[must_use]
     pub fn on_nth(mut self, n: u64, faults: Faults) -> Self {
         self.rules.push(Rule {
             nth: Some(n),
@@ -321,6 +322,7 @@ impl Script {
     }
 
     /// Apply `faults` to request `n` and every later one.
+    #[must_use]
     pub fn from(mut self, n: u64, faults: Faults) -> Self {
         self.rules.push(Rule {
             from: Some(n),
@@ -331,6 +333,7 @@ impl Script {
     }
 
     /// Apply `faults` to every k-th request.
+    #[must_use]
     pub fn every(mut self, k: u64, faults: Faults) -> Self {
         self.rules.push(Rule {
             every: Some(k),
@@ -341,6 +344,7 @@ impl Script {
     }
 
     /// Apply `faults` to all requests.
+    #[must_use]
     pub fn always(mut self, faults: Faults) -> Self {
         self.rules.push(Rule {
             faults,

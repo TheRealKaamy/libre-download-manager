@@ -173,10 +173,9 @@ impl RdmApp {
             Some(OnDone::ShowWindow) => self.show_complete(id),
             Some(OnDone::OpenFile) => self.act(Action::Open(id)),
             Some(OnDone::OpenFolder) => self.act(Action::OpenFolder(id)),
-            Some(OnDone::Nothing) => {}
             // No window: the setting decides; never for queue runs.
             None if self.flow.complete && !by_queue => self.show_complete(id),
-            None => {}
+            Some(OnDone::Nothing) | None => {}
         }
     }
 
@@ -227,11 +226,12 @@ impl RdmApp {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     pub(crate) fn progress_dialog(
         &mut self,
         ctx: &egui::Context,
         inline: &mut Option<&mut Ui>,
-        w: ProgressWin,
+        w: &ProgressWin,
     ) {
         // The item may not have arrived yet (the Add reply can beat its event);
         // the window goes away on ItemRemoved.
@@ -432,7 +432,7 @@ impl RdmApp {
                     0 => disk_map(
                         &mut page,
                         total,
-                        &detail,
+                        detail.as_ref(),
                         p.as_ref().map(|p| p.spans.as_slice()),
                         if finished { done } else { it.done },
                         bar_state(s),
@@ -511,7 +511,7 @@ impl RdmApp {
             }
             if close {
                 app.progress_wins.retain(|x| x.id != w.id);
-            } else if next != w
+            } else if next != *w
                 && let Some(x) = app.progress_wins.iter_mut().find(|x| x.id == w.id)
             {
                 *x = next;
@@ -656,6 +656,10 @@ fn header(ui: &mut Ui, name: &str, url: &str) {
 }
 
 /// Speed limit page. Returns a new limit to apply (`Some(None)` turns it off).
+#[expect(
+    clippy::option_option,
+    reason = "None: no change; Some(None): the limit was turned off"
+)]
 fn speed_limit_page(
     ui: &mut Ui,
     w: &mut ProgressWin,
@@ -741,6 +745,10 @@ fn speed_limit_page(
 /// The *When done* page: what this window does with the file, and what the
 /// computer does (kept by the host, so it applies with the window closed too).
 /// Returns a new computer action when the user picked one.
+#[expect(
+    clippy::option_option,
+    reason = "None: nothing picked; Some(None): the user picked doing nothing"
+)]
 fn when_done(
     ui: &mut Ui,
     on_done: &mut OnDone,
@@ -784,7 +792,7 @@ fn when_done(
 fn disk_map(
     ui: &mut Ui,
     total: Option<u64>,
-    detail: &Option<DetailView>,
+    detail: Option<&DetailView>,
     live_spans: Option<&[Span]>,
     done: u64,
     state: BarState,

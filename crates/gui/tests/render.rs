@@ -260,6 +260,7 @@ fn type_url(h: &mut Harness<'_, RdmApp>, url: &str) {
 const TALK: &str = "https://media.example.com/files/conference-talk-2026-keynote.mp4";
 
 /// Dialog scenes: run with the main window, then shrink to the dialog's window size.
+#[expect(clippy::too_many_lines, reason = "a table of render scenes")]
 fn dialog_scenes() -> Vec<(&'static str, Scene)> {
     vec![
         ("dlg-add-url", |h| type_url(h, TALK)),

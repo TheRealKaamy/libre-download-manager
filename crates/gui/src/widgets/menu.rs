@@ -63,7 +63,6 @@ fn paint_item(
     let cy = rect.center().y;
     let ix = rect.left() + theme::SP2 + 2.0;
     match lead {
-        Lead::None => {}
         Lead::Icon(g) => {
             let gg = galley(&painter, g, theme::font(theme::ICON_SM), dim, ICON_COL);
             painter.galley(pos2(ix, cy - gg.size().y / 2.0), gg, dim);
@@ -81,7 +80,7 @@ fn paint_item(
         Lead::Radio(true) => {
             painter.circle_filled(pos2(ix + theme::ICON_SM / 2.0, cy), 3.5, pal.accent_b);
         }
-        Lead::Check(false) | Lead::Radio(false) => {}
+        Lead::None | Lead::Check(false) | Lead::Radio(false) => {}
     }
     let lx = rect.left() + theme::SP2 + 2.0 + ICON_COL;
     let lg = galley(

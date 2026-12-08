@@ -73,52 +73,61 @@ impl Default for Builder {
 
 impl Builder {
     /// Address to bind (default 127.0.0.1).
+    #[must_use]
     pub fn bind(mut self, ip: IpAddr) -> Self {
         self.bind = ip;
         self
     }
 
     /// Number of HTTP listeners ("edges") sharing one resource registry.
+    #[must_use]
     pub fn edges(mut self, n: usize) -> Self {
         self.edges = n.max(1);
         self
     }
 
     /// Port of edge 0 (0 = ephemeral). Edge i uses `port + i` when non-zero.
+    #[must_use]
     pub fn http_port(mut self, port: u16) -> Self {
         self.http_port = port;
         self
     }
 
     /// Enable the HTTPS listener (self-signed certificate, ALPN h2 + http/1.1).
+    #[must_use]
     pub fn tls(mut self, on: bool) -> Self {
         self.tls = on;
         self
     }
 
+    #[must_use]
     pub fn tls_port(mut self, port: u16) -> Self {
         self.tls_port = port;
         self
     }
 
     /// Delay before each TLS handshake (also settable at runtime).
+    #[must_use]
     pub fn tls_handshake_delay_ms(mut self, ms: u64) -> Self {
         self.tls_delay_ms = ms;
         self
     }
 
     /// Enable the FTP listener with default options.
+    #[must_use]
     pub fn ftp(mut self, on: bool) -> Self {
         self.ftp = on.then(FtpOptions::default);
         self
     }
 
     /// Enable the FTP listener with the given options.
+    #[must_use]
     pub fn ftp_options(mut self, opts: FtpOptions) -> Self {
         self.ftp = Some(opts);
         self
     }
 
+    #[must_use]
     pub fn ftp_port(mut self, port: u16) -> Self {
         self.ftp_port = port;
         self

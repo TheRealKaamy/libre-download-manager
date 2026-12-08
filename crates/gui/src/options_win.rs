@@ -472,6 +472,7 @@ impl RdmApp {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn downloads_page(
         &mut self,
         ui: &mut Ui,
@@ -670,7 +671,7 @@ impl RdmApp {
             let cur = self.store.info.as_ref().map(|i| i.default_dir.clone());
             if !dir.is_empty() && cur.as_deref() != Some(dir.as_str()) {
                 if let Some(i) = self.store.info.as_mut() {
-                    i.default_dir = dir.clone();
+                    i.default_dir.clone_from(&dir);
                 }
                 self.set(DEFAULT_DIR_KEY, serde_json::json!(dir));
             }
@@ -763,6 +764,7 @@ impl RdmApp {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn browsers_page(&mut self, ui: &mut Ui) {
         let pal = theme::palette(ui.ctx());
         let Some(o) = self.options_win.as_mut() else {
@@ -872,6 +874,7 @@ impl RdmApp {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn limits_page(&mut self, ui: &mut Ui) {
         let pal = theme::palette(ui.ctx());
         let Some(o) = self.options_win.as_mut() else {

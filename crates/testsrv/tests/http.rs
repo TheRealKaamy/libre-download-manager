@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use common::{connect, get};
 use rdm_testsrv::content::{self, base64};
 use rdm_testsrv::{EdgeConfig, Faults, Script, TestServer, last_modified_for};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
 async fn full_get_and_identity() {
@@ -337,7 +338,6 @@ async fn scripts_via_api_and_http_admin() {
     let body = r#"[{"from":2,"faults":{"drop_after":5}}]"#;
     let s = tokio::net::TcpStream::connect(a).await.unwrap();
     let mut io = s;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let req = format!(
         "POST /_admin/script/sc2 HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()

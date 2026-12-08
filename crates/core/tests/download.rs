@@ -1,6 +1,6 @@
 //! Engine tests against testsrv.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -82,13 +82,13 @@ struct Run {
     view: DownloadView,
 }
 
-async fn get(url: &str, dir: &PathBuf, pol: Policy, journal: Arc<dyn Journal>) -> Run {
+async fn get(url: &str, dir: &Path, pol: Policy, journal: Arc<dyn Journal>) -> Run {
     get_with(url, dir, pol, journal, None, None).await
 }
 
 async fn get_with(
     url: &str,
-    dir: &PathBuf,
+    dir: &Path,
     pol: Policy,
     journal: Arc<dyn Journal>,
     stop_after: Option<Duration>,
@@ -96,9 +96,9 @@ async fn get_with(
 ) -> Run {
     let url = Url::parse(url).unwrap();
     let req = DownloadRequest {
-        key: format!("{dir:?}|{url}"),
+        key: format!("{}|{url}", dir.display()),
         url,
-        dest_dir: dir.clone(),
+        dest_dir: dir.to_path_buf(),
         file_name: None,
         headers: vec![],
         // The algorithm goes by the digest's length (MD5, SHA-1, SHA-256, SHA-512).
@@ -772,7 +772,7 @@ async fn check_remote_detects_changes() {
     let url = srv.url("/file/sy.bin?size=1MiB");
     let r = get(&url, &dir, policy(), j.clone()).await;
     completed(&r);
-    let key = format!("{dir:?}|{url}");
+    let key = format!("{}|{url}", dir.display());
     let known = j.load(&key).unwrap().unwrap().identity;
     let u = Url::parse(&url).unwrap();
     assert_eq!(
@@ -855,7 +855,7 @@ async fn crash_after_journal_before_part_file_starts_clean() {
     let url = srv.url("/file/ce.bin?size=1MiB&seed=9");
     // Killed between the commit and the file's creation: record, no file.
     j.commit(&early_record(
-        &format!("{dir:?}|{url}"),
+        &format!("{}|{url}", dir.display()),
         &url,
         &dir,
         "ce.bin",
@@ -879,7 +879,13 @@ async fn crash_right_after_part_file_creation_resumes_into_it() {
     let dir = tmpdir("crash-created");
     let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
     let url = srv.url("/file/cc.bin?size=1MiB&seed=10");
-    let rec = early_record(&format!("{dir:?}|{url}"), &url, &dir, "cc.bin", 1 << 20);
+    let rec = early_record(
+        &format!("{}|{url}", dir.display()),
+        &url,
+        &dir,
+        "cc.bin",
+        1 << 20,
+    );
     drop(rdm_core::storage::PartFile::create(&rec.part_path, Some(1 << 20)).unwrap());
     j.commit(&rec).unwrap();
     let r = get(&url, &dir, policy(), j).await;
@@ -902,7 +908,13 @@ async fn a_fully_saved_download_finishes_even_if_the_server_cant_resume() {
     let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
     let url = srv.url("/file/fn.bin?size=1MiB&seed=12&no_range=1");
     let size = 1u64 << 20;
-    let mut rec = early_record(&format!("{dir:?}|{url}"), &url, &dir, "fn.bin", size);
+    let mut rec = early_record(
+        &format!("{}|{url}", dir.display()),
+        &url,
+        &dir,
+        "fn.bin",
+        size,
+    );
     rec.resumable = false;
     rec.segments[0].mark = size;
     let part = rdm_core::storage::PartFile::create(&rec.part_path, Some(size)).unwrap();

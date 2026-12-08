@@ -91,6 +91,7 @@ enum DataTarget {
     Active(SocketAddr),
 }
 
+#[expect(clippy::too_many_lines, reason = "split in pass 3 (testsrv routes)")]
 async fn session(stream: TcpStream, conn_id: u64, st: Arc<State>) -> io::Result<()> {
     let local_ip = stream.local_addr()?.ip();
     let (rd, mut w) = stream.into_split();

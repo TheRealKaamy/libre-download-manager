@@ -292,6 +292,10 @@ fn parse_resolve(s: &str) -> anyhow::Result<((String, u16), SocketAddr)> {
     ))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "goes away in pass 5 (CLI as a client)"
+)]
 async fn get(a: GetArgs) -> anyhow::Result<ExitCode> {
     let url = Url::parse(&a.url).with_context(|| format!("invalid URL {:?}", a.url))?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -512,6 +516,10 @@ fn queue_row(
         .with_context(|| format!("no queue named {name:?} (see `rdm-cli queue list`)"))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "goes away in pass 5 (CLI as a client)"
+)]
 async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
     use rdm_catalog::queues::NewItem;
     match q {
@@ -611,7 +619,7 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
             let mut sch: rdm_sched::schedule::Schedule = match (&row.schedule_json, clear_schedule)
             {
                 (Some(j), false) => serde_json::from_str(j)?,
-                _ => Default::default(),
+                _ => rdm_sched::schedule::Schedule::default(),
             };
             if let Some(t) = start {
                 let d = days
@@ -627,7 +635,7 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
             if let Some(m) = sync_every {
                 sch.sync_every = (m > 0).then(|| jiff::SignedDuration::from_mins(m));
             }
-            row.schedule_json = (sch != Default::default())
+            row.schedule_json = (sch != rdm_sched::schedule::Schedule::default())
                 .then(|| serde_json::to_string(&sch))
                 .transpose()?;
             c.update_queue(&row)?;

@@ -576,16 +576,16 @@ fn queue_runs_get_no_complete_window() {
 
 #[test]
 fn properties_save_only_what_changed() {
-    let (mut h, f) = harness(three());
-    h.get_by_label("a.zip").click_secondary();
-    h.run();
-    h.get_by_label("Properties...").click();
-    h.run();
     fn field<'a>(h: &'a Harness<'_, RdmApp>) -> egui_kittest::Node<'a> {
         h.query_all_by_label("Description")
             .find(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput)
             .expect("description field")
     }
+    let (mut h, f) = harness(three());
+    h.get_by_label("a.zip").click_secondary();
+    h.run();
+    h.get_by_label("Properties...").click();
+    h.run();
     field(&h).click();
     h.run();
     field(&h).type_text("lecture slides");

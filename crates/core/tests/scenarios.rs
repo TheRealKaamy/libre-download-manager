@@ -11,6 +11,7 @@ use rdm_core::alloc::AllocConfig;
 use rdm_core::download::{self, DownloadError, DownloadRequest, DownloadView, Outcome, Policy};
 use rdm_core::journal::{Journal, MemJournal};
 use rdm_testsrv::{Faults, Script, TestServer, content};
+use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use url::Url;
 
@@ -94,7 +95,7 @@ struct Run {
 async fn get(url: &str, dir: &std::path::Path, pol: Policy, journal: Arc<dyn Journal>) -> Run {
     let url = Url::parse(url).unwrap();
     let req = DownloadRequest {
-        key: format!("{dir:?}|{url}"),
+        key: format!("{}|{url}", dir.display()),
         url,
         dest_dir: dir.to_path_buf(),
         file_name: None,
@@ -132,7 +133,6 @@ fn assert_content(r: &Run, size: u64, seed: u64) {
     };
     assert_eq!(c.bytes, size);
     let data = std::fs::read(&c.path).unwrap();
-    use sha2::{Digest, Sha256};
     let got: [u8; 32] = Sha256::digest(&data).into();
     assert_eq!(got, content::sha256(size, seed, 0), "content mismatch");
 }

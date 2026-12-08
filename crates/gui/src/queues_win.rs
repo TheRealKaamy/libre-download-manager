@@ -3,6 +3,8 @@
 //! shown before the
 //! host confirms it, so controls never jump back.
 
+use std::fmt::Write as _;
+
 use egui::{Align, Key, Layout, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use jiff::civil::{Date, Time};
@@ -152,12 +154,13 @@ pub(crate) fn when_done_tip(armed: Option<crate::store::Armed>, here: Holder) ->
          Only one download or queue can have this at a time.",
     );
     if let Some(a) = armed.filter(|a| a.holder != here) {
-        t.push_str(&format!(
+        let _ = write!(
+            t,
             "\n\nRight now it is set to {} after {}. If you choose something here, \
              it moves here.",
             fmt::when_done(a.action),
             a.what
-        ));
+        );
     }
     t
 }
@@ -232,7 +235,7 @@ impl RdmApp {
                 q.retry_cap = r;
             }
             if let Some(s) = &patch.schedule {
-                q.schedule = s.clone();
+                q.schedule.clone_from(s);
             }
             if let Some(a) = &patch.actions {
                 q.actions = a.clone();
@@ -257,6 +260,7 @@ impl RdmApp {
         );
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     pub(crate) fn queues_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
         let mut spec = Spec::new("queues", "Queues and scheduler", size::QUEUES);
         spec.resizable = true;
@@ -437,6 +441,7 @@ impl RdmApp {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn schedule_page(&mut self, ui: &mut Ui, q: &QueueView) {
         let pal = theme::palette(ui.ctx());
         let mut s = schedule_of(q);
@@ -594,6 +599,7 @@ impl RdmApp {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn files_page(&mut self, ui: &mut Ui, q: &QueueView) {
         let pal = theme::palette(ui.ctx());
         let Some(w) = self.queues_win.as_mut() else {
@@ -766,7 +772,7 @@ impl RdmApp {
             let mut order = q.items.clone();
             order.swap(p, to);
             if let Some(x) = self.store.queues.iter_mut().find(|x| x.id == q.id) {
-                x.items = order.clone();
+                x.items.clone_from(&order);
             }
             self.request(
                 Request::SetQueueOrder {
@@ -790,6 +796,7 @@ impl RdmApp {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn settings_page(&mut self, ui: &mut Ui, q: &QueueView) {
         let pal = theme::palette(ui.ctx());
         ui.spacing_mut().item_spacing.y = theme::SP2;
@@ -802,7 +809,7 @@ impl RdmApp {
         } else {
             if w.name_for != Some(q.id) {
                 w.name_for = Some(q.id);
-                w.name = q.name.clone();
+                w.name.clone_from(&q.name);
             }
             let r = controls::field_row(
                 ui,

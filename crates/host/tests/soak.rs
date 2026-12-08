@@ -27,6 +27,7 @@ use rdm_ipc::api::{
     AddOutcome, AddRequest, Event, GlobalLimit, ItemId, ItemStatus, Reply, Request,
 };
 use rdm_testsrv::{Faults, Script, TestServer, content};
+use sha2::{Digest, Sha256};
 
 /// Small, fast, good-enough randomness (xorshift64*), seeded per run.
 struct Rng(u64);
@@ -133,6 +134,10 @@ fn faults_for(rng: &mut Rng, name: &str, srv: &TestServer) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "minutes long; run with `just soak`"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one long scenario that reads top to bottom"
+)]
 async fn soak() {
     let secs: u64 = std::env::var("RDM_SOAK_SECS")
         .ok()
@@ -247,7 +252,6 @@ async fn soak() {
                     };
                     let path = PathBuf::from(v.path.unwrap_or_default());
                     let data = std::fs::read(&path).unwrap_or_default();
-                    use sha2::{Digest, Sha256};
                     let got: [u8; 32] = Sha256::digest(&data).into();
                     if data.len() as u64 != l.size || got != content::sha256(l.size, l.seed, 0) {
                         failures.push(format!(

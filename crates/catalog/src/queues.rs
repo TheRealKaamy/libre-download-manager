@@ -740,7 +740,7 @@ mod tests {
         let a = c.add_item(&new_item(1), "ka").unwrap();
         let b = c.add_item(&new_item(2), "kb").unwrap();
         assert_eq!(c.add_batch(&[9999], "{}").unwrap(), None);
-        assert!(c.batches().unwrap().is_empty());
+        assert_eq!(c.batches().unwrap(), Vec::<Batch>::new());
         let id = c
             .add_batch(&[b, 9999, a, b], r#""open_folder""#)
             .unwrap()
@@ -757,7 +757,7 @@ mod tests {
         c.remove_item(b).unwrap();
         assert_eq!(c.batches().unwrap()[0].items, [a]);
         c.remove_item(a).unwrap();
-        assert!(c.batches().unwrap().is_empty());
+        assert_eq!(c.batches().unwrap(), Vec::<Batch>::new());
         assert!(!c.remove_batch(id).unwrap());
         let c2 = c.add_item(&new_item(3), "kc").unwrap();
         let id2 = c.add_batch(&[c2], "x").unwrap().unwrap();

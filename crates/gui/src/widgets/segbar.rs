@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn paints_without_panicking_on_edge_inputs() {
         let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(Default::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter().clone();
             let r = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(200.0, 8.0));
             let spans = [

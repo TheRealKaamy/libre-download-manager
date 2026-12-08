@@ -489,10 +489,10 @@ impl RdmApp {
         if self.new_address.is_some() {
             self.new_address_dialog(ctx, &mut inline);
         }
-        for w in self.complete_wins.clone().into_iter().rev() {
+        for w in self.complete_wins.clone().iter().rev() {
             self.complete_dialog(ctx, &mut inline, w);
         }
-        for w in self.progress_wins.clone().into_iter().rev() {
+        for w in self.progress_wins.clone().iter().rev() {
             self.progress_dialog(ctx, &mut inline, w);
         }
         // Last, so it is drawn on top (inline) and rises above the others.
@@ -511,6 +511,7 @@ impl RdmApp {
 
     // -- Add URL -------------------------------------------------------------------
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn add_url_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
         let spec = Spec::new("add-url", "Add a download", size::ADD_URL);
         self.window(ctx, inline, spec, |app, ui| {
@@ -706,6 +707,7 @@ impl RdmApp {
 
     // -- File Info -----------------------------------------------------------------
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn file_info_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
         let spec = Spec::new("file-info", "Download file info", size::FILE_INFO);
         let queues: Vec<(QueueId, String)> = self
@@ -1226,7 +1228,7 @@ impl RdmApp {
         &mut self,
         ctx: &egui::Context,
         inline: &mut Option<&mut Ui>,
-        w: CompleteWin,
+        w: &CompleteWin,
     ) {
         let Some(it) = self.store.items.get(&w.id).cloned() else {
             self.complete_wins.retain(|x| x.id != w.id);
@@ -1310,6 +1312,7 @@ impl RdmApp {
         });
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn properties_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
         let Some(id) = self.properties.as_ref().map(|p| p.id) else {
             return;

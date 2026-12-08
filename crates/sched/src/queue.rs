@@ -323,9 +323,12 @@ mod tests {
         let t = Instant::now();
         let mut r = runner(1, 1);
         r.start(t);
-        assert!(r.on_finished(1, ItemOutcome::Transient, t).is_empty());
+        assert_eq!(
+            r.on_finished(1, ItemOutcome::Transient, t),
+            Vec::<Command>::new()
+        );
         assert_eq!(r.next_wakeup(), Some(t + LONE_RETRY));
-        assert!(r.tick(t + Duration::from_secs(29)).is_empty());
+        assert_eq!(r.tick(t + Duration::from_secs(29)), Vec::<Command>::new());
         assert_eq!(r.tick(t + LONE_RETRY), vec![Command::Start(1)]);
     }
 
@@ -356,8 +359,11 @@ mod tests {
         assert_eq!(cmds, vec![Command::Pause(1), Command::Pause(2)]);
         assert!(!r.is_running());
         // Late completion events after a stop don't start anything or finish the queue.
-        assert!(r.on_finished(1, ItemOutcome::Paused, t).is_empty());
-        assert!(r.tick(t).is_empty());
+        assert_eq!(
+            r.on_finished(1, ItemOutcome::Paused, t),
+            Vec::<Command>::new()
+        );
+        assert_eq!(r.tick(t), Vec::<Command>::new());
     }
 
     #[test]
@@ -365,7 +371,10 @@ mod tests {
         let t = Instant::now();
         let mut r = runner(2, 2);
         r.start(t);
-        assert!(r.on_finished(1, ItemOutcome::Completed, t).is_empty());
+        assert_eq!(
+            r.on_finished(1, ItemOutcome::Completed, t),
+            Vec::<Command>::new()
+        );
         assert_eq!(
             r.on_finished(2, ItemOutcome::Completed, t),
             vec![Command::Finished { run_actions: true }]

@@ -330,7 +330,11 @@ mod tests {
         assert_eq!(c.on_disk, 600);
         assert_eq!(c.buffered, 150);
         assert_eq!(c.remaining, 250);
-        assert!(cells[..5].iter().all(|x| x.on_disk == 1.0));
+        assert!(
+            cells[..5]
+                .iter()
+                .all(|x| (x.on_disk - 1.0).abs() < f32::EPSILON)
+        );
         assert_eq!(cells[6].on_disk, 0.0);
         assert_eq!(cells[6].received, 1.0, "600..700 received, not on disk");
         assert!(cells[7].head && !cells[6].head);

@@ -8,6 +8,8 @@ use rdm_model::num;
 /// base line, accent-colored while downloading, grey when idle. ARGB32, big-endian
 /// (the `StatusNotifierItem` pixmap format), `size` by `size` pixels.
 pub fn argb(size: u32, active: bool) -> Vec<u8> {
+    // 4x4 supersampling for smooth edges.
+    const N: u32 = 4;
     let (r, g, b) = if active {
         (0x3a, 0x6e, 0xf0)
     } else {
@@ -15,8 +17,6 @@ pub fn argb(size: u32, active: bool) -> Vec<u8> {
     };
     let s = size as f32;
     let mut out = Vec::with_capacity((size * size * 4) as usize);
-    // 4x4 supersampling for smooth edges.
-    const N: u32 = 4;
     for y in 0..size {
         for x in 0..size {
             let (mut disc, mut glyph) = (0u32, 0u32);

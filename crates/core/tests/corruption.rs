@@ -121,7 +121,7 @@ async fn run(
 ) -> Result<Outcome, DownloadError> {
     let url = Url::parse(url).unwrap();
     let req = DownloadRequest {
-        key: format!("{dir:?}|{url}"),
+        key: format!("{}|{url}", dir.display()),
         url,
         dest_dir: dir.to_path_buf(),
         file_name: None,
@@ -139,11 +139,13 @@ async fn run(
         std::mem::forget(stx);
     }
     let task = tokio::spawn(download::run(req, pol, journal, ptx, srx));
-    match tokio::time::timeout(Duration::from_secs(90), task).await {
-        Err(_) => panic!("download hung for 90 s"),
-        Ok(Err(e)) if e.is_panic() => panic!("the engine panicked: {e}"),
-        Ok(Err(e)) => panic!("download task failed: {e}"),
-        Ok(Ok(r)) => r,
+    let joined = tokio::time::timeout(Duration::from_secs(90), task)
+        .await
+        .expect("download hung for 90 s");
+    match joined {
+        Err(e) if e.is_panic() => panic!("the engine panicked: {e}"),
+        Err(e) => panic!("download task failed: {e}"),
+        Ok(r) => r,
     }
 }
 
@@ -412,6 +414,10 @@ struct Case {
     bump_during: Option<Duration>,
 }
 
+#[expect(
+    clippy::same_functions_in_if_condition,
+    reason = "each chance() call draws a new random number"
+)]
 fn make_case(r: &mut Rng, seed: u64) -> Case {
     let size = r.pick(&[
         1,
@@ -514,6 +520,10 @@ fn script(r: &mut Rng) -> Script {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one long scenario that reads top to bottom"
+)]
 async fn random_faults_never_complete_a_wrong_file() {
     let cases: u64 = std::env::var("RDM_FUZZ_CASES")
         .ok()

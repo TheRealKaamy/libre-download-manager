@@ -568,6 +568,7 @@ impl Host {
 
     // -- requests ----------------------------------------------------------------
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 3 (host services)")]
     pub async fn handle(self: &Arc<Self>, req: Request) -> ApiResult<Reply> {
         match req {
             Request::Hello { .. } => Ok(Reply::Hello(self.info())),
@@ -585,9 +586,9 @@ impl Host {
                 );
                 self.probe(&url, headers).await.map(Reply::Probed)
             }
-            Request::Capture(c) => self.capture(c).await,
+            Request::Capture(c) => self.capture(c),
             Request::TakeCaptures => Ok(Reply::Captures(self.take_captures())),
-            Request::CaptureLinks(b) => self.capture_links(b),
+            Request::CaptureLinks(b) => Ok(self.capture_links(b)),
             Request::TakeLinkBatches => Ok(Reply::LinkBatches(self.take_link_batches())),
             Request::Browsers => Ok(Reply::Browsers(self.browsers())),
             Request::Diagnostics => Ok(Reply::Diagnostics(self.diagnostics())),
@@ -816,7 +817,7 @@ impl Host {
                 Ok(Reply::Ok)
             }
             Request::SetGroupAction { ids, action } => {
-                self.set_group_action(ids, action).map(|()| Reply::Ok)
+                self.set_group_action(&ids, &action).map(|()| Reply::Ok)
             }
             Request::SetWhenDone { id, action } => {
                 self.set_when_done(id, action).map(|()| Reply::Ok)
@@ -905,6 +906,7 @@ impl Host {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 3 (host services)")]
     pub(crate) fn add(self: &Arc<Self>, r: AddRequest) -> ApiResult<AddOutcome> {
         let url = parse_url(&r.url)?;
         let file_name = r

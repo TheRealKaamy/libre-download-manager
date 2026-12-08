@@ -196,6 +196,7 @@ pub fn spin(
 }
 
 /// [`spin`] with a custom height (native dialogs use push-button height).
+#[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
 pub fn spin_h(
     ui: &mut Ui,
     id: Id,

@@ -830,7 +830,7 @@ mod tests {
             new_rate: Some(6.0e6),
             latency: 0.05,
         };
-        let mut pos: std::collections::HashMap<WorkerId, (SegId, u64)> = Default::default();
+        let mut pos: HashMap<WorkerId, (SegId, u64)> = HashMap::new();
         t.assign_probe(1);
         pos.insert(1, (1, 0));
         let mut steps = 0u64;

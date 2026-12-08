@@ -4,6 +4,7 @@
 //! - `bench`: speed benchmark against curl and aria2c, on loopback
 //! - `icons`: app icon files for packaging (`packaging/icons/`)
 
+use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -347,6 +348,7 @@ struct Row {
     ok: bool,
 }
 
+#[expect(clippy::too_many_lines, reason = "split in pass 6")]
 async fn bench(args: &[String]) -> anyhow::Result<()> {
     if flag(args, "--help") {
         eprintln!(
@@ -523,8 +525,9 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
          | scenario | tool | seconds | MiB/s | TCP connections | over-fetch (B) | sha256 |\n|---|---|---:|---:|---:|---:|---|\n"
     );
     for r in &rows {
-        md.push_str(&format!(
-            "| {} | {} | {:.2} | {:.1} | {} | {} | {} |\n",
+        let _ = writeln!(
+            md,
+            "| {} | {} | {:.2} | {:.1} | {} | {} | {} |",
             r.scenario,
             r.tool,
             r.secs,
@@ -532,7 +535,7 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
             r.connections,
             r.overfetch,
             if r.ok { "ok" } else { "FAIL" }
-        ));
+        );
     }
     let json: Vec<_> = rows
         .iter()

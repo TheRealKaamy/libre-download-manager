@@ -10,6 +10,7 @@ use rdm_core::journal::MemJournal;
 use rdm_core::proto::DigestOrigin;
 use rdm_core::storage::remove_tree_within;
 use rdm_testsrv::{TestServer, content};
+use sha2::Digest;
 use tokio::sync::watch;
 use url::Url;
 
@@ -65,7 +66,7 @@ fn cleanup(d: &Path) {
 async fn get(url: &str, dir: &Path, pol: Policy) -> Result<Outcome, DownloadError> {
     let url = Url::parse(url).unwrap();
     let req = DownloadRequest {
-        key: format!("{dir:?}|{url}"),
+        key: format!("{}|{url}", dir.display()),
         url,
         dest_dir: dir.to_path_buf(),
         file_name: None,
@@ -116,7 +117,6 @@ async fn every_header_form_is_checked_and_a_wrong_one_refused() {
             Ok(Outcome::Completed(c)) => {
                 assert!(c.verified, "{form}");
                 let data = std::fs::read(&c.path).unwrap();
-                use sha2::Digest;
                 let got: [u8; 32] = sha2::Sha256::digest(&data).into();
                 assert_eq!(got, content::sha256(size, i as u64, 0));
             }

@@ -98,7 +98,7 @@ fn backend_order() -> Vec<Backends> {
 }
 
 /// Run a GUI session until the main window closes.
-pub fn run(client: Box<dyn Client>, gui: GuiOptions) -> Result<(), String> {
+pub fn run(client: Box<dyn Client>, gui: &GuiOptions) -> Result<(), String> {
     let fake = gui.fake_titlebar.or_else(|| {
         std::env::var("RDM_TITLEBAR")
             .ok()
@@ -113,7 +113,7 @@ pub fn run(client: Box<dyn Client>, gui: GuiOptions) -> Result<(), String> {
         if slot.borrow().is_none() {
             break;
         }
-        match session(slot.clone(), &gui, fake, backends) {
+        match session(slot.clone(), gui, fake, backends) {
             Ok(()) => return Ok(()),
             Err(eframe::Error::Wgpu(e)) if slot.borrow().is_some() => {
                 tracing::warn!(?backends, %e, "graphics API unavailable; trying the next one");

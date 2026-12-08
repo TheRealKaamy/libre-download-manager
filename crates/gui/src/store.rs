@@ -298,7 +298,7 @@ impl Store {
                 self.dirty = true;
             }
             Event::CategoriesChanged(c) => {
-                self.categories = c.clone();
+                self.categories.clone_from(c);
                 self.dirty = true;
             }
             Event::Resync => return true,

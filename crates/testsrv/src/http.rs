@@ -1,6 +1,7 @@
 //! HTTP(S) service: resources, faults, redirects, signed URLs, admin API.
 
 use std::convert::Infallible;
+use std::fmt::Write as _;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -277,6 +278,7 @@ async fn serve(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines, reason = "split in pass 3 (testsrv routes)")]
 async fn build(
     req: &Request<Incoming>,
     st: &Arc<State>,
@@ -671,10 +673,10 @@ fn disposition(f: &Faults) -> Option<String> {
         (cd, star) => {
             let mut s = String::from("attachment");
             if let Some(n) = cd {
-                s.push_str(&format!("; filename=\"{}\"", n.replace('"', "\\\"")));
+                let _ = write!(s, "; filename=\"{}\"", n.replace('"', "\\\""));
             }
             if let Some(n) = star {
-                s.push_str(&format!("; filename*=UTF-8''{}", rfc8187_encode(n)));
+                let _ = write!(s, "; filename*=UTF-8''{}", rfc8187_encode(n));
             }
             Some(s)
         }
@@ -688,7 +690,7 @@ fn rfc8187_encode(s: &str) -> String {
         if c.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&c) {
             out.push(c as char);
         } else {
-            out.push_str(&format!("%{c:02X}"));
+            let _ = write!(out, "%{c:02X}");
         }
     }
     out

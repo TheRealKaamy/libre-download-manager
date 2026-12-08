@@ -119,6 +119,7 @@ pub async fn run_queue(
 
 /// Run the named queue until it finishes, is stopped (`stop` set to true), reaches
 /// `opts.stop_at`, or the quota blocks longer than `opts.max_quota_wait`.
+#[expect(clippy::too_many_lines, reason = "split in pass 3 (host services)")]
 pub async fn run_queue_with(
     catalog: Arc<Catalog>,
     queue_name: &str,

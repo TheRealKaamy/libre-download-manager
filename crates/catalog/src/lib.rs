@@ -267,6 +267,7 @@ fn to_i64(v: u64) -> Result<i64, JournalError> {
 }
 
 impl Journal for Catalog {
+    #[expect(clippy::too_many_lines, reason = "split in pass 3 (catalog)")]
     fn load(&self, key: &str) -> Result<Option<JournalRecord>, JournalError> {
         let conn = self.lock()?;
         let row = conn

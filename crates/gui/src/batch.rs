@@ -6,6 +6,7 @@
 //! all of them.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -600,7 +601,7 @@ impl RdmApp {
             if added == 1 { "" } else { "s" }
         );
         if skipped > 0 {
-            text.push_str(&format!(" ({skipped} already in the list)"));
+            let _ = write!(text, " ({skipped} already in the list)");
         }
         self.notify(rdm_ipc::api::NoticeLevel::Info, text);
     }
@@ -640,6 +641,7 @@ impl RdmApp {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     pub(crate) fn batch_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
         self.batch_lookups(ctx);
         let browser = self
@@ -1114,7 +1116,8 @@ pub fn new_queue_name<'a>(site: Option<&str>, taken: impl Iterator<Item = &'a st
     if !taken.contains(&base.as_str()) {
         return base;
     }
-    (2..)
+    // One of the first len + 1 numbers is always free.
+    (2..=taken.len() + 2)
         .map(|n| format!("{base} {n}"))
         .find(|n| !taken.contains(&n.as_str()))
         .unwrap_or(base)

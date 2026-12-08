@@ -415,6 +415,10 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Pick a destination path that doesn't exist yet: `name`, `name (1).ext` and so on.
+#[expect(
+    clippy::maybe_infinite_iter,
+    reason = "a folder holds a finite number of files, so a free name always turns up"
+)]
 pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     let first = dir.join(name);
     if !first.exists() {
@@ -431,6 +435,10 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Part path for a destination: `<dest>.rdm-part`, numbered if taken.
+#[expect(
+    clippy::maybe_infinite_iter,
+    reason = "a folder holds a finite number of files, so a free name always turns up"
+)]
 pub fn part_path_for(dest: &Path) -> PathBuf {
     let base = dest.as_os_str().to_string_lossy().into_owned();
     let first = PathBuf::from(format!("{base}{PART_SUFFIX}"));

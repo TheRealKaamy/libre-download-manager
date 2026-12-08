@@ -853,6 +853,7 @@ async fn fetch_text(transport: &HttpTransport, url: &Url, headers: &HeaderMap) -
 // ---------------------------------------------------------------------------
 // fresh start
 
+#[expect(clippy::too_many_lines, reason = "split in pass 2 (engine)")]
 async fn fresh(
     req: &DownloadRequest,
     policy: &Policy,
@@ -1057,6 +1058,7 @@ async fn fetch_sample(
     Ok(out)
 }
 
+#[expect(clippy::too_many_lines, reason = "split in pass 2 (engine)")]
 async fn resume(
     req: &DownloadRequest,
     policy: &Policy,
@@ -1268,9 +1270,8 @@ async fn resume(
     let accept = swapped
         || match (diff, sample_match) {
             (IdentityDiff::Same, Some(false)) => false,
-            (IdentityDiff::Same, _) => true,
-            (IdentityDiff::NeedsSample, Some(true)) => true,
-            (IdentityDiff::NeedsSample, None) => true, // nothing durable to compare; validators agree on size
+            // With no sample (nothing durable to compare), the validators agree on size.
+            (IdentityDiff::Same, _) | (IdentityDiff::NeedsSample, Some(true) | None) => true,
             (IdentityDiff::ValidatorChanged, Some(true)) => policy.trust_sample,
             _ => false,
         };
@@ -1805,22 +1806,31 @@ impl Ramp {
     }
 
     /// What to remember for the host after this download.
-    fn learned(&self, completed: bool, previous: Option<u32>) -> Option<Option<u32>> {
+    fn learned(&self, completed: bool, previous: Option<u32>) -> CapUpdate {
         if self.throttled {
-            Some(Some(self.cap))
+            CapUpdate::Set(self.cap)
         } else if completed {
             // A clean download from a host with a learned limit earns one more slot.
-            previous.map(|p| {
-                if p + 1 >= self.policy_cap {
-                    None
-                } else {
-                    Some(p + 1)
-                }
-            })
+            match previous {
+                Some(p) if p + 1 >= self.policy_cap => CapUpdate::Clear,
+                Some(p) => CapUpdate::Set(p + 1),
+                None => CapUpdate::Keep,
+            }
         } else {
-            None
+            CapUpdate::Keep
         }
     }
+}
+
+/// What a download learned about a host's connection limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CapUpdate {
+    /// Nothing new: leave the stored limit as it is.
+    Keep,
+    /// Remember this limit.
+    Set(u32),
+    /// The host takes the full number again: forget the limit.
+    Clear,
 }
 
 /// Full-jitter random delays (no external RNG needed).
@@ -1859,6 +1869,7 @@ async fn until_stopped(rx: &mut watch::Receiver<bool>) {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines, reason = "split in pass 2 (engine)")]
 async fn engine(
     ctx: EngineCtx,
     table: SegmentTable,
@@ -2499,6 +2510,7 @@ async fn flush(sh: &Shared, buf: &mut Buffer) -> Result<(), WorkerEnd> {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "split in pass 2 (engine)")]
 async fn worker(
     w: WorkerId,
     addr: SocketAddr,
@@ -2808,8 +2820,12 @@ async fn journal_host_cap(j: &Arc<dyn Journal>, host: &str) -> Option<u32> {
 }
 
 /// Best effort: losing a learned cap only costs one throttled start.
-async fn remember_host(j: &Arc<dyn Journal>, host: &str, learned: Option<Option<u32>>) {
-    let Some(cap) = learned else { return };
+async fn remember_host(j: &Arc<dyn Journal>, host: &str, learned: CapUpdate) {
+    let cap = match learned {
+        CapUpdate::Keep => return,
+        CapUpdate::Set(n) => Some(n),
+        CapUpdate::Clear => None,
+    };
     let (j, host) = (j.clone(), host.to_string());
     let r = tokio::task::spawn_blocking(move || j.set_host_cap(&host, cap)).await;
     if let Ok(Err(e)) = r {
@@ -2870,7 +2886,6 @@ pub async fn check_remote(
     }
     let now = Identity::from_response(status, &opened.head.headers);
     Ok(match known.compare(&now, false) {
-        IdentityDiff::Same => RemoteState::Unchanged,
         IdentityDiff::SizeChanged => RemoteState::Changed("size changed".into()),
         IdentityDiff::ValidatorChanged => RemoteState::Changed("validators changed".into()),
         // Weak or missing validators and the same size: we can't tell cheaply. Treat as
@@ -2878,7 +2893,7 @@ pub async fn check_remote(
         IdentityDiff::NeedsSample if known.etag.is_none() && known.last_modified.is_none() => {
             RemoteState::Changed("no validators; size alone can't prove sameness".into())
         }
-        IdentityDiff::NeedsSample => RemoteState::Unchanged,
+        IdentityDiff::Same | IdentityDiff::NeedsSample => RemoteState::Unchanged,
     })
 }
 
@@ -2903,7 +2918,7 @@ mod tests {
         assert_eq!((r.target, r.cap), (15, 15));
         r.throttle(4, t0);
         assert_eq!((r.target, r.cap), (3, 3));
-        assert_eq!(r.learned(true, None), Some(Some(3)));
+        assert_eq!(r.learned(true, None), CapUpdate::Set(3));
     }
 
     #[test]
@@ -2920,8 +2935,8 @@ mod tests {
         }
         assert!(r.target > 4, "never probed up: {}", r.target);
         // A clean finish from a learned host earns one more slot next time.
-        assert_eq!(r.learned(true, Some(4)), Some(Some(5)));
-        assert_eq!(r.learned(true, Some(15)), Some(None));
+        assert_eq!(r.learned(true, Some(4)), CapUpdate::Set(5));
+        assert_eq!(r.learned(true, Some(15)), CapUpdate::Clear);
     }
 
     #[test]

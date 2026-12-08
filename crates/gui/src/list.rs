@@ -321,6 +321,7 @@ impl RdmApp {
             });
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn header(&mut self, ui: &mut Ui, cols: &[(Col, f32, f32)], pal: &Palette) {
         let width = cols.last().map_or(0.0, |c| c.2) - cols.first().map_or(0.0, |c| c.1);
         let (rect, resp) = ui.allocate_exact_size(vec2(width, HEADER_H), Sense::click());
@@ -573,6 +574,7 @@ impl RdmApp {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn row(
         &mut self,
         ui: &mut Ui,

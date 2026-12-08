@@ -260,7 +260,9 @@ pub fn progress(id: i64, total: u64, frac: f64, n: u64, speed: f64) -> ProgressV
 }
 
 /// A realistic list for renders: categories, three queues, every status.
+#[expect(clippy::too_many_lines, reason = "a table of demo data")]
 pub fn demo() -> Snapshot {
+    use ItemStatus::*;
     const MB: u64 = 1_000_000;
     let now = jiff::Timestamp::now().as_second();
     let it = |id: i64, name: &str, host: &str, cat: Option<&str>, st, total, done, ago| {
@@ -271,7 +273,6 @@ pub fn demo() -> Snapshot {
         i.done = done;
         i
     };
-    use ItemStatus::*;
     let mut items = vec![
         it(
             1,

@@ -211,14 +211,12 @@ pub const DEFAULT_COLUMNS: [Col; 8] = [
 pub fn default_width(c: Col) -> f32 {
     match c {
         Col::Name => 260.0,
-        Col::Size => 84.0,
-        Col::Progress => 180.0,
+        Col::Size | Col::Queue => 84.0,
+        Col::Progress | Col::Description => 180.0,
         Col::Speed => 98.0,
         Col::Eta => 78.0,
         Col::Status => 150.0,
-        Col::Queue => 84.0,
         Col::Added | Col::LastTry => 128.0,
-        Col::Description => 180.0,
         Col::Url => 240.0,
     }
 }
@@ -253,7 +251,7 @@ pub(crate) fn theme_str(t: egui::ThemePreference) -> &'static str {
     }
 }
 
-fn what_of_queue(p: Pending) -> &'static str {
+fn what_of_queue(p: &Pending) -> &'static str {
     match p {
         Pending::Queue(w) => w,
         _ => "Couldn't create the queue",
@@ -635,6 +633,7 @@ impl RdmApp {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn on_reply(&mut self, what: Option<Pending>, result: Result<Reply, ApiError>) {
         match (what, result) {
             (Some(Pending::Setting(key)), Ok(Reply::Value(raw))) => {
@@ -857,7 +856,7 @@ impl RdmApp {
                 }
             }
             (Some(p @ (Pending::Queue(_) | Pending::QueueCreated)), Err(e)) => {
-                let what = what_of_queue(p);
+                let what = what_of_queue(&p);
                 match &mut self.queues_win {
                     Some(w) => w.error = Some(format!("{what}: {}", e.message)),
                     None => self.notify(NoticeLevel::Error, format!("{what}: {}", e.message)),
@@ -1062,6 +1061,7 @@ impl RdmApp {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn run_action(&mut self, a: Action, ctx: &egui::Context) {
         match a {
             Action::AddUrl(Some(t)) if crate::batch::links_in(&t).len() > 1 => {

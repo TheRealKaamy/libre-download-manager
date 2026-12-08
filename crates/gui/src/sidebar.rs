@@ -43,6 +43,7 @@ impl RdmApp {
             });
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn sidebar_nodes(&mut self, ui: &mut Ui, pal: &Palette) {
         ui.spacing_mut().item_spacing.y = 2.0;
         self.node(ui, pal, View::All, icon::TRAY, "All downloads", 0, None);
@@ -63,7 +64,7 @@ impl RdmApp {
             };
             self.node(ui, pal, View::Category(c.clone()), glyph, &c, 1, None);
         }
-        self.section(ui, pal, "Status");
+        section(ui, pal, "Status");
         self.node(
             ui,
             pal,
@@ -100,7 +101,7 @@ impl RdmApp {
             0,
             None,
         );
-        self.section(ui, pal, "Queues");
+        section(ui, pal, "Queues");
         let queues: Vec<(i64, String, bool, bool, bool)> = self
             .store
             .queues
@@ -168,23 +169,6 @@ impl RdmApp {
                     }
                 });
         }
-    }
-
-    /// A small caption that starts a group, with the same rhythm everywhere.
-    fn section(&self, ui: &mut Ui, pal: &Palette, text: &str) {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-        let g = galley(
-            ui.painter(),
-            text.to_uppercase(),
-            theme::font(theme::SMALL - 1.5),
-            pal.text2,
-            rect.width(),
-        );
-        ui.painter().galley(
-            pos2(rect.left() + theme::SP3, rect.bottom() - g.size().y - 6.0),
-            g,
-            pal.text2,
-        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -285,4 +269,21 @@ pub(crate) fn display_queue_name(name: &str) -> String {
         "sync" => "Synchronization".into(),
         n => n.to_string(),
     }
+}
+
+/// A small caption that starts a group, with the same rhythm everywhere.
+fn section(ui: &mut Ui, pal: &Palette, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    let g = galley(
+        ui.painter(),
+        text.to_uppercase(),
+        theme::font(theme::SMALL - 1.5),
+        pal.text2,
+        rect.width(),
+    );
+    ui.painter().galley(
+        pos2(rect.left() + theme::SP3, rect.bottom() - g.size().y - 6.0),
+        g,
+        pal.text2,
+    );
 }

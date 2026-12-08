@@ -189,10 +189,10 @@ impl Host {
 
     /// `browser.capture_links`: links the user chose in the browser. Always taken
     /// (the user asked for rdm); the window shows them as a list to pick from.
-    pub(crate) fn capture_links(self: &Arc<Self>, mut b: LinkBatch) -> ApiResult<Reply> {
+    pub(crate) fn capture_links(self: &Arc<Self>, mut b: LinkBatch) -> Reply {
         clean_links(&mut b);
         if b.links.is_empty() {
-            return Ok(Reply::Captured(false));
+            return Reply::Captured(false);
         }
         info!(links = b.links.len(), "links taken from the browser");
         if self.cfg.interactive {
@@ -203,7 +203,7 @@ impl Host {
                 }
             }
             self.emit(Event::Captured);
-            return Ok(Reply::Captured(true));
+            return Reply::Captured(true);
         }
         // No window: add and start each.
         for l in b.links {
@@ -219,11 +219,11 @@ impl Host {
                 debug!(%e, "a link from the browser wasn't added");
             }
         }
-        Ok(Reply::Captured(true))
+        Reply::Captured(true)
     }
 
     /// `browser.capture`.
-    pub(crate) async fn capture(self: &Arc<Self>, c: Capture) -> ApiResult<Reply> {
+    pub(crate) fn capture(self: &Arc<Self>, c: Capture) -> ApiResult<Reply> {
         if let Err(why) = decide(&c, &self.capture_rules()) {
             debug!(?why, "left to the browser");
             return Ok(Reply::Captured(false));
@@ -358,6 +358,9 @@ mod tests {
                 ("Cookie".to_string(), "a=1; b=2".to_string())
             ]
         );
-        assert!(browser_headers(None, Some("a=1\r\nX: y"), None).is_empty());
+        assert_eq!(
+            browser_headers(None, Some("a=1\r\nX: y"), None),
+            Vec::<(String, String)>::new()
+        );
     }
 }

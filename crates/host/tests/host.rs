@@ -1771,9 +1771,10 @@ async fn browser_downloads_are_taken_with_their_cookies_or_left_to_the_browser()
         call(&h, Request::Capture(cap.clone())).await,
         Reply::Captured(true)
     );
-    let id = match wait_for(&mut rx, |e| matches!(e, Event::Finished { .. })).await {
-        Event::Finished { id, .. } => id,
-        _ => unreachable!(),
+    let Event::Finished { id, .. } =
+        wait_for(&mut rx, |e| matches!(e, Event::Finished { .. })).await
+    else {
+        unreachable!()
     };
     assert_eq!(status(&h, id).await, ItemStatus::Completed);
     assert_eq!(

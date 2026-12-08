@@ -573,7 +573,12 @@ pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 pub fn hex_encode(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    use std::fmt::Write;
+    b.iter()
+        .fold(String::with_capacity(b.len() * 2), |mut s, x| {
+            let _ = write!(s, "{x:02x}");
+            s
+        })
 }
 
 /// What makes "the same file": its size and the server's validators (`ETag`,
@@ -662,6 +667,10 @@ pub enum IdentityDiff {
     SizeChanged,
 }
 
+/// Windows reserved device names (COM1 to COM9 and LPT1 to LPT9 are checked
+/// separately).
+const RESERVED: &[&str] = &["CON", "PRN", "AUX", "NUL"];
+
 /// Make a server-provided name safe for every supported OS.
 pub fn sanitize_filename(name: &str) -> String {
     // Keep only the last path component; servers may send "../../x" or "C:\\x".
@@ -688,7 +697,6 @@ pub fn sanitize_filename(name: &str) -> String {
     };
     // Windows reserved device names, with or without an extension.
     let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
-    const RESERVED: &[&str] = &["CON", "PRN", "AUX", "NUL"];
     let is_reserved = RESERVED.contains(&stem.as_str())
         || ((stem.starts_with("COM") || stem.starts_with("LPT"))
             && stem.len() == 4
@@ -939,7 +947,8 @@ mod tests {
         assert_eq!(sanitize_filename("evil\u{202E}gpj.exe"), "evil_gpj.exe");
         let long = format!("{}.tar.gz", "x".repeat(400));
         let t = sanitize_filename(&long);
-        assert!(t.len() <= 240 && t.ends_with(".gz"), "{t}");
+        let ext = std::path::Path::new(&t).extension();
+        assert!(t.len() <= 240 && ext == Some("gz".as_ref()), "{t}");
     }
 
     #[test]

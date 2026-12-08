@@ -261,16 +261,16 @@ impl Host {
     /// `actions.set_group`: saved in the catalog, so it survives a restart.
     pub(crate) fn set_group_action(
         self: &Arc<Self>,
-        ids: Vec<ItemId>,
-        action: rdm_ipc::api::GroupAction,
+        ids: &[ItemId],
+        action: &rdm_ipc::api::GroupAction,
     ) -> ApiResult<()> {
         if ids.is_empty() {
             return Ok(());
         }
         let json =
-            serde_json::to_string(&action).map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+            serde_json::to_string(action).map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
         self.catalog()
-            .add_batch(&ids, &json)
+            .add_batch(ids, &json)
             .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
         // Small files may have finished before the action was set.
         self.groups_completed(None);
@@ -483,7 +483,7 @@ impl Host {
 mod tests {
     use super::*;
 
-    /// The forms the GUI writes into a queue's actions (queues_win.rs).
+    /// The forms the GUI writes into a queue's actions (`queues_win.rs`).
     #[test]
     fn gui_action_json_is_the_sched_form() {
         let v: Vec<CompletionAction> = serde_json::from_value(serde_json::json!([

@@ -139,6 +139,7 @@ impl HttpTransport {
     }
 
     /// Open connections to suit this speed limit (live: read at each connect).
+    #[must_use]
     pub fn with_limiter(mut self, limiter: crate::limit::Limiter) -> Self {
         self.limiter = Some(limiter);
         self

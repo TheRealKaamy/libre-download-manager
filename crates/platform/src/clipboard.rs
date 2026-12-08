@@ -24,7 +24,7 @@ pub fn watch(mut on_change: impl FnMut(String) -> bool + Send + 'static) {
                 std::thread::sleep(Duration::from_secs(1));
                 let now = cb.get_text().ok();
                 if now.is_some() && now != last {
-                    last = now.clone();
+                    last.clone_from(&now);
                     if let Some(t) = now
                         && !on_change(t)
                     {

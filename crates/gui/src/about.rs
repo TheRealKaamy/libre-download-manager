@@ -1,6 +1,8 @@
 //! The About page in Options: what this copy of rdm is, what it uses (memory, graphics) and
 //! where it keeps its files, plus "Copy details" for bug reports.
 
+use std::fmt::Write as _;
+
 use egui::{RichText, Ui};
 use egui_phosphor::regular as icon;
 use rdm_ipc::api::{DiagnosticsView, NoticeLevel, Request};
@@ -80,6 +82,7 @@ impl RdmApp {
         self.request(Request::Diagnostics, Pending::Diagnostics);
     }
 
+    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     pub(crate) fn about_page(&mut self, ui: &mut Ui) {
         let pal = theme::palette(ui.ctx());
         let Some(o) = self.options_win.as_ref() else {
@@ -286,10 +289,11 @@ pub(crate) fn report(
 ) -> String {
     let mut out = format!("rdm {version}\n");
     if let Some(d) = d {
-        out += &format!("System: {} {}\n", os_name(&d.os), d.arch);
-        out += &format!("Running for: {}\n", fmt::eta_words(d.uptime_secs));
+        let _ = writeln!(out, "System: {} {}", os_name(&d.os), d.arch);
+        let _ = writeln!(out, "Running for: {}", fmt::eta_words(d.uptime_secs));
         let opt = |b: Option<u64>| b.map_or_else(|| "unknown".into(), fmt::size);
-        out += &format!(
+        let _ = write!(
+            out,
             "Memory: {} in RAM, {} rdm's own, write buffers {} of {}, {} downloading",
             opt(d.resident_bytes),
             opt(d.private_bytes),
@@ -298,15 +302,15 @@ pub(crate) fn report(
             d.running,
         );
         if let Some(t) = d.threads {
-            out += &format!(", {t} threads");
+            let _ = write!(out, ", {t} threads");
         }
         out += "\n";
     }
     match g {
         Some(g) => {
-            out += &format!("Graphics: {} on {} ({})", g.api, g.adapter, g.kind);
+            let _ = write!(out, "Graphics: {} on {} ({})", g.api, g.adapter, g.kind);
             if !g.driver.is_empty() {
-                out += &format!(", driver {}", g.driver);
+                let _ = write!(out, ", driver {}", g.driver);
             }
             out += "\n";
         }
@@ -314,10 +318,10 @@ pub(crate) fn report(
     }
     if let Some(d) = d {
         if let Some(p) = &d.state_dir {
-            out += &format!("Data folder: {p}\n");
+            let _ = writeln!(out, "Data folder: {p}");
         }
         if let Some(p) = &d.log_file {
-            out += &format!("Log file: {p}\n");
+            let _ = writeln!(out, "Log file: {p}");
         }
     }
     out

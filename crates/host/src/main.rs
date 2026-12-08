@@ -87,6 +87,7 @@ fn log_target(state_dir: &std::path::Path) -> Option<std::fs::File> {
     std::fs::File::create(state_dir.join("rdm.log")).ok()
 }
 
+#[expect(clippy::too_many_lines, reason = "split in pass 3 (host services)")]
 fn main() -> anyhow::Result<()> {
     let a = args()?;
     let state_dir = a
@@ -246,7 +247,7 @@ fn main() -> anyhow::Result<()> {
         let client = LocalClient::connect(host.clone(), rt.handle());
         let r = rdm_gui::run(
             Box::new(client),
-            rdm_gui::GuiOptions {
+            &rdm_gui::GuiOptions {
                 fake_titlebar: a.titlebar,
                 add_url,
                 batch,
