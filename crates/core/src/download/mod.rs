@@ -77,8 +77,12 @@ pub struct Policy {
     pub stall_timeout: Duration,
     pub ignore_mtime: bool,
     pub max_redirects: u32,
-    /// Download-level attempts before giving up on transient failures.
+    /// Attempts in a row that save no new bytes before giving up. An attempt
+    /// that saved new bytes starts the count again.
     pub max_attempts: u32,
+    /// The wait after the first failed attempt. It doubles after each further
+    /// failure, up to 15 s (so 1, 2, 4, 8, 15, 15 s with the default).
+    pub retry_delay: Duration,
     /// Explicit consent to restart from zero when the file changed on the server
     /// (the partial data might still be wanted, for example to refresh the address).
     /// Without it, a changed file stops with `FileChanged`. A download whose server
@@ -115,7 +119,8 @@ impl Default for Policy {
             stall_timeout: Duration::from_secs(20),
             ignore_mtime: false,
             max_redirects: 10,
-            max_attempts: 5,
+            max_attempts: 8,
+            retry_delay: Duration::from_secs(1),
             restart_if_changed: false,
             trust_sample: false,
             overwrite: false,
@@ -303,17 +308,27 @@ pub async fn run(
     // Re-resolving is allowed again whenever the previous attempt made durable progress.
     let mut resolved_at_durable: Option<u64> = None;
     let mut re_resolves = 0u32;
+    // The most bytes ever saved: a failed attempt that went past it made
+    // progress.
+    let mut best = durable_bytes(&journal, &req.key).await?;
     loop {
         attempt += 1;
         progress.send_modify(|v| v.attempt = attempt);
         let r = attempt_once(&req, &policy, &journal, &transport, &progress, stop.clone()).await;
+        if matches!(&r, Err(e) if e.is_transient()) {
+            let durable = durable_bytes(&journal, &req.key).await?;
+            if durable > best {
+                // Not stuck: this failure doesn't count toward giving up, and
+                // the next wait is short again.
+                best = durable;
+                attempt = 0;
+            }
+        }
         match r {
             // A signed redirect target may expire mid-download: resume re-resolves the
             // ORIGINAL URL, so try that once before reporting the link as gone.
             Err(DownloadError::Gone(code)) if !*stop.borrow() && re_resolves < 20 => {
-                let durable = journal_load(&journal, &req.key)
-                    .await?
-                    .map_or(0, |r| r.durable_bytes());
+                let durable = durable_bytes(&journal, &req.key).await?;
                 if resolved_at_durable.is_some_and(|d| durable <= d) {
                     return Err(DownloadError::Gone(code));
                 }
@@ -326,9 +341,7 @@ pub async fn run(
                 );
             }
             Err(e) if e.is_transient() && attempt < policy.max_attempts && !*stop.borrow() => {
-                let cap = Duration::from_secs(600)
-                    .min(Duration::from_secs(5) * 2u32.pow(attempt.min(10)));
-                let delay = rng.upto(cap);
+                let delay = rng.backoff(attempt.saturating_sub(1), policy.retry_delay);
                 warn!(%e, attempt, ?delay, "download attempt failed; retrying");
                 progress.send_modify(|v| v.phase = Phase::Retrying);
                 let mut s = stop.clone();
@@ -389,6 +402,13 @@ pub async fn run(
             other => return other,
         }
     }
+}
+
+/// Bytes the journal holds as saved for `key` (0 without a record).
+async fn durable_bytes(journal: &Arc<dyn Journal>, key: &str) -> Result<u64, DownloadError> {
+    Ok(journal_load(journal, key)
+        .await?
+        .map_or(0, |r| r.durable_bytes()))
 }
 
 /// Poll free space until the rest of the download fits (true) or a stop is requested

@@ -25,6 +25,10 @@ use crate::download::{ConnView, DownloadError, DownloadView, SegmentView};
 pub(in crate::download) const PROBE_WORKER: WorkerId = 1;
 
 /// Commit early after this many newly written bytes (bounded fsync bursts).
+/// The longest wait between retries, for a connection and for a whole
+/// attempt. A server's Retry-After can ask for longer.
+pub(in crate::download) const MAX_RETRY_WAIT: Duration = Duration::from_secs(15);
+
 const COMMIT_DIRTY: u64 = 512 << 20;
 
 /// Bytes per second one connection is worth under a speed limit: more connections
@@ -321,12 +325,13 @@ impl Coordinator {
         self.fault_streak += 1;
         self.faults_no_progress += 1;
         // First fault after good progress: reconnect at once (a dropped
-        // connection is usually a one-off). Repeated faults back off.
+        // connection is usually a one-off). Repeated faults wait 1, 2, 4, 8,
+        // then 15 s.
         let mut delay = if self.fault_streak <= 1 {
             Duration::ZERO
         } else {
-            let exp = Duration::from_millis(500) * 2u32.pow(self.fault_streak.min(7));
-            self.jitter.upto(Duration::from_secs(60).min(exp))
+            self.jitter
+                .backoff(self.fault_streak - 2, Duration::from_secs(1))
         };
         let mut stop = false;
         let live = num::usize_to_u32(self.workers.len());
@@ -597,6 +602,17 @@ impl Jitter {
     pub(in crate::download) fn upto(&mut self, max: Duration) -> Duration {
         let ms = u64::try_from(max.as_millis().max(1)).unwrap_or(u64::MAX);
         Duration::from_millis(self.next() % ms)
+    }
+
+    /// The wait before retry `step` (0 for the first): `first` doubled `step`
+    /// times, never more than [`MAX_RETRY_WAIT`], and then 75% to 100% of
+    /// that, so connections that failed together don't all come back at the
+    /// same moment.
+    pub(in crate::download) fn backoff(&mut self, step: u32, first: Duration) -> Duration {
+        let full = first
+            .saturating_mul(1u32 << step.min(16))
+            .min(MAX_RETRY_WAIT);
+        full.saturating_sub(self.upto(full / 4))
     }
 }
 

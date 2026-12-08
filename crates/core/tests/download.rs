@@ -886,3 +886,60 @@ async fn a_new_address_for_the_same_file_resumes_where_it_stopped() {
         "expected start and end samples, saw {samples}"
     );
 }
+
+/// Failed attempts that still got further than before don't count toward
+/// giving up: here every attempt fails, each a little later in the file,
+/// with only 2 attempts allowed in a row without progress.
+#[tokio::test(flavor = "multi_thread")]
+async fn attempts_that_get_further_do_not_use_up_retries() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("further");
+    let drop_at = |n: u64| Faults {
+        drop_after: Some(n * 300_000),
+        ..Faults::default()
+    };
+    srv.set_script(
+        "g.bin",
+        Script::new()
+            .on_nth(1, drop_at(1))
+            .on_nth(2, drop_at(2))
+            .on_nth(3, drop_at(3))
+            .on_nth(4, drop_at(4)),
+    );
+    let r = Fetch::new(&srv.url("/file/g.bin?size=2MiB&seed=4&no_range=1"), &dir)
+        .policy(Policy {
+            max_attempts: 2,
+            retry_delay: Duration::from_millis(50),
+            ..policy()
+        })
+        .run()
+        .await;
+    assert_content(r.completed(), 2 << 20, 4, 0);
+    assert_eq!(srv.stats("g.bin").requests, 5);
+}
+
+/// The waits between failed attempts stay short: three failures in a row
+/// cost about 1 + 2 + 4 s with the default first wait, not minutes.
+#[tokio::test(flavor = "multi_thread")]
+async fn waits_between_attempts_stay_short() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("short");
+    let t = std::time::Instant::now();
+    let r = Fetch::new(
+        &srv.url("/file/w.bin?size=64KiB&seed=5&fail_first=3&fail_status=503"),
+        &dir,
+    )
+    .policy(Policy {
+        max_attempts: 8,
+        retry_delay: Policy::default().retry_delay,
+        ..policy()
+    })
+    .run()
+    .await;
+    assert_content(r.completed(), 64 << 10, 5, 0);
+    let took = t.elapsed();
+    assert!(
+        took > Duration::from_secs(5) && took < Duration::from_secs(9),
+        "took {took:?}"
+    );
+}

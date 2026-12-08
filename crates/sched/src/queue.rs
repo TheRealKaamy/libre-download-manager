@@ -4,7 +4,7 @@
 //! How it behaves:
 //! - up to `max_parallel` items download at once, in queue order;
 //! - a failed item moves to the end of the queue and the queue continues;
-//! - a lone failing item retries no sooner than every 30 s;
+//! - a lone failing item retries no sooner than every 15 s;
 //! - optional per-item retry cap; when hit, the item is marked failed and skipped;
 //! - completion actions run only when the queue finishes by itself, never after a
 //!   manual stop or a scheduled stop.
@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 pub use rdm_model::{ItemId, QueueKind};
 
-/// Minimum delay before re-trying a lone failing item.
-pub const LONE_RETRY: Duration = Duration::from_secs(30);
+/// Minimum delay before re-trying a lone failing item (the engine already
+/// retried it for about a minute).
+pub const LONE_RETRY: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueConfig {
@@ -234,7 +235,7 @@ impl QueueRunner {
                 if self.cfg.retry_cap.is_some_and(|cap| *n >= cap) {
                     self.failed.insert(id);
                 } else {
-                    // To the end of the queue; a lone item waits at least 30 s.
+                    // To the end of the queue; a lone item waits 15 s first.
                     self.order.retain(|x| *x != id);
                     self.order.push_back(id);
                     let others = self.pending().any(|x| x != id) || !self.active.is_empty();
@@ -322,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn lone_failing_item_waits_30s() {
+    fn lone_failing_item_waits_before_its_retry() {
         let t = Instant::now();
         let mut r = runner(1, 1);
         r.start(t);
@@ -331,7 +332,10 @@ mod tests {
             Vec::<Command>::new()
         );
         assert_eq!(r.next_wakeup(), Some(t + LONE_RETRY));
-        assert_eq!(r.tick(t + Duration::from_secs(29)), Vec::<Command>::new());
+        assert_eq!(
+            r.tick(t + LONE_RETRY.saturating_sub(Duration::from_secs(1))),
+            Vec::<Command>::new()
+        );
         assert_eq!(r.tick(t + LONE_RETRY), vec![Command::Start(ItemId(1))]);
     }
 

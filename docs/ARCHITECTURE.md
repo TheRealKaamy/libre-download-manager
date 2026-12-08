@@ -127,7 +127,10 @@ bytes) before using it.
 
 - A connection that fails or stalls gives its unfinished piece back to the
   table, and another connection picks it up.
-- Failed downloads are retried with growing waits.
+- Failed downloads are retried after short waits: 1, 2, 4 and 8 s, then every
+  15 s. A server that asks for a longer wait (Retry-After) gets it. An attempt
+  that saved new bytes starts the count again, so a download that keeps moving
+  never gives up.
 - When the network goes away, downloads pause without using up retries, and go
   on when it comes back.
 - When the disk is full, the download pauses and goes on once there is space.

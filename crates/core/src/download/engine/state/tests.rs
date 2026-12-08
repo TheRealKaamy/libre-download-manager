@@ -108,10 +108,10 @@ fn first_fault_retries_at_once_then_backs_off() {
     assert!(!fail(&mut co, &mut t, w, &transient(), t0));
     let w = co.fill(t0, &t, None)[0].w;
     assert!(!fail(&mut co, &mut t, w, &transient(), t0));
-    // The second fault in a row waits a random time up to 2 s (500 ms * 2^2).
+    // The second fault in a row waits 0.75 to 1 s.
     let mut j = Jitter::seeded(42);
-    let d = j.upto(Duration::from_secs(2));
-    assert!(d > Duration::ZERO);
+    let d = j.backoff(0, Duration::from_secs(1));
+    assert!(d >= Duration::from_millis(750));
     assert!(
         co.fill(t0 + d.saturating_sub(Duration::from_millis(1)), &t, None)
             .is_empty()
@@ -390,6 +390,19 @@ fn the_tick_reports_speed_and_time_left() {
     assert!((2.0..3.5).contains(&eta), "14 MiB left at 5 MiB/s: {eta}");
     assert_eq!(v.connections.len(), 1);
     assert!(v.connections[0].speed > 4.0 * MIB as f64);
+}
+
+#[test]
+fn retry_waits_are_1_2_4_8_then_15_s() {
+    let mut j = Jitter::new();
+    for (step, full) in [1, 2, 4, 8, 15, 15, 15].into_iter().enumerate() {
+        let full = Duration::from_secs(full);
+        for _ in 0..100 {
+            let d = j.backoff(u32::try_from(step).unwrap(), Duration::from_secs(1));
+            assert!(d <= full && d >= full * 3 / 4, "step {step}: {d:?}");
+        }
+    }
+    assert!(j.backoff(u32::MAX, Duration::from_secs(1)) <= MAX_RETRY_WAIT);
 }
 
 #[test]

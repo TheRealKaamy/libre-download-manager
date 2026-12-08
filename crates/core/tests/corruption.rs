@@ -114,6 +114,8 @@ fn policy(r: &mut Rng) -> Policy {
         commit_interval: Duration::from_millis(r.pick(&[50, 200, 700])),
         stall_timeout: Duration::from_secs(2),
         max_attempts: 8,
+        // A hostile script can fail most attempts: keep the waits short.
+        retry_delay: Duration::from_millis(100),
         buffer_size: r.pick(&[16 << 10, 64 << 10, 256 << 10]),
         ..Policy::default()
     }

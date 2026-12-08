@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use jiff::Zoned;
 use rdm_catalog::queues::ItemStatus as CatStatus;
-use rdm_core::download::Policy;
 use rdm_ipc::api::{NoticeLevel, QueueKind};
 use rdm_model::{QueueId, queue_display_name};
 use rdm_sched::service::{RunOptions, RunSummary, ServiceError, SessionCmd, run_queue_with};
@@ -55,10 +54,9 @@ impl Host {
         let opts = RunOptions {
             manager: Some(self.ctx.manager.clone()),
             stop_at: stop_at(row.schedule_json.as_deref(), &pass_start, &window_start),
-            policy: Policy {
-                max_attempts: 1,
-                ..self.ctx.policy().await
-            },
+            // The engine's own short retries first; a download that still
+            // fails goes to the back of the queue.
+            policy: self.ctx.policy().await,
             ..RunOptions::default()
         };
         if let Ok(mut t) = self.queues.timers.lock() {
