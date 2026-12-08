@@ -245,41 +245,31 @@ impl Window for ProgressWin {
         Some(Spec::new(("progress", self.id), title, (WIDTH, 560.0)))
     }
 
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn show(&mut self, ui: &mut Ui, sh: &Shared) -> Vec<Act> {
-        let Some(Frame {
-            it,
-            detail,
-            p,
-            s,
-            total,
-            done,
-            pct,
-            live_speed,
-        }) = self.frame.take()
-        else {
+        let Some(f) = self.frame.take() else {
             return Vec::new();
         };
-        let finished = s == Shown::Completed;
-        let active = s.is_active();
-        let hist: Vec<(f32, f64)> = {
-            let now = Instant::now();
-            self.hist
-                .iter()
-                .map(|(t, v)| (now.duration_since(*t).as_secs_f32(), *v))
-                .collect()
-        };
-        let pal = theme::palette(ui.ctx());
-        let mut close = close_requested(ui);
+        let close = close_requested(ui);
         let mut acts = Vec::new();
-        let mut set_limit: Option<Option<u64>> = None;
         let focused = ui.input(|i| i.viewport().focused.unwrap_or(false));
-        if active && focused {
+        if f.s.is_active() && focused {
             acts.push(Act::RepaintAfter(FRAME));
         }
         ui.spacing_mut().item_spacing.y = theme::SP1 + 2.0;
+        self.pages(ui, &f, sh, &mut acts);
+        ui.add_space(theme::SP3);
+        bars(ui, &f);
+        if self.details {
+            self.details_area(ui, &f);
+        }
+        self.buttons(ui, &f, close, &mut acts);
+        acts
+    }
+}
 
-        // -- pages ------------------------------------------------------------
+impl ProgressWin {
+    /// The tabs and their page.
+    fn pages(&mut self, ui: &mut Ui, f: &Frame, sh: &Shared, acts: &mut Vec<Act>) {
         let pages = ["Download", "Speed limit", "When done"];
         let (fwd, back) = ui.input_mut(|i| {
             (
@@ -304,20 +294,32 @@ impl Window for ProgressWin {
                 .layout(Layout::top_down(Align::Min)),
         );
         page.set_clip_rect(page_rect.intersect(ui.clip_rect()));
+        let it = &f.it;
         match self.tab {
-            0 => download_page(
-                &mut page,
-                &it,
-                p.as_ref(),
-                detail.as_ref(),
-                s,
-                total,
-                done,
-                pct,
-                live_speed,
-            ),
+            0 => {
+                download_page(
+                    &mut page,
+                    it,
+                    f.p.as_ref(),
+                    f.detail.as_ref(),
+                    f.s,
+                    f.total,
+                    f.done,
+                    f.pct,
+                    f.live_speed,
+                );
+            }
             1 => {
-                set_limit = speed_limit_page(&mut page, self, it.speed_limit, live_speed, active);
+                let limit = speed_limit_page(
+                    &mut page,
+                    self,
+                    it.speed_limit,
+                    f.live_speed,
+                    f.s.is_active(),
+                );
+                if let Some(l) = limit {
+                    acts.push(Act::SpeedLimit(self.id, l));
+                }
             }
             _ => {
                 let finished = it.status == rdm_ipc::api::ItemStatus::Completed;
@@ -330,100 +332,55 @@ impl Window for ProgressWin {
                 }
             }
         }
+    }
 
-        // -- progress ---------------------------------------------------------
-        ui.add_space(theme::SP3);
-        let pct_w = 56.0;
-        let (row, bresp) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 10.0), egui::Sense::hover());
-        let bar = egui::Rect::from_min_max(row.min, egui::pos2(row.right() - pct_w, row.bottom()));
-        // The overall bar: the list's bar drawn as one span (gradient, on-disk
-        // band), so it reads the same as in the main window.
-        segbar::paint(
-            ui.painter(),
-            bar,
-            &Bar {
-                total: if finished { total.or(Some(1)) } else { total },
-                done,
-                spans: &[],
-                state: bar_state(s),
-                ticks: false,
-            },
-            pal,
-        );
-        let pt = pct.map(|v| format!("{v:.1}%")).unwrap_or_default();
-        let g = galley(
-            ui.painter(),
-            &pt,
-            theme::font_bold(theme::BODY),
-            pal.text,
-            pct_w,
-        );
-        ui.painter().galley(
-            egui::pos2(row.right() - g.size().x, row.center().y - g.size().y / 2.0),
-            g,
-            pal.text,
-        );
-        if let Some(v) = pct {
-            bresp.on_hover_text(format!("{v:.1}% received"));
-        }
-        // Where each connection is (the classic second bar).
-        ui.add_space(theme::SP1);
-        let (strip, sresp) = ui.allocate_exact_size(
-            vec2(ui.available_width() - pct_w, 6.0),
-            egui::Sense::hover(),
-        );
-        let spans: Vec<Span> = match (&detail, &p) {
-            (Some(d), _) => d.progress.spans.clone(),
-            (None, Some(p)) => p.spans.clone(),
-            _ => Vec::new(),
+    /// Disk map, connections or speed, under the bars.
+    fn details_area(&mut self, ui: &mut Ui, f: &Frame) {
+        let hist: Vec<(f32, f64)> = {
+            let now = Instant::now();
+            self.hist
+                .iter()
+                .map(|(t, v)| (now.duration_since(*t).as_secs_f32(), *v))
+                .collect()
         };
-        segbar::paint(
-            ui.painter(),
-            strip,
-            &Bar {
-                total: if finished { total.or(Some(1)) } else { total },
-                done,
-                spans: &spans,
-                state: bar_state(s),
-                ticks: true,
-            },
-            pal,
+        let active = f.s.is_active();
+        ui.add_space(theme::SP4);
+        form::tabs(
+            ui,
+            "pw-detail-tabs",
+            &mut self.detail_tab,
+            &["Disk map", "Connections", "Speed"],
         );
-        sresp.on_hover_text("Where each connection is downloading");
-
-        // -- details ----------------------------------------------------------
-        if self.details {
-            ui.add_space(theme::SP4);
-            form::tabs(
-                ui,
-                "pw-detail-tabs",
-                &mut self.detail_tab,
-                &["Disk map", "Connections", "Speed"],
-            );
-            ui.add_space(theme::SP3);
-            let (area, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), DETAILS_H), egui::Sense::hover());
-            let mut page = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(area)
-                    .layout(Layout::top_down(Align::Min)),
-            );
-            match self.detail_tab {
-                0 => disk_map(
-                    &mut page,
-                    total,
-                    detail.as_ref(),
-                    p.as_ref().map(|p| p.spans.as_slice()),
-                    if finished { done } else { it.done },
-                    bar_state(s),
-                ),
-                1 => connection_table(&mut page, detail.as_ref(), active),
-                _ => speed_page(&mut page, &hist, detail.as_ref(), active),
-            }
+        ui.add_space(theme::SP3);
+        let (area, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), DETAILS_H), egui::Sense::hover());
+        let mut page = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        match self.detail_tab {
+            0 => disk_map(
+                &mut page,
+                f.total,
+                f.detail.as_ref(),
+                f.p.as_ref().map(|p| p.spans.as_slice()),
+                if f.s == Shown::Completed {
+                    f.done
+                } else {
+                    f.it.done
+                },
+                bar_state(f.s),
+            ),
+            1 => connection_table(&mut page, f.detail.as_ref(), active),
+            _ => speed_page(&mut page, &hist, f.detail.as_ref(), active),
         }
+    }
 
-        // -- button bar ---------------------------------------------------------
+    /// The button bar, and Space to pause or resume.
+    fn buttons(&mut self, ui: &mut Ui, f: &Frame, mut close: bool, acts: &mut Vec<Act>) {
+        let (s, active) = (f.s, f.s.is_active());
+        let finished = s == Shown::Completed;
         let mut pause = false;
         let mut resume = false;
         let mut new_address = false;
@@ -474,14 +431,71 @@ impl Window for ProgressWin {
         if resume {
             acts.push(Act::Send(ItemReq::Start { ids: vec![self.id] }.into()));
         }
-        if let Some(limit) = set_limit {
-            acts.push(Act::SpeedLimit(self.id, limit));
-        }
         if close {
             acts.push(Act::Close);
         }
-        acts
     }
+}
+
+/// The overall bar with the percentage, and the strip with each connection.
+fn bars(ui: &mut Ui, f: &Frame) {
+    let pal = theme::palette(ui.ctx());
+    let finished = f.s == Shown::Completed;
+    let pct_w = 56.0;
+    let (row, bresp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 10.0), egui::Sense::hover());
+    let bar = egui::Rect::from_min_max(row.min, egui::pos2(row.right() - pct_w, row.bottom()));
+    // The overall bar: the list's bar drawn as one span (gradient, on-disk
+    // band), so it reads the same as in the main window.
+    let total = if finished {
+        f.total.or(Some(1))
+    } else {
+        f.total
+    };
+    let whole = Bar {
+        total,
+        done: f.done,
+        spans: &[],
+        state: bar_state(f.s),
+        ticks: false,
+    };
+    segbar::paint(ui.painter(), bar, &whole, pal);
+    let pt = f.pct.map(|v| format!("{v:.1}%")).unwrap_or_default();
+    let g = galley(
+        ui.painter(),
+        &pt,
+        theme::font_bold(theme::BODY),
+        pal.text,
+        pct_w,
+    );
+    ui.painter().galley(
+        egui::pos2(row.right() - g.size().x, row.center().y - g.size().y / 2.0),
+        g,
+        pal.text,
+    );
+    if let Some(v) = f.pct {
+        bresp.on_hover_text(format!("{v:.1}% received"));
+    }
+    // Where each connection is (the classic second bar).
+    ui.add_space(theme::SP1);
+    let (strip, sresp) = ui.allocate_exact_size(
+        vec2(ui.available_width() - pct_w, 6.0),
+        egui::Sense::hover(),
+    );
+    let spans: Vec<Span> = match (&f.detail, &f.p) {
+        (Some(d), _) => d.progress.spans.clone(),
+        (None, Some(p)) => p.spans.clone(),
+        _ => Vec::new(),
+    };
+    let parts = Bar {
+        total,
+        done: f.done,
+        spans: &spans,
+        state: bar_state(f.s),
+        ticks: true,
+    };
+    segbar::paint(ui.painter(), strip, &parts, pal);
+    sresp.on_hover_text("Where each connection is downloading");
 }
 
 /// What one frame of the window shows.

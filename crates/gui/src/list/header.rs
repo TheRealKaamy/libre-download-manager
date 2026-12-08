@@ -1,17 +1,16 @@
 //! The list header: sort by a column, move and resize columns, choose which to show.
 
-use egui::{CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{CornerRadius, CursorIcon, Painter, Rect, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 use super::text::cell_text;
 use super::{HEADER_H, MIN_COL, PAD};
 use crate::app::RdmApp;
-use crate::store::Col;
+use crate::store::{Col, Sort};
 use crate::theme::{self, Palette};
 use crate::widgets::menu::{self, Lead};
 
 impl RdmApp {
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     pub(super) fn header(&mut self, ui: &mut Ui, cols: &[(Col, f32, f32)], pal: &Palette) {
         let width = cols.last().map_or(0.0, |c| c.2) - cols.first().map_or(0.0, |c| c.1);
         let (rect, resp) = ui.allocate_exact_size(vec2(width, HEADER_H), Sense::click());
@@ -54,28 +53,7 @@ impl RdmApp {
                 clicked = Some(*c);
             }
             let right = matches!(c, Col::Size | Col::Speed | Col::Eta);
-            let mut label = c.title().to_string();
-            if sort.col == *c {
-                label = if right {
-                    format!(
-                        "{} {label}",
-                        if sort.asc {
-                            icon::CARET_UP
-                        } else {
-                            icon::CARET_DOWN
-                        }
-                    )
-                } else {
-                    format!(
-                        "{label} {}",
-                        if sort.asc {
-                            icon::CARET_UP
-                        } else {
-                            icon::CARET_DOWN
-                        }
-                    )
-                };
-            }
+            let label = sort_label(*c, sort, right);
             let color = if sort.col == *c { pal.text } else { pal.text2 };
             cell_text(
                 &painter,
@@ -93,21 +71,11 @@ impl RdmApp {
                 )
             });
             // Resize handle on the right edge (not for the last column).
-            if i + 1 < cols.len() && *c != Col::Name {
-                let h =
-                    Rect::from_min_max(pos2(x1 - 3.0, rect.top()), pos2(x1 + 3.0, rect.bottom()));
-                let hr = ui.interact(h, id.with("resize"), Sense::drag());
-                if hr.hovered() || hr.dragged() {
-                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-                    painter.line_segment(
-                        [pos2(*x1, rect.top() + 6.0), pos2(*x1, rect.bottom() - 6.0)],
-                        Stroke::new(1.0, pal.accent_b),
-                    );
-                }
-                if hr.dragged() {
-                    let w = (x1 - x0 + hr.drag_delta().x).max(MIN_COL);
-                    resized = Some((*c, w));
-                }
+            if i + 1 < cols.len()
+                && *c != Col::Name
+                && let Some(w) = resize_handle(ui, &painter, rect, id, (*x0, *x1), pal)
+            {
+                resized = Some((*c, w));
             }
         }
         if let Some((c, w)) = resized {
@@ -115,27 +83,8 @@ impl RdmApp {
             self.columns_changed();
         }
         // Drag a header to reorder: an accent line marks where it will land.
-        if let Some((c, dropped)) = dragging
-            && let Some(px) = ui.ctx().pointer_latest_pos()
-        {
-            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-            let at = cols
-                .iter()
-                .filter(|x| f32::midpoint(x.1, x.2) < px.x)
-                .count();
-            let x = cols
-                .get(at)
-                .map(|x| x.1)
-                .or(cols.last().map(|x| x.2))
-                .unwrap_or(px.x);
-            painter.vline(
-                x,
-                rect.y_range().shrink(theme::SP1),
-                Stroke::new(2.0, pal.accent_b),
-            );
-            if dropped {
-                self.move_column(c, cols, at);
-            }
+        if let Some((c, dropped)) = dragging {
+            self.drop_marker(ui, &painter, rect, cols, (c, dropped), pal);
         }
         if let Some(c) = clicked {
             self.store.sort_by(c);
@@ -143,57 +92,94 @@ impl RdmApp {
         let mut changed = false;
         egui::Popup::context_menu(&any)
             .style(menu::style())
-            .show(|ui| {
-                menu::heading(ui, "Columns");
-                for c in Col::ALL {
-                    if c == Col::Name {
-                        continue;
-                    }
-                    let on = self.columns.contains(&c);
-                    let hidden = on && !cols.iter().any(|x| x.0 == c);
-                    // Toggling keeps the menu open so several columns can be changed.
-                    let r = menu::item(
-                        ui,
-                        Lead::Check(on),
-                        c.title(),
-                        hidden.then_some("no room"),
-                        true,
-                    );
-                    if r.clicked() {
-                        if on {
-                            self.columns.retain(|x| *x != c);
-                        } else {
-                            let pos = Col::ALL.iter().position(|x| *x == c).unwrap_or(0);
-                            let at = self
-                                .columns
-                                .iter()
-                                .position(|x| {
-                                    Col::ALL.iter().position(|y| y == x).unwrap_or(0) > pos
-                                })
-                                .unwrap_or(self.columns.len());
-                            self.columns.insert(at, c);
-                        }
-                        changed = true;
-                    }
-                }
-                menu::separator(ui);
-                if menu::item(
-                    ui,
-                    Lead::Icon(icon::ARROW_COUNTER_CLOCKWISE),
-                    "Reset columns",
-                    None,
-                    true,
-                )
-                .clicked()
-                {
-                    self.columns = crate::app::DEFAULT_COLUMNS.to_vec();
-                    self.widths.clear();
-                    changed = true;
-                }
-            });
+            .show(|ui| changed = self.column_menu(ui, cols));
         if changed {
             self.columns_changed();
         }
+    }
+
+    /// Where a dragged column lands; moves it there when dropped.
+    fn drop_marker(
+        &mut self,
+        ui: &Ui,
+        painter: &Painter,
+        rect: Rect,
+        cols: &[(Col, f32, f32)],
+        (c, dropped): (Col, bool),
+        pal: &Palette,
+    ) {
+        let Some(px) = ui.ctx().pointer_latest_pos() else {
+            return;
+        };
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        let at = cols
+            .iter()
+            .filter(|x| f32::midpoint(x.1, x.2) < px.x)
+            .count();
+        let x = cols
+            .get(at)
+            .map(|x| x.1)
+            .or(cols.last().map(|x| x.2))
+            .unwrap_or(px.x);
+        painter.vline(
+            x,
+            rect.y_range().shrink(theme::SP1),
+            Stroke::new(2.0, pal.accent_b),
+        );
+        if dropped {
+            self.move_column(c, cols, at);
+        }
+    }
+
+    /// The column chooser (right-click on the header). Returns whether the
+    /// columns changed.
+    fn column_menu(&mut self, ui: &mut Ui, cols: &[(Col, f32, f32)]) -> bool {
+        let mut changed = false;
+        menu::heading(ui, "Columns");
+        for c in Col::ALL {
+            if c == Col::Name {
+                continue;
+            }
+            let on = self.columns.contains(&c);
+            let hidden = on && !cols.iter().any(|x| x.0 == c);
+            // Toggling keeps the menu open so several columns can be changed.
+            let r = menu::item(
+                ui,
+                Lead::Check(on),
+                c.title(),
+                hidden.then_some("no room"),
+                true,
+            );
+            if r.clicked() {
+                if on {
+                    self.columns.retain(|x| *x != c);
+                } else {
+                    let pos = Col::ALL.iter().position(|x| *x == c).unwrap_or(0);
+                    let at = self
+                        .columns
+                        .iter()
+                        .position(|x| Col::ALL.iter().position(|y| y == x).unwrap_or(0) > pos)
+                        .unwrap_or(self.columns.len());
+                    self.columns.insert(at, c);
+                }
+                changed = true;
+            }
+        }
+        menu::separator(ui);
+        if menu::item(
+            ui,
+            Lead::Icon(icon::ARROW_COUNTER_CLOCKWISE),
+            "Reset columns",
+            None,
+            true,
+        )
+        .clicked()
+        {
+            self.columns = crate::app::DEFAULT_COLUMNS.to_vec();
+            self.widths.clear();
+            changed = true;
+        }
+        changed
     }
 
     /// Move `c` to visible slot `at` (0..=len); hidden columns keep their place.
@@ -216,4 +202,44 @@ impl RdmApp {
         self.columns.insert(pos, c);
         self.columns_changed();
     }
+}
+
+/// A column's title, with the sort arrow when the list is sorted by it.
+fn sort_label(c: Col, sort: Sort, right: bool) -> String {
+    let label = c.title().to_string();
+    if sort.col != c {
+        return label;
+    }
+    let caret = if sort.asc {
+        icon::CARET_UP
+    } else {
+        icon::CARET_DOWN
+    };
+    if right {
+        format!("{caret} {label}")
+    } else {
+        format!("{label} {caret}")
+    }
+}
+
+/// The handle on a column's right edge; the new width while it is dragged.
+fn resize_handle(
+    ui: &Ui,
+    painter: &Painter,
+    rect: Rect,
+    id: egui::Id,
+    (x0, x1): (f32, f32),
+    pal: &Palette,
+) -> Option<f32> {
+    let h = Rect::from_min_max(pos2(x1 - 3.0, rect.top()), pos2(x1 + 3.0, rect.bottom()));
+    let hr = ui.interact(h, id.with("resize"), Sense::drag());
+    if hr.hovered() || hr.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        painter.line_segment(
+            [pos2(x1, rect.top() + 6.0), pos2(x1, rect.bottom() - 6.0)],
+            Stroke::new(1.0, pal.accent_b),
+        );
+    }
+    hr.dragged()
+        .then(|| (x1 - x0 + hr.drag_delta().x).max(MIN_COL))
 }

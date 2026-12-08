@@ -9,7 +9,7 @@ use crate::app::{Action, Density, RdmApp};
 use crate::fmt;
 use crate::list::galley;
 use crate::theme::{self, Palette};
-use crate::widgets::menu;
+use crate::widgets::menu::{self, Lead};
 
 impl RdmApp {
     /// The "when done" choices for one download or queue (radio items), plus a
@@ -62,236 +62,240 @@ impl RdmApp {
             });
     }
 
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn menus(&mut self, ui: &mut Ui) {
-        use menu::{Lead, item};
-        let sel = !self.sel.is_empty();
-        let ctx = ui.ctx().clone();
-        ui.menu_button("File", |ui| {
-            if item(
-                ui,
-                Lead::Icon(icon::PLUS),
-                "Add URL...",
-                Some(&shortcut(&ctx, egui::Key::N)),
-                true,
-            )
-            .clicked()
-            {
-                self.act(Action::AddUrl(None));
-            }
-            if item(
-                ui,
-                Lead::Icon(icon::LIST_PLUS),
-                "Add many downloads...",
-                Some(&ctx.format_shortcut(&egui::KeyboardShortcut::new(
-                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                    egui::Key::N,
-                ))),
-                true,
-            )
-            .clicked()
-            {
-                self.act(Action::Batch(None));
-            }
-            menu::separator(ui);
-            if item(
-                ui,
-                Lead::Icon(icon::GEAR_SIX),
-                "Options...",
-                Some(&shortcut_sym(&ctx, ",")),
-                true,
-            )
-            .clicked()
-            {
-                self.act(Action::Options);
-            }
-            menu::separator(ui);
-            if item(
-                ui,
-                Lead::Icon(icon::SIGN_OUT),
-                "Exit",
-                Some(&shortcut(&ctx, egui::Key::Q)),
-                true,
-            )
-            .clicked()
-            {
-                self.act(Action::Quit);
-            }
-        });
-        ui.menu_button("Downloads", |ui| {
-            if item(
-                ui,
-                Lead::Icon(icon::PLAY),
-                "Resume",
-                Some("Space"),
-                self.can_resume(),
-            )
-            .clicked()
-            {
-                self.act(Action::Resume);
-            }
-            if item(ui, Lead::Icon(icon::PAUSE), "Stop", None, self.can_stop()).clicked() {
-                self.act(Action::Stop);
-            }
-            if item(
-                ui,
-                Lead::Icon(icon::STOP),
-                "Stop all",
-                None,
-                self.any_active(),
-            )
-            .clicked()
-            {
-                self.act(Action::StopAll);
-            }
-            menu::separator(ui);
-            if item(ui, Lead::Icon(icon::TRASH), "Delete...", Some("Del"), sel).clicked() {
-                self.act(Action::Delete);
-            }
-            if item(
-                ui,
-                Lead::Icon(icon::BROOM),
-                "Delete completed",
-                None,
-                self.any_completed(),
-            )
-            .clicked()
-            {
-                self.act(Action::DeleteCompleted);
-            }
-            menu::separator(ui);
-            if item(
-                ui,
-                Lead::Icon(icon::SELECTION_ALL),
-                "Select all",
-                Some(&shortcut(&ctx, egui::Key::A)),
-                true,
-            )
-            .clicked()
-            {
-                self.act(Action::SelectAll);
-            }
-        });
-        ui.menu_button("Queues", |ui| {
-            if item(
-                ui,
-                Lead::Icon(icon::CALENDAR_DOTS),
-                "Queues and scheduler...",
-                None,
-                true,
-            )
-            .clicked()
-            {
-                self.act(Action::Queues(self.focused_queue()));
-            }
-            menu::separator(ui);
-            let queues: Vec<(QueueId, String, bool)> = self
-                .store
-                .queues
-                .iter()
-                .map(|q| (q.id, q.name.clone(), q.running))
-                .collect();
-            for (id, name, running) in queues {
-                let name = rdm_model::queue_display_name(&name);
-                if running {
-                    if item(
-                        ui,
-                        Lead::Icon(icon::STOP_CIRCLE),
-                        &format!("Stop {name}"),
-                        None,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        self.act(Action::StopQueue(id));
-                    }
-                } else if item(
-                    ui,
-                    Lead::Icon(icon::PLAY_CIRCLE),
-                    &format!("Start {name}"),
-                    None,
-                    true,
-                )
-                .clicked()
-                {
-                    self.act(Action::StartQueue(id));
-                }
-            }
-        });
-        ui.menu_button("View", |ui| {
-            let pref = ui.ctx().options(|o| o.theme_preference);
-            menu::heading(ui, "Theme");
-            for (p, l) in [
-                (egui::ThemePreference::System, "Follow the system"),
-                (egui::ThemePreference::Light, "Light"),
-                (egui::ThemePreference::Dark, "Dark"),
-            ] {
-                if item(ui, Lead::Radio(pref == p), l, None, true).clicked() {
-                    self.set_theme(p);
-                }
-            }
-            menu::separator(ui);
-            menu::heading(ui, "Rows");
-            for (d, l) in [
-                (Density::Comfortable, "Comfortable (two lines)"),
-                (Density::Compact, "Compact"),
-            ] {
-                if item(ui, Lead::Radio(self.density == d), l, None, true).clicked() {
-                    self.set_density(d);
-                }
-            }
-            menu::separator(ui);
-            if item(
-                ui,
-                Lead::Check(self.sidebar_open),
-                "Sidebar",
-                Some(&shortcut(&ctx, egui::Key::B)),
-                true,
-            )
-            .clicked()
-            {
-                self.act(Action::ToggleSidebar);
-            }
-            menu::separator(ui);
-            let z = ui.ctx().zoom_factor();
-            if item(
-                ui,
-                Lead::Icon(icon::MAGNIFYING_GLASS_PLUS),
-                "Zoom in",
-                Some(&shortcut_sym(&ctx, "+")),
-                z < 3.0,
-            )
-            .clicked()
-            {
-                self.act(Action::Zoom(1));
-            }
-            if item(
-                ui,
-                Lead::Icon(icon::MAGNIFYING_GLASS_MINUS),
-                "Zoom out",
-                Some(&shortcut_sym(&ctx, "−")),
-                z > 0.5,
-            )
-            .clicked()
-            {
-                self.act(Action::Zoom(-1));
-            }
-            if item(
-                ui,
-                Lead::None,
-                &format!("Actual size ({:.0}%)", z * 100.0),
-                Some(&shortcut(&ctx, egui::Key::Num0)),
-                (z - 1.0).abs() > 0.01,
-            )
-            .clicked()
-            {
-                self.act(Action::Zoom(0));
-            }
-        });
+        ui.menu_button("File", |ui| self.file_menu(ui));
+        ui.menu_button("Downloads", |ui| self.downloads_menu(ui));
+        ui.menu_button("Queues", |ui| self.queues_menu(ui));
+        ui.menu_button("View", |ui| self.view_menu(ui));
         ui.menu_button("Help", |ui| {
             menu::note(ui, &format!("rdm {}", env!("CARGO_PKG_VERSION")));
             menu::note(ui, "MIT license");
         });
+    }
+
+    /// A menu item that does `a` when clicked.
+    fn entry(
+        &mut self,
+        ui: &mut Ui,
+        lead: Lead<'_>,
+        label: &str,
+        keys: Option<&str>,
+        on: bool,
+        a: Action,
+    ) {
+        if menu::item(ui, lead, label, keys, on).clicked() {
+            self.act(a);
+        }
+    }
+
+    fn file_menu(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let n = shortcut(&ctx, egui::Key::N);
+        let many = ctx.format_shortcut(&egui::KeyboardShortcut::new(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::N,
+        ));
+        let options = shortcut_sym(&ctx, ",");
+        let quit = shortcut(&ctx, egui::Key::Q);
+        self.entry(
+            ui,
+            Lead::Icon(icon::PLUS),
+            "Add URL...",
+            Some(&n),
+            true,
+            Action::AddUrl(None),
+        );
+        self.entry(
+            ui,
+            Lead::Icon(icon::LIST_PLUS),
+            "Add many downloads...",
+            Some(&many),
+            true,
+            Action::Batch(None),
+        );
+        menu::separator(ui);
+        self.entry(
+            ui,
+            Lead::Icon(icon::GEAR_SIX),
+            "Options...",
+            Some(&options),
+            true,
+            Action::Options,
+        );
+        menu::separator(ui);
+        self.entry(
+            ui,
+            Lead::Icon(icon::SIGN_OUT),
+            "Exit",
+            Some(&quit),
+            true,
+            Action::Quit,
+        );
+    }
+
+    fn downloads_menu(&mut self, ui: &mut Ui) {
+        let sel = !self.sel.is_empty();
+        let all = shortcut(ui.ctx(), egui::Key::A);
+        let (resume, stop, any) = (self.can_resume(), self.can_stop(), self.any_active());
+        self.entry(
+            ui,
+            Lead::Icon(icon::PLAY),
+            "Resume",
+            Some("Space"),
+            resume,
+            Action::Resume,
+        );
+        self.entry(
+            ui,
+            Lead::Icon(icon::PAUSE),
+            "Stop",
+            None,
+            stop,
+            Action::Stop,
+        );
+        self.entry(
+            ui,
+            Lead::Icon(icon::STOP),
+            "Stop all",
+            None,
+            any,
+            Action::StopAll,
+        );
+        menu::separator(ui);
+        self.entry(
+            ui,
+            Lead::Icon(icon::TRASH),
+            "Delete...",
+            Some("Del"),
+            sel,
+            Action::Delete,
+        );
+        let done = self.any_completed();
+        self.entry(
+            ui,
+            Lead::Icon(icon::BROOM),
+            "Delete completed",
+            None,
+            done,
+            Action::DeleteCompleted,
+        );
+        menu::separator(ui);
+        self.entry(
+            ui,
+            Lead::Icon(icon::SELECTION_ALL),
+            "Select all",
+            Some(&all),
+            true,
+            Action::SelectAll,
+        );
+    }
+
+    fn queues_menu(&mut self, ui: &mut Ui) {
+        let focused = Action::Queues(self.focused_queue());
+        self.entry(
+            ui,
+            Lead::Icon(icon::CALENDAR_DOTS),
+            "Queues and scheduler...",
+            None,
+            true,
+            focused,
+        );
+        menu::separator(ui);
+        let queues: Vec<(QueueId, String, bool)> = self
+            .store
+            .queues
+            .iter()
+            .map(|q| (q.id, q.name.clone(), q.running))
+            .collect();
+        for (id, name, running) in queues {
+            let name = rdm_model::queue_display_name(&name);
+            if running {
+                let label = format!("Stop {name}");
+                self.entry(
+                    ui,
+                    Lead::Icon(icon::STOP_CIRCLE),
+                    &label,
+                    None,
+                    true,
+                    Action::StopQueue(id),
+                );
+            } else {
+                let label = format!("Start {name}");
+                self.entry(
+                    ui,
+                    Lead::Icon(icon::PLAY_CIRCLE),
+                    &label,
+                    None,
+                    true,
+                    Action::StartQueue(id),
+                );
+            }
+        }
+    }
+
+    fn view_menu(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let pref = ctx.options(|o| o.theme_preference);
+        menu::heading(ui, "Theme");
+        for (p, l) in [
+            (egui::ThemePreference::System, "Follow the system"),
+            (egui::ThemePreference::Light, "Light"),
+            (egui::ThemePreference::Dark, "Dark"),
+        ] {
+            if menu::item(ui, Lead::Radio(pref == p), l, None, true).clicked() {
+                self.set_theme(p);
+            }
+        }
+        menu::separator(ui);
+        menu::heading(ui, "Rows");
+        for (d, l) in [
+            (Density::Comfortable, "Comfortable (two lines)"),
+            (Density::Compact, "Compact"),
+        ] {
+            if menu::item(ui, Lead::Radio(self.density == d), l, None, true).clicked() {
+                self.set_density(d);
+            }
+        }
+        menu::separator(ui);
+        let b = shortcut(&ctx, egui::Key::B);
+        let open = self.sidebar_open;
+        self.entry(
+            ui,
+            Lead::Check(open),
+            "Sidebar",
+            Some(&b),
+            true,
+            Action::ToggleSidebar,
+        );
+        menu::separator(ui);
+        let z = ctx.zoom_factor();
+        let (plus, minus) = (shortcut_sym(&ctx, "+"), shortcut_sym(&ctx, "\u{2212}"));
+        let actual = format!("Actual size ({:.0}%)", z * 100.0);
+        let zero = shortcut(&ctx, egui::Key::Num0);
+        self.entry(
+            ui,
+            Lead::Icon(icon::MAGNIFYING_GLASS_PLUS),
+            "Zoom in",
+            Some(&plus),
+            z < 3.0,
+            Action::Zoom(1),
+        );
+        self.entry(
+            ui,
+            Lead::Icon(icon::MAGNIFYING_GLASS_MINUS),
+            "Zoom out",
+            Some(&minus),
+            z > 0.5,
+            Action::Zoom(-1),
+        );
+        self.entry(
+            ui,
+            Lead::None,
+            &actual,
+            Some(&zero),
+            (z - 1.0).abs() > 0.01,
+            Action::Zoom(0),
+        );
     }
 
     fn filter_pill(&mut self, ui: &mut Ui, pal: &Palette) {

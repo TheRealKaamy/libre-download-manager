@@ -44,7 +44,6 @@ impl RdmApp {
             });
     }
 
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn sidebar_nodes(&mut self, ui: &mut Ui, pal: &Palette) {
         ui.spacing_mut().item_spacing.y = 2.0;
         self.node(ui, pal, View::All, icon::TRAY, "All downloads", 0, None);
@@ -66,43 +65,20 @@ impl RdmApp {
             self.node(ui, pal, View::Category(c.clone()), glyph, &c, 1, None);
         }
         section(ui, pal, "Status");
-        self.node(
-            ui,
-            pal,
-            View::Downloading,
-            icon::ARROW_CIRCLE_DOWN,
-            "Downloading",
-            0,
-            None,
-        );
-        self.node(
-            ui,
-            pal,
-            View::Unfinished,
-            icon::DOWNLOAD_SIMPLE,
-            "Unfinished",
-            0,
-            None,
-        );
-        self.node(
-            ui,
-            pal,
-            View::Finished,
-            icon::CHECK_CIRCLE,
-            "Finished",
-            0,
-            None,
-        );
-        self.node(
-            ui,
-            pal,
-            View::Failed,
-            icon::WARNING_CIRCLE,
-            "Failed",
-            0,
-            None,
-        );
+        for (view, glyph, label) in [
+            (View::Downloading, icon::ARROW_CIRCLE_DOWN, "Downloading"),
+            (View::Unfinished, icon::DOWNLOAD_SIMPLE, "Unfinished"),
+            (View::Finished, icon::CHECK_CIRCLE, "Finished"),
+            (View::Failed, icon::WARNING_CIRCLE, "Failed"),
+        ] {
+            self.node(ui, pal, view, glyph, label, 0, None);
+        }
         section(ui, pal, "Queues");
+        self.queue_nodes(ui, pal);
+    }
+
+    /// One row per queue, with a badge when it runs or has a schedule.
+    fn queue_nodes(&mut self, ui: &mut Ui, pal: &Palette) {
         let queues: Vec<(QueueId, String, bool, bool, bool)> = self
             .store
             .queues
@@ -132,43 +108,37 @@ impl RdmApp {
             let r = self.node(ui, pal, View::Queue(id), glyph, label, 0, badge);
             egui::Popup::context_menu(&r)
                 .style(menu::style())
-                .show(|ui| {
-                    if running {
-                        if menu::item(ui, Lead::Icon(icon::STOP_CIRCLE), "Stop queue", None, true)
-                            .clicked()
-                        {
-                            self.act(Action::StopQueue(id));
-                        }
-                    } else if menu::item(
-                        ui,
-                        Lead::Icon(icon::PLAY_CIRCLE),
-                        "Start queue",
-                        None,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        self.act(Action::StartQueue(id));
-                    }
-                    menu::submenu(
-                        ui,
-                        Lead::Icon(icon::POWER),
-                        "When the queue finishes",
-                        |ui| self.when_done_items(ui, crate::store::Holder::Queue(id)),
-                    );
-                    menu::separator(ui);
-                    if menu::item(
-                        ui,
-                        Lead::Icon(icon::CALENDAR_DOTS),
-                        "Schedule and settings...",
-                        None,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        self.act(Action::Queues(Some(id)));
-                    }
-                });
+                .show(|ui| self.queue_menu(ui, id, running));
+        }
+    }
+
+    /// Right-click on a queue: start or stop it, when done, its settings.
+    fn queue_menu(&mut self, ui: &mut Ui, id: QueueId, running: bool) {
+        if running {
+            if menu::item(ui, Lead::Icon(icon::STOP_CIRCLE), "Stop queue", None, true).clicked() {
+                self.act(Action::StopQueue(id));
+            }
+        } else if menu::item(ui, Lead::Icon(icon::PLAY_CIRCLE), "Start queue", None, true).clicked()
+        {
+            self.act(Action::StartQueue(id));
+        }
+        menu::submenu(
+            ui,
+            Lead::Icon(icon::POWER),
+            "When the queue finishes",
+            |ui| self.when_done_items(ui, crate::store::Holder::Queue(id)),
+        );
+        menu::separator(ui);
+        if menu::item(
+            ui,
+            Lead::Icon(icon::CALENDAR_DOTS),
+            "Schedule and settings...",
+            None,
+            true,
+        )
+        .clicked()
+        {
+            self.act(Action::Queues(Some(id)));
         }
     }
 

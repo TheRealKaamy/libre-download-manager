@@ -2,7 +2,7 @@
 
 use egui::{RichText, Ui, vec2};
 use jiff::civil::{Date, Time};
-use rdm_ipc::api::{QueueKind, QueuePatch, QueueView};
+use rdm_ipc::api::{QueueId, QueueKind, QueuePatch, QueueView};
 use rdm_model::schedule::{Days, Schedule};
 
 use crate::theme;
@@ -28,7 +28,6 @@ fn time_of((h, m): (u32, u32)) -> Time {
 }
 
 impl QueuesWin {
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     pub(super) fn schedule_page(
         &mut self,
         ui: &mut Ui,
@@ -39,7 +38,6 @@ impl QueuesWin {
         let pal = theme::palette(ui.ctx());
         let mut s = schedule_of(q);
         let before = s.clone();
-        let indent = 26.0;
         ui.spacing_mut().item_spacing.y = theme::SP2;
 
         let mut starts = s.start.is_some();
@@ -52,7 +50,7 @@ impl QueuesWin {
             .clone()
             .unwrap_or((jiff::civil::time(2, 0, 0, 0), Days::Daily));
         form::line(ui, |ui| {
-            ui.add_space(indent);
+            ui.add_space(INDENT);
             ui.label(RichText::new("at").color(pal.text2));
             let mut v = hm(t);
             if form::time(ui, egui::Id::new(("q-start", q.id)), &mut v, enabled) {
@@ -66,29 +64,67 @@ impl QueuesWin {
                 _ => sh.now.date().to_string(),
             };
         }
-        let mut bad_date = false;
+        self.day_choice(ui, &mut days, enabled, INDENT);
+        let bad_date = self.day_details(ui, q.id, &mut days, enabled, INDENT);
+        if enabled {
+            s.start = Some((t, days));
+        }
+
+        ui.add_space(theme::SP3);
+        stop_row(ui, q.id, &mut s);
+
+        if q.kind == QueueKind::Sync {
+            ui.add_space(theme::SP3);
+            sync_row(ui, q.id, &mut s);
+        }
+        if s != before && !bad_date {
+            acts.push(Act::PatchQueue(
+                q.id,
+                QueuePatch {
+                    schedule: Some(s.is_set().then_some(s)),
+                    ..QueuePatch::default()
+                },
+            ));
+        }
+    }
+
+    /// Every day, on some days, or once.
+    fn day_choice(&self, ui: &mut Ui, days: &mut Days, enabled: bool, indent: f32) {
         ui.horizontal(|ui| {
             ui.add_space(indent);
             ui.add_enabled_ui(enabled, |ui| {
-                if form::radio(ui, days == Days::Daily, "Every day").clicked() {
-                    days = Days::Daily;
+                if form::radio(ui, *days == Days::Daily, "Every day").clicked() {
+                    *days = Days::Daily;
                 }
                 ui.add_space(theme::SP3);
                 if form::radio(ui, matches!(days, Days::Weekdays(_)), "On these days").clicked()
                     && !matches!(days, Days::Weekdays(_))
                 {
-                    days = Days::Weekdays(0b001_1111);
+                    *days = Days::Weekdays(0b001_1111);
                 }
                 ui.add_space(theme::SP3);
                 if form::radio(ui, matches!(days, Days::Once(_)), "Once").clicked()
                     && !matches!(days, Days::Once(_))
                     && let Ok(d) = self.date.trim().parse::<Date>()
                 {
-                    days = Days::Once(d);
+                    *days = Days::Once(d);
                 }
             });
         });
-        match &mut days {
+    }
+
+    /// The weekdays, or the date. Returns whether the typed date is bad.
+    fn day_details(
+        &mut self,
+        ui: &mut Ui,
+        id: QueueId,
+        days: &mut Days,
+        enabled: bool,
+        indent: f32,
+    ) -> bool {
+        let pal = theme::palette(ui.ctx());
+        let mut bad_date = false;
+        match days {
             Days::Weekdays(mask) => {
                 ui.horizontal(|ui| {
                     ui.add_space(indent);
@@ -111,7 +147,7 @@ impl QueuesWin {
                     ui.allocate_ui(vec2(150.0, theme::CONTROL_H + 4.0), |ui| {
                         let r = controls::field(
                             ui,
-                            egui::Id::new(("q-date", q.id)),
+                            egui::Id::new(("q-date", id)),
                             &mut self.date,
                             "YYYY-MM-DD",
                         );
@@ -129,69 +165,59 @@ impl QueuesWin {
             }
             Days::Daily => {}
         }
-        if enabled {
-            s.start = Some((t, days));
-        }
-
-        ui.add_space(theme::SP3);
-        let mut stops = s.stop.is_some();
-        form::line(ui, |ui| {
-            if controls::checkbox(ui, &mut stops, "Stop the queue at").changed() {
-                s.stop = stops.then(|| jiff::civil::time(7, 0, 0, 0));
-            }
-            let mut v = hm(s.stop.unwrap_or(jiff::civil::time(7, 0, 0, 0)));
-            if form::time(
-                ui,
-                egui::Id::new(("q-stop", q.id)),
-                &mut v,
-                s.stop.is_some(),
-            ) {
-                s.stop = Some(time_of(v));
-            }
-            form::info(
-                ui,
-                "At this time the queue pauses its downloads. They go on the next \
-                 time the queue starts.",
-            );
-        });
-
-        if q.kind == QueueKind::Sync {
-            ui.add_space(theme::SP3);
-            let mut repeat = s.sync_every.is_some();
-            form::line(ui, |ui| {
-                if controls::checkbox(ui, &mut repeat, "Check for changes every").changed() {
-                    s.sync_every = repeat.then(|| jiff::SignedDuration::from_mins(60));
-                }
-                let mut mins = s.sync_every.map_or(60, |d| {
-                    u32::try_from((d.as_secs() / 60).clamp(1, 1440)).unwrap_or(1440)
-                });
-                if form::spin(
-                    ui,
-                    egui::Id::new(("q-sync", q.id)),
-                    &mut mins,
-                    5..=720,
-                    false,
-                    s.sync_every.is_some(),
-                ) {
-                    s.sync_every = Some(jiff::SignedDuration::from_mins(i64::from(mins)));
-                }
-                ui.label(RichText::new("minutes").color(pal.text2));
-                form::info(
-                    ui,
-                    "rdm checks the files in this queue again and again, at this \
-                     interval. If a file changed on the website, rdm downloads the new \
-                     version.",
-                );
-            });
-        }
-        if s != before && !bad_date {
-            acts.push(Act::PatchQueue(
-                q.id,
-                QueuePatch {
-                    schedule: Some(s.is_set().then_some(s)),
-                    ..QueuePatch::default()
-                },
-            ));
-        }
+        bad_date
     }
+}
+
+/// How far the rows under a check box are indented.
+const INDENT: f32 = 26.0;
+
+/// "Stop the queue at" and the time.
+fn stop_row(ui: &mut Ui, id: QueueId, s: &mut Schedule) {
+    let mut stops = s.stop.is_some();
+    form::line(ui, |ui| {
+        if controls::checkbox(ui, &mut stops, "Stop the queue at").changed() {
+            s.stop = stops.then(|| jiff::civil::time(7, 0, 0, 0));
+        }
+        let mut v = hm(s.stop.unwrap_or(jiff::civil::time(7, 0, 0, 0)));
+        if form::time(ui, egui::Id::new(("q-stop", id)), &mut v, s.stop.is_some()) {
+            s.stop = Some(time_of(v));
+        }
+        form::info(
+            ui,
+            "At this time the queue pauses its downloads. They go on the next \
+             time the queue starts.",
+        );
+    });
+}
+
+/// Sync queues: how often to check the files for changes.
+fn sync_row(ui: &mut Ui, id: QueueId, s: &mut Schedule) {
+    let pal = theme::palette(ui.ctx());
+    let mut repeat = s.sync_every.is_some();
+    form::line(ui, |ui| {
+        if controls::checkbox(ui, &mut repeat, "Check for changes every").changed() {
+            s.sync_every = repeat.then(|| jiff::SignedDuration::from_mins(60));
+        }
+        let mut mins = s.sync_every.map_or(60, |d| {
+            u32::try_from((d.as_secs() / 60).clamp(1, 1440)).unwrap_or(1440)
+        });
+        if form::spin(
+            ui,
+            egui::Id::new(("q-sync", id)),
+            &mut mins,
+            5..=720,
+            false,
+            s.sync_every.is_some(),
+        ) {
+            s.sync_every = Some(jiff::SignedDuration::from_mins(i64::from(mins)));
+        }
+        ui.label(RichText::new("minutes").color(pal.text2));
+        form::info(
+            ui,
+            "rdm checks the files in this queue again and again, at this \
+             interval. If a file changed on the website, rdm downloads the new \
+             version.",
+        );
+    });
 }

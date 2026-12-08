@@ -142,7 +142,6 @@ impl Window for QueuesWin {
         Some(Spec::new(KEY, "Queues and scheduler", size::QUEUES).resizable())
     }
 
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn show(&mut self, ui: &mut Ui, sh: &Shared) -> Vec<Act> {
         let pal = theme::palette(ui.ctx());
         let mut close = close_requested(ui);
@@ -152,51 +151,13 @@ impl Window for QueuesWin {
             self.sel = queues.first().map(|q| q.id);
         }
         let sel = self.sel;
-        let mut pick: Option<QueueId> = None;
         let body_h = ui.available_height() - theme::CONTROL_H - theme::SP4 - MARGIN_GAP;
+        let mut pick: Option<QueueId> = None;
         let mut new_queue = false;
         ui.horizontal_top(|ui| {
-            // Queue list.
-            ui.vertical(|ui| {
-                ui.set_width(LIST_W);
-                ui.set_height(body_h);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for q in queues {
-                    let glyph = if q.kind == QueueKind::Sync {
-                        icon::ARROWS_CLOCKWISE
-                    } else {
-                        icon::QUEUE
-                    };
-                    let badge = if q.running {
-                        Some((icon::PLAY, pal.done))
-                    } else if q.next_start_unix.is_some() {
-                        Some((icon::CLOCK, pal.text2))
-                    } else {
-                        None
-                    };
-                    let r = form::nav_item(
-                        ui,
-                        glyph,
-                        queue_display_name(&q.name),
-                        sel == Some(q.id),
-                        badge,
-                    );
-                    if r.clicked() {
-                        pick = Some(q.id);
-                    }
-                }
-                ui.add_space(theme::SP2);
-                if controls::button(
-                    ui,
-                    &format!("{}  New queue", icon::PLUS),
-                    Kind::Secondary,
-                    true,
-                )
-                .clicked()
-                {
-                    new_queue = true;
-                }
-            });
+            let (p, n) = queue_list(ui, queues, sel, body_h);
+            pick = p;
+            new_queue = n;
             let (sep, _) = ui.allocate_exact_size(vec2(1.0, body_h), egui::Sense::hover());
             ui.painter().vline(
                 sep.center().x,
@@ -222,18 +183,7 @@ impl Window for QueuesWin {
             self.error = None;
         }
         if new_queue {
-            let mut n = 1;
-            let name = loop {
-                let candidate = if n == 1 {
-                    "New queue".to_string()
-                } else {
-                    format!("New queue {n}")
-                };
-                if !queues.iter().any(|q| q.name == candidate) {
-                    break candidate;
-                }
-                n += 1;
-            };
+            let name = new_name(queues);
             acts.push(Act::Send(
                 QueueReq::Create {
                     name,
@@ -288,3 +238,67 @@ impl Window for QueuesWin {
 
 /// Space under the body before the footer's hairline.
 const MARGIN_GAP: f32 = theme::SP5;
+
+/// The list of queues on the left, and New queue under it. Returns the queue
+/// clicked, and whether New queue was.
+fn queue_list(
+    ui: &mut Ui,
+    queues: &[QueueView],
+    sel: Option<QueueId>,
+    body_h: f32,
+) -> (Option<QueueId>, bool) {
+    let pal = theme::palette(ui.ctx());
+    let mut pick = None;
+    let mut new_queue = false;
+    ui.vertical(|ui| {
+        ui.set_width(LIST_W);
+        ui.set_height(body_h);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for q in queues {
+            let glyph = if q.kind == QueueKind::Sync {
+                icon::ARROWS_CLOCKWISE
+            } else {
+                icon::QUEUE
+            };
+            let badge = if q.running {
+                Some((icon::PLAY, pal.done))
+            } else if q.next_start_unix.is_some() {
+                Some((icon::CLOCK, pal.text2))
+            } else {
+                None
+            };
+            let name = queue_display_name(&q.name);
+            if form::nav_item(ui, glyph, name, sel == Some(q.id), badge).clicked() {
+                pick = Some(q.id);
+            }
+        }
+        ui.add_space(theme::SP2);
+        if controls::button(
+            ui,
+            &format!("{}  New queue", icon::PLUS),
+            Kind::Secondary,
+            true,
+        )
+        .clicked()
+        {
+            new_queue = true;
+        }
+    });
+    (pick, new_queue)
+}
+
+/// "New queue", or "New queue 2" and so on when that name is taken.
+fn new_name(queues: &[QueueView]) -> String {
+    let mut n = 1;
+    loop {
+        let candidate = if n == 1 {
+            "New queue".to_string()
+        } else {
+            format!("New queue {n}")
+        };
+        if !queues.iter().any(|q| q.name == candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}

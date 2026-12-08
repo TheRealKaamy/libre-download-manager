@@ -37,7 +37,6 @@ impl TitleStyle {
 }
 
 /// Draw the title bar across the top of `ui` (a whole viewport).
-#[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
 pub(crate) fn title_bar(ui: &mut Ui, style: TitleStyle, title: &str) {
     let pal = theme::palette(ui.ctx());
     let h = style.height();
@@ -79,100 +78,122 @@ pub(crate) fn title_bar(ui: &mut Ui, style: TitleStyle, title: &str) {
         (icon::X, egui::ViewportCommand::Close, "Close"),
     ];
     match style {
-        TitleStyle::Windows => {
-            let g = galley(
-                ui.painter(),
-                title,
-                theme::font(theme::SMALL + 0.5),
-                fg,
-                rect.width() - 160.0,
-            );
-            ui.painter().galley(
-                pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0),
-                g,
-                fg,
-            );
-            let bw = 46.0;
-            for (i, (glyph, cmd, name)) in cmds.into_iter().enumerate() {
-                let r = egui::Rect::from_min_size(
-                    pos2(rect.right() - bw * (3 - i) as f32, rect.top()),
-                    vec2(bw, h),
-                );
-                let resp = ui.interact(r, ui.id().with(("tb", i)), Sense::click());
-                let close = i == 2;
-                if resp.hovered() {
-                    let c = if close {
-                        Color32::from_rgb(0xC4, 0x2B, 0x1C)
-                    } else {
-                        pal.row_hover
-                    };
-                    ui.painter().rect_filled(r, 0.0, c);
-                }
-                let c = if close && resp.hovered() {
-                    Color32::WHITE
-                } else {
-                    fg
-                };
-                let g = galley(ui.painter(), glyph, theme::font(14.0), c, bw);
-                ui.painter().galley(r.center() - g.size() / 2.0, g, c);
-                if resp.on_hover_text(name).clicked() {
-                    ui.ctx().send_viewport_cmd(cmd);
-                }
-            }
+        TitleStyle::Windows => windows_bar(ui, rect, title, fg, cmds),
+        TitleStyle::Gnome => gnome_bar(ui, rect, title, fg, cmds),
+        TitleStyle::MacOs => mac_bar(ui, rect, title, (fg, focused), &cmds),
+    }
+}
+
+/// The window buttons: glyph, what they do, name.
+type Buttons = [(&'static str, egui::ViewportCommand, &'static str); 3];
+
+/// Title at the left, square buttons at the right.
+fn windows_bar(ui: &mut Ui, rect: egui::Rect, title: &str, fg: Color32, cmds: Buttons) {
+    let pal = theme::palette(ui.ctx());
+    let h = rect.height();
+    let g = galley(
+        ui.painter(),
+        title,
+        theme::font(theme::SMALL + 0.5),
+        fg,
+        rect.width() - 160.0,
+    );
+    ui.painter().galley(
+        pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0),
+        g,
+        fg,
+    );
+    let bw = 46.0;
+    for (i, (glyph, cmd, name)) in cmds.into_iter().enumerate() {
+        let r = egui::Rect::from_min_size(
+            pos2(rect.right() - bw * (3 - i) as f32, rect.top()),
+            vec2(bw, h),
+        );
+        let resp = ui.interact(r, ui.id().with(("tb", i)), Sense::click());
+        let close = i == 2;
+        if resp.hovered() {
+            let c = if close {
+                Color32::from_rgb(0xC4, 0x2B, 0x1C)
+            } else {
+                pal.row_hover
+            };
+            ui.painter().rect_filled(r, 0.0, c);
         }
-        TitleStyle::Gnome => {
-            let g = galley(
-                ui.painter(),
-                title,
-                theme::font_bold(theme::BODY),
-                fg,
-                rect.width() - 200.0,
-            );
-            ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
-            for (i, (glyph, cmd, name)) in cmds.into_iter().enumerate() {
-                let c = pos2(rect.right() - 20.0 - 32.0 * (2 - i) as f32, rect.center().y);
-                let r = egui::Rect::from_center_size(c, vec2(24.0, 24.0));
-                let resp = ui.interact(r, ui.id().with(("tb", i)), Sense::click());
-                let bg = if resp.hovered() {
-                    pal.button_hover
-                } else {
-                    pal.button
-                };
-                ui.painter().circle_filled(c, 12.0, bg);
-                let g = galley(ui.painter(), glyph, theme::font(12.0), fg, 24.0);
-                ui.painter().galley(c - g.size() / 2.0, g, fg);
-                if resp.on_hover_text(name).clicked() {
-                    ui.ctx().send_viewport_cmd(cmd);
-                }
-            }
+        let c = if close && resp.hovered() {
+            Color32::WHITE
+        } else {
+            fg
+        };
+        let g = galley(ui.painter(), glyph, theme::font(14.0), c, bw);
+        ui.painter().galley(r.center() - g.size() / 2.0, g, c);
+        if resp.on_hover_text(name).clicked() {
+            ui.ctx().send_viewport_cmd(cmd);
         }
-        TitleStyle::MacOs => {
-            let g = galley(
-                ui.painter(),
-                title,
-                theme::font_bold(theme::SMALL + 0.5),
-                fg,
-                rect.width() - 160.0,
-            );
-            ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
-            let colors = [
-                Color32::from_rgb(0xFE, 0x5F, 0x57),
-                Color32::from_rgb(0xFE, 0xBC, 0x2E),
-                Color32::from_rgb(0x28, 0xC8, 0x40),
-            ];
-            // Close, minimise, zoom from the left.
-            let order = [2usize, 0, 1];
-            for (slot, i) in order.into_iter().enumerate() {
-                let (_, cmd, name) = cmds[i].clone();
-                let c = pos2(rect.left() + 18.0 + 20.0 * slot as f32, rect.center().y);
-                let r = egui::Rect::from_center_size(c, vec2(14.0, 14.0));
-                let resp = ui.interact(r, ui.id().with(("tb", i)), Sense::click());
-                let col = if focused { colors[slot] } else { pal.track };
-                ui.painter().circle_filled(c, 6.0, col);
-                if resp.on_hover_text(name).clicked() {
-                    ui.ctx().send_viewport_cmd(cmd);
-                }
-            }
+    }
+}
+
+/// Title in the middle, round buttons at the right.
+fn gnome_bar(ui: &mut Ui, rect: egui::Rect, title: &str, fg: Color32, cmds: Buttons) {
+    let pal = theme::palette(ui.ctx());
+    let g = galley(
+        ui.painter(),
+        title,
+        theme::font_bold(theme::BODY),
+        fg,
+        rect.width() - 200.0,
+    );
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
+    for (i, (glyph, cmd, name)) in cmds.into_iter().enumerate() {
+        let c = pos2(rect.right() - 20.0 - 32.0 * (2 - i) as f32, rect.center().y);
+        let r = egui::Rect::from_center_size(c, vec2(24.0, 24.0));
+        let resp = ui.interact(r, ui.id().with(("tb", i)), Sense::click());
+        let bg = if resp.hovered() {
+            pal.button_hover
+        } else {
+            pal.button
+        };
+        ui.painter().circle_filled(c, 12.0, bg);
+        let g = galley(ui.painter(), glyph, theme::font(12.0), fg, 24.0);
+        ui.painter().galley(c - g.size() / 2.0, g, fg);
+        if resp.on_hover_text(name).clicked() {
+            ui.ctx().send_viewport_cmd(cmd);
+        }
+    }
+}
+
+/// Colored dots at the left, title in the middle.
+fn mac_bar(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    title: &str,
+    (fg, focused): (Color32, bool),
+    cmds: &Buttons,
+) {
+    let pal = theme::palette(ui.ctx());
+    let g = galley(
+        ui.painter(),
+        title,
+        theme::font_bold(theme::SMALL + 0.5),
+        fg,
+        rect.width() - 160.0,
+    );
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
+    let colors = [
+        Color32::from_rgb(0xFE, 0x5F, 0x57),
+        Color32::from_rgb(0xFE, 0xBC, 0x2E),
+        Color32::from_rgb(0x28, 0xC8, 0x40),
+    ];
+    // Close, minimise, zoom from the left.
+    let order = [2usize, 0, 1];
+    for (slot, i) in order.into_iter().enumerate() {
+        let (_, cmd, name) = cmds[i].clone();
+        let c = pos2(rect.left() + 18.0 + 20.0 * slot as f32, rect.center().y);
+        let r = egui::Rect::from_center_size(c, vec2(14.0, 14.0));
+        let resp = ui.interact(r, ui.id().with(("tb", i)), Sense::click());
+        let col = if focused { colors[slot] } else { pal.track };
+        ui.painter().circle_filled(c, 6.0, col);
+        if resp.on_hover_text(name).clicked() {
+            ui.ctx().send_viewport_cmd(cmd);
         }
     }
 }

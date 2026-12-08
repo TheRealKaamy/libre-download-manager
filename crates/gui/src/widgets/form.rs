@@ -197,7 +197,6 @@ pub fn spin(
 }
 
 /// [`spin`] with a custom height (native dialogs use push-button height).
-#[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
 pub fn spin_h(
     ui: &mut Ui,
     id: Id,
@@ -208,14 +207,7 @@ pub fn spin_h(
     h: f32,
 ) -> bool {
     let pal = theme::palette(ui.ctx());
-    let show = |v: u32| {
-        if pad {
-            format!("{v:02}")
-        } else {
-            v.to_string()
-        }
-    };
-    let digits = show(*range.end()).len().max(2) as f32;
+    let digits = spin_shown(*range.end(), pad).len().max(2) as f32;
     let field_w = 20.0 + digits * 9.0;
     let btn = h - 4.0;
     let (rect, _) = ui.allocate_exact_size(vec2(field_w + 2.0 * btn, h), Sense::hover());
@@ -233,12 +225,7 @@ pub fn spin_h(
         egui::StrokeKind::Inside,
     );
     let before = *value;
-    let step = |delta: i64, value: &mut u32| {
-        let v =
-            (i64::from(*value) + delta).clamp(i64::from(*range.start()), i64::from(*range.end()));
-        *value = num::i64_to_u32(v);
-    };
-    // − and + on the right, like a GTK spin button.
+    // Minus and plus on the right, like a GTK spin button.
     let minus = Rect::from_min_size(pos2(rect.right() - 2.0 * btn, rect.top()), vec2(btn, h));
     let plus = Rect::from_min_size(pos2(rect.right() - btn, rect.top()), vec2(btn, h));
     for (r, glyph, delta, name) in [
@@ -251,43 +238,82 @@ pub fn spin_h(
             } else {
                 *value < *range.end()
             };
-        let resp = ui.interact(
-            r,
-            id.with(name),
-            if can { Sense::click() } else { Sense::hover() },
-        );
-        if can && resp.hovered() {
-            ui.painter()
-                .rect_filled(r.shrink(3.0), radius, pal.button_hover);
+        if spin_button(ui, r, id.with(name), glyph, name, can) {
+            spin_step(value, delta, &range);
         }
-        let c = if can {
-            pal.text
-        } else {
-            pal.text2.gamma_multiply(0.5)
-        };
-        let g = galley(ui.painter(), glyph, theme::font(theme::ICON_SM), c, btn);
-        ui.painter().galley(r.center() - g.size() / 2.0, g, c);
-        if resp.clicked() {
-            step(delta, value);
-        }
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, can, name));
     }
     ui.painter().vline(
         minus.left(),
         rect.y_range().shrink(8.0),
         Stroke::new(1.0, pal.hairline),
     );
-    // The text: an edit buffer lives in memory while the field has focus.
+    let inner = Rect::from_min_max(rect.min, pos2(minus.left(), rect.bottom()))
+        .shrink2(vec2(theme::SP2, 0.0));
+    spin_text(ui, id, inner, (focused, enabled), value, &range, pad);
+    *value != before
+}
+
+/// How a spin box writes its number.
+fn spin_shown(v: u32, pad: bool) -> String {
+    if pad {
+        format!("{v:02}")
+    } else {
+        v.to_string()
+    }
+}
+
+/// Add `delta`, staying in `range`.
+fn spin_step(value: &mut u32, delta: i64, range: &RangeInclusive<u32>) {
+    let v = (i64::from(*value) + delta).clamp(i64::from(*range.start()), i64::from(*range.end()));
+    *value = num::i64_to_u32(v);
+}
+
+/// The minus or plus button of a spin box. Returns whether it was clicked.
+fn spin_button(ui: &mut Ui, r: Rect, id: Id, glyph: &str, name: &str, can: bool) -> bool {
+    let pal = theme::palette(ui.ctx());
+    let radius = CornerRadius::same(theme::RADIUS_CONTROL);
+    let resp = ui.interact(r, id, if can { Sense::click() } else { Sense::hover() });
+    if can && resp.hovered() {
+        ui.painter()
+            .rect_filled(r.shrink(3.0), radius, pal.button_hover);
+    }
+    let c = if can {
+        pal.text
+    } else {
+        pal.text2.gamma_multiply(0.5)
+    };
+    let g = galley(
+        ui.painter(),
+        glyph,
+        theme::font(theme::ICON_SM),
+        c,
+        r.width(),
+    );
+    ui.painter().galley(r.center() - g.size() / 2.0, g, c);
+    let clicked = resp.clicked();
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, can, name));
+    clicked
+}
+
+/// The number of a spin box as text. What is typed waits in memory while the
+/// field has focus, and counts when you leave it or press Enter.
+fn spin_text(
+    ui: &mut Ui,
+    id: Id,
+    inner: Rect,
+    (focused, enabled): (bool, bool),
+    value: &mut u32,
+    range: &RangeInclusive<u32>,
+    pad: bool,
+) {
     let buf_id = id.with("buf");
     let mut text: String = if focused {
         ui.ctx()
             .data(|d| d.get_temp::<String>(buf_id))
-            .unwrap_or_else(|| show(*value))
+            .unwrap_or_else(|| spin_shown(*value, pad))
     } else {
-        show(*value)
+        spin_shown(*value, pad)
     };
-    let inner = Rect::from_min_max(rect.min, pos2(minus.left(), rect.bottom()))
-        .shrink2(vec2(theme::SP2, 0.0));
     let mut child = ui.new_child(
         UiBuilder::new()
             .max_rect(inner)
@@ -310,8 +336,8 @@ pub fn spin_h(
     if resp.has_focus() {
         let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
         if up || down {
-            step(if up { 1 } else { -1 }, value);
-            text = show(*value);
+            spin_step(value, if up { 1 } else { -1 }, range);
+            text = spin_shown(*value, pad);
         }
         ui.ctx().data_mut(|d| d.insert_temp(buf_id, text.clone()));
     }
@@ -321,7 +347,6 @@ pub fn spin_h(
         }
         ui.ctx().data_mut(|d| d.remove::<String>(buf_id));
     }
-    *value != before
 }
 
 /// A time of day as two spin boxes (hours : minutes). Returns true when changed.

@@ -77,7 +77,6 @@ const LOG_INFO: &str = "rdm writes notes about what it does to this file. If \
     something goes wrong, send this file with your report.";
 
 impl OptionsWin {
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     pub(super) fn about_page(&mut self, ui: &mut Ui, sh: &Shared, acts: &mut Vec<Act>) {
         let pal = theme::palette(ui.ctx());
         let d = self.diagnostics.clone();
@@ -98,71 +97,18 @@ impl OptionsWin {
 
         let mut refresh = false;
         let mut copy = false;
-        let mut open: Option<String> = None;
 
         heading_info(ui, "This copy", None);
-        match &d {
-            Some(d) => {
-                row(
-                    ui,
-                    "System",
-                    &format!("{} {}", os_name(&d.os), d.arch),
-                    None,
-                    None,
-                );
-                row(
-                    ui,
-                    "Running for",
-                    &fmt::eta_words(d.uptime_secs),
-                    None,
-                    None,
-                );
-                if let Some(dir) = &d.state_dir {
-                    open = open.or(row(ui, "Data folder", dir, None, Some(dir)));
-                }
-                match &d.log_file {
-                    Some(f) => open = open.or(row(ui, "Log file", f, Some(LOG_INFO), Some(f))),
-                    None => {
-                        row(ui, "Log file", "Shown in the terminal", None, None);
-                    }
-                }
-            }
-            None => controls::muted(ui, "Loading"),
-        }
+        let open = this_copy(ui, d.as_ref());
 
         ui.add_space(theme::SP2);
         heading_info(ui, "Memory", Some(MEMORY_INFO));
         if let Some(d) = &d {
-            let opt = |b: Option<u64>| b.map_or_else(|| "Unknown".into(), fmt::size);
-            row(ui, "In RAM", &opt(d.resident_bytes), None, None);
-            row(ui, "rdm's own", &opt(d.private_bytes), None, None);
-            let buffers = format!(
-                "{} of {}",
-                fmt::size(d.buffer_bytes),
-                fmt::size(d.buffer_budget_bytes)
-            );
-            row(ui, "Write buffers", &buffers, Some(BUFFERS_INFO), None);
-            row(ui, "Downloading", &d.running.to_string(), None, None);
-            if let Some(t) = d.threads {
-                row(ui, "Threads", &t.to_string(), None, None);
-            }
+            memory(ui, d);
         }
-
         ui.add_space(theme::SP2);
         heading_info(ui, "Graphics", Some(GRAPHICS_INFO));
-        match &gfx {
-            Some(g) => {
-                row(ui, "Drawing with", &g.api, None, None);
-                row(ui, "Graphics card", &g.adapter, None, None);
-                row(ui, "Type", &g.kind, None, None);
-                if !g.driver.is_empty() {
-                    row(ui, "Driver", &g.driver, None, None);
-                }
-            }
-            None => {
-                row(ui, "Drawing with", "Unknown", None, None);
-            }
-        }
+        graphics(ui, gfx.as_ref());
 
         ui.add_space(theme::SP3);
         ui.horizontal(|ui| {
@@ -192,6 +138,74 @@ impl OptionsWin {
         }
         if refresh {
             acts.push(Act::Send(AppReq::Diagnostics.into()));
+        }
+    }
+}
+
+/// System, uptime and where rdm keeps its files. Returns a path to open, if
+/// one was clicked.
+fn this_copy(ui: &mut Ui, d: Option<&DiagnosticsView>) -> Option<String> {
+    let Some(d) = d else {
+        controls::muted(ui, "Loading");
+        return None;
+    };
+    let mut open = None;
+    row(
+        ui,
+        "System",
+        &format!("{} {}", os_name(&d.os), d.arch),
+        None,
+        None,
+    );
+    row(
+        ui,
+        "Running for",
+        &fmt::eta_words(d.uptime_secs),
+        None,
+        None,
+    );
+    if let Some(dir) = &d.state_dir {
+        open = open.or(row(ui, "Data folder", dir, None, Some(dir)));
+    }
+    match &d.log_file {
+        Some(f) => open = open.or(row(ui, "Log file", f, Some(LOG_INFO), Some(f))),
+        None => {
+            row(ui, "Log file", "Shown in the terminal", None, None);
+        }
+    }
+    open
+}
+
+/// Memory, buffers and threads.
+fn memory(ui: &mut Ui, d: &DiagnosticsView) {
+    let opt = |b: Option<u64>| b.map_or_else(|| "Unknown".into(), fmt::size);
+    row(ui, "In RAM", &opt(d.resident_bytes), None, None);
+    row(ui, "rdm's own", &opt(d.private_bytes), None, None);
+    let buffers = format!(
+        "{} of {}",
+        fmt::size(d.buffer_bytes),
+        fmt::size(d.buffer_budget_bytes)
+    );
+    row(ui, "Write buffers", &buffers, Some(BUFFERS_INFO), None);
+    row(ui, "Downloading", &d.running.to_string(), None, None);
+    if let Some(t) = d.threads {
+        row(ui, "Threads", &t.to_string(), None, None);
+    }
+}
+
+/// What draws the window.
+fn graphics(ui: &mut Ui, gfx: Option<&GraphicsInfo>) {
+    match gfx {
+        Some(g) => {
+            row(ui, "Drawing with", &g.api, None, None);
+            row(ui, "Graphics card", &g.adapter, None, None);
+            row(ui, "Type", &g.kind, None, None);
+            if !g.driver.is_empty() {
+                row(ui, "Driver", &g.driver, None, None);
+            }
+        }
+        None => {
+            row(ui, "Drawing with", "Unknown", None, None);
         }
     }
 }

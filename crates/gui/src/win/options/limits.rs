@@ -75,8 +75,13 @@ impl OptionsWin {
         })
     }
 
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     pub(super) fn limits_page(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        self.quota_section(ui, acts);
+        self.speed_section(ui, acts);
+    }
+
+    /// How much queues may download in a time.
+    fn quota_section(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let pal = theme::palette(ui.ctx());
         let before = self.quota_value();
         form::group(ui, "Download limit");
@@ -133,6 +138,11 @@ impl OptionsWin {
                 ..SettingsPatch::default()
             }));
         }
+    }
+
+    /// The speed of all downloads together, maybe only in some hours.
+    fn speed_section(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        let pal = theme::palette(ui.ctx());
         let before = self.speed_value();
         form::group(ui, "Speed limit");
         ui.horizontal(|ui| {

@@ -1,6 +1,6 @@
 //! The rows of the list (only the visible ones are laid out), their menu, and the empty state.
 
-use egui::{CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{CornerRadius, FontId, Painter, Rect, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 use rdm_ipc::api::{ItemId, ItemStatus, ItemView, ProgressView, QueueId};
 
@@ -61,7 +61,6 @@ impl RdmApp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     pub(super) fn row(
         &mut self,
         ui: &mut Ui,
@@ -93,217 +92,77 @@ impl RdmApp {
                 Stroke::new(3.0, pal.accent_b),
             );
         }
-
-        let s = shown(it, p);
-        let body = theme::font(theme::BODY);
-        let small = theme::font(theme::SMALL);
-        let comfy = self.density == Density::Comfortable;
+        let r = RowCtx {
+            it,
+            p,
+            s: shown(it, p),
+            pal,
+            comfy: self.density == Density::Comfortable,
+            selected,
+            body: theme::font(theme::BODY),
+            small: theme::font(theme::SMALL),
+        };
         for (c, x0, x1) in cols {
             let cell =
                 Rect::from_min_max(pos2(*x0 + PAD, rect.top()), pos2(*x1 - PAD, rect.bottom()));
             let painter = painter.with_clip_rect(cell.intersect(rect));
-            match c {
-                Col::Name => {
-                    let tx = if comfy {
-                        // Type glyph on a soft tile.
-                        let tile = Rect::from_min_size(
-                            pos2(cell.left(), cell.center().y - 18.0),
-                            vec2(36.0, 36.0),
-                        );
-                        let tile_bg = if selected {
-                            theme::lerp(pal.row_selected, pal.text, 0.07)
-                        } else {
-                            pal.bg_pill
-                        };
-                        painter.rect_filled(
-                            tile,
-                            CornerRadius::same(theme::RADIUS_CONTROL + 1),
-                            tile_bg,
-                        );
-                        let g = galley(
-                            &painter,
-                            type_icon(&it.name),
-                            theme::font(theme::ICON),
-                            pal.text2,
-                            30.0,
-                        );
-                        painter.galley(tile.center() - g.size() / 2.0, g, pal.text2);
-                        Rect::from_min_max(pos2(tile.right() + theme::SP3, cell.top()), cell.max)
-                    } else {
-                        let ic = Rect::from_min_size(
-                            pos2(cell.left(), cell.top()),
-                            vec2(theme::ICON + theme::SP2, cell.height()),
-                        );
-                        cell_text(
-                            &painter,
-                            ic,
-                            type_icon(&it.name),
-                            theme::font(theme::ICON_SM),
-                            pal.text2,
-                            false,
-                        );
-                        Rect::from_min_max(pos2(ic.right(), cell.top()), cell.max)
-                    };
-                    if comfy {
-                        let (top, bottom) = two_lines(tx);
-                        cell_text(&painter, top, &it.name, body.clone(), pal.text, false);
-                        let host = url::Url::parse(&it.url)
-                            .ok()
-                            .and_then(|u| u.host_str().map(str::to_string))
-                            .unwrap_or_default();
-                        let sub = match &it.category {
-                            Some(c) => format!("{host} ({c})"),
-                            None => host,
-                        };
-                        cell_text(&painter, bottom, sub, small.clone(), pal.text2, false);
-                    } else {
-                        cell_text(&painter, tx, &it.name, body.clone(), pal.text, false);
-                    }
-                }
-                Col::Size => {
-                    let t = p
-                        .and_then(|p| p.total)
-                        .or(it.total)
-                        .map(fmt::size)
-                        .unwrap_or_default();
-                    cell_text(&painter, cell, t, body.clone(), pal.text2, true);
-                }
-                Col::Progress => {
-                    let (done, total, spans): (u64, Option<u64>, &[rdm_ipc::api::Span]) = match p {
-                        Some(p) => (p.received, p.total.or(it.total), &p.spans),
-                        None => (it.done, it.total, &[]),
-                    };
-                    let pct = if s == Shown::Completed {
-                        Some(100.0)
-                    } else {
-                        fmt::percent(done, total)
-                    };
-                    let t = pct.map(|v| format!("{v:.0}%")).unwrap_or_default();
-                    let bar = if comfy {
-                        // Percentage above a full-width bar.
-                        let (top, bottom) = two_lines(cell);
-                        cell_text(&painter, top, &t, small.clone(), pal.text2, false);
-                        Rect::from_min_size(
-                            pos2(cell.left(), bottom.center().y - theme::BAR_H / 2.0),
-                            vec2(cell.width(), theme::BAR_H),
-                        )
-                    } else {
-                        let pct_w = 40.0;
-                        cell_text(&painter, cell, &t, small.clone(), pal.text2, true);
-                        Rect::from_min_size(
-                            pos2(cell.left(), cell.center().y - theme::BAR_H / 2.0),
-                            vec2((cell.width() - pct_w - theme::SP2).max(10.0), theme::BAR_H),
-                        )
-                    };
-                    segbar::paint(
-                        &painter,
-                        bar,
-                        &Bar {
-                            total: if s == Shown::Completed {
-                                total.or(Some(1))
-                            } else {
-                                total
-                            },
-                            done: if s == Shown::Completed {
-                                total.unwrap_or(1)
-                            } else {
-                                done
-                            },
-                            spans,
-                            state: bar_state(s),
-                            ticks: false,
-                        },
-                        pal,
-                    );
-                }
-                Col::Speed => {
-                    let t = if s.is_active() {
-                        p.map(|p| fmt::speed(p.speed)).unwrap_or_default()
-                    } else {
-                        String::new()
-                    };
-                    cell_text(&painter, cell, t, body.clone(), pal.text, true);
-                }
-                Col::Eta => {
-                    let t = if s.is_active() {
-                        p.and_then(|p| p.eta_secs).map(fmt::eta).unwrap_or_default()
-                    } else {
-                        String::new()
-                    };
-                    cell_text(&painter, cell, t, body.clone(), pal.text2, true);
-                }
-                Col::Status => {
-                    let st = status_text(it, p, pal);
-                    let (line1, line2) = if comfy && st.detail.is_some() {
-                        let (a, b) = two_lines(cell);
-                        (a, Some(b))
-                    } else {
-                        (cell, None)
-                    };
-                    let ic = Rect::from_min_size(
-                        line1.min,
-                        vec2(theme::ICON_SM + theme::SP2, line1.height()),
-                    );
-                    cell_text(
-                        &painter,
-                        ic,
-                        st.glyph,
-                        theme::font(theme::ICON_SM),
-                        st.color,
-                        false,
-                    );
-                    let tx = Rect::from_min_max(pos2(ic.right(), line1.top()), line1.max);
-                    let tc = if s == Shown::Downloading {
-                        pal.text2
-                    } else {
-                        st.color
-                    };
-                    match line2 {
-                        Some(l2) => {
-                            cell_text(&painter, tx, &st.word, small.clone(), tc, false);
-                            if let Some(d) = &st.detail {
-                                let l2 = Rect::from_min_max(pos2(tx.left(), l2.top()), l2.max);
-                                cell_text(&painter, l2, d, small.clone(), pal.text2, false);
-                            }
-                        }
-                        None => cell_text(&painter, tx, st.line(), small.clone(), tc, false),
-                    }
-                }
-                Col::Queue => {
-                    let t = it
-                        .queue
-                        .and_then(|q| self.store.queue_name(q))
-                        .unwrap_or("")
-                        .to_string();
-                    cell_text(&painter, cell, t, small.clone(), pal.text2, false);
-                }
-                Col::Added => cell_text(
-                    &painter,
-                    cell,
-                    fmt::relative_date(it.added_unix, &self.now),
-                    small.clone(),
-                    pal.text2,
-                    false,
-                ),
-                Col::LastTry => {
-                    let t = it
-                        .last_try_unix
-                        .map(|t| fmt::relative_date(t, &self.now))
-                        .unwrap_or_default();
-                    cell_text(&painter, cell, t, small.clone(), pal.text2, false);
-                }
-                Col::Description => cell_text(
-                    &painter,
-                    cell,
-                    it.description.clone().unwrap_or_default(),
-                    small.clone(),
-                    pal.text2,
-                    false,
-                ),
-                Col::Url => cell_text(&painter, cell, &it.url, small.clone(), pal.text2, false),
-            }
+            self.cell(&painter, *c, cell, &r);
         }
+        self.row_input(ui, &resp, it, r.s);
+    }
 
+    /// One cell of a row.
+    fn cell(&self, painter: &Painter, c: Col, cell: Rect, r: &RowCtx<'_>) {
+        let (it, p, pal) = (r.it, r.p, r.pal);
+        let quiet = |t: String| cell_text(painter, cell, t, r.small.clone(), pal.text2, false);
+        match c {
+            Col::Name => name_cell(painter, cell, r),
+            Col::Size => {
+                let t = p
+                    .and_then(|p| p.total)
+                    .or(it.total)
+                    .map(fmt::size)
+                    .unwrap_or_default();
+                cell_text(painter, cell, t, r.body.clone(), pal.text2, true);
+            }
+            Col::Progress => progress_cell(painter, cell, r),
+            Col::Speed => {
+                let t = if r.s.is_active() {
+                    p.map(|p| fmt::speed(p.speed)).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                cell_text(painter, cell, t, r.body.clone(), pal.text, true);
+            }
+            Col::Eta => {
+                let t = if r.s.is_active() {
+                    p.and_then(|p| p.eta_secs).map(fmt::eta).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                cell_text(painter, cell, t, r.body.clone(), pal.text2, true);
+            }
+            Col::Status => status_cell(painter, cell, r),
+            Col::Queue => quiet(
+                it.queue
+                    .and_then(|q| self.store.queue_name(q))
+                    .unwrap_or("")
+                    .to_string(),
+            ),
+            Col::Added => quiet(fmt::relative_date(it.added_unix, &self.now)),
+            Col::LastTry => quiet(
+                it.last_try_unix
+                    .map(|t| fmt::relative_date(t, &self.now))
+                    .unwrap_or_default(),
+            ),
+            Col::Description => quiet(it.description.clone().unwrap_or_default()),
+            Col::Url => cell_text(painter, cell, &it.url, r.small.clone(), pal.text2, false),
+        }
+    }
+
+    /// Clicks on a row: select, open, the context menu, and the error on hover.
+    fn row_input(&mut self, ui: &Ui, resp: &egui::Response, it: &ItemView, s: Shown) {
+        let selected = self.sel.contains(&it.id);
         let name = it.name.clone();
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &name)
@@ -318,13 +177,9 @@ impl RdmApp {
         if resp.secondary_clicked() && !selected {
             self.select_only(it.id);
         }
-        let resp = if s == Shown::Failed {
-            match &it.last_error {
-                Some(e) => resp.on_hover_text(e),
-                None => resp,
-            }
-        } else {
-            resp
+        let resp = match &it.last_error {
+            Some(e) if s == Shown::Failed => resp.clone().on_hover_text(e),
+            _ => resp.clone(),
         };
         let id = it.id;
         let finished = it.status == ItemStatus::Completed;
@@ -449,5 +304,147 @@ impl RdmApp {
                 }
             });
         });
+    }
+}
+
+/// What every cell of one row needs.
+struct RowCtx<'a> {
+    it: &'a ItemView,
+    p: Option<&'a ProgressView>,
+    s: Shown,
+    pal: &'a Palette,
+    comfy: bool,
+    selected: bool,
+    body: FontId,
+    small: FontId,
+}
+
+/// The type icon, the name, and (two-line rows) the site and category.
+fn name_cell(painter: &Painter, cell: Rect, r: &RowCtx<'_>) {
+    let (it, pal) = (r.it, r.pal);
+    let tx = if r.comfy {
+        // Type glyph on a soft tile.
+        let tile = Rect::from_min_size(pos2(cell.left(), cell.center().y - 18.0), vec2(36.0, 36.0));
+        let tile_bg = if r.selected {
+            theme::lerp(pal.row_selected, pal.text, 0.07)
+        } else {
+            pal.bg_pill
+        };
+        painter.rect_filled(tile, CornerRadius::same(theme::RADIUS_CONTROL + 1), tile_bg);
+        let g = galley(
+            painter,
+            type_icon(&it.name),
+            theme::font(theme::ICON),
+            pal.text2,
+            30.0,
+        );
+        painter.galley(tile.center() - g.size() / 2.0, g, pal.text2);
+        Rect::from_min_max(pos2(tile.right() + theme::SP3, cell.top()), cell.max)
+    } else {
+        let ic = Rect::from_min_size(
+            pos2(cell.left(), cell.top()),
+            vec2(theme::ICON + theme::SP2, cell.height()),
+        );
+        cell_text(
+            painter,
+            ic,
+            type_icon(&it.name),
+            theme::font(theme::ICON_SM),
+            pal.text2,
+            false,
+        );
+        Rect::from_min_max(pos2(ic.right(), cell.top()), cell.max)
+    };
+    if r.comfy {
+        let (top, bottom) = two_lines(tx);
+        cell_text(painter, top, &it.name, r.body.clone(), pal.text, false);
+        let host = url::Url::parse(&it.url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default();
+        let sub = match &it.category {
+            Some(c) => format!("{host} ({c})"),
+            None => host,
+        };
+        cell_text(painter, bottom, sub, r.small.clone(), pal.text2, false);
+    } else {
+        cell_text(painter, tx, &it.name, r.body.clone(), pal.text, false);
+    }
+}
+
+/// The percentage and the bar with the parts.
+fn progress_cell(painter: &Painter, cell: Rect, r: &RowCtx<'_>) {
+    let (it, pal, s) = (r.it, r.pal, r.s);
+    let (done, total, spans): (u64, Option<u64>, &[rdm_ipc::api::Span]) = match r.p {
+        Some(p) => (p.received, p.total.or(it.total), &p.spans),
+        None => (it.done, it.total, &[]),
+    };
+    let pct = if s == Shown::Completed {
+        Some(100.0)
+    } else {
+        fmt::percent(done, total)
+    };
+    let t = pct.map(|v| format!("{v:.0}%")).unwrap_or_default();
+    let bar = if r.comfy {
+        // Percentage above a full-width bar.
+        let (top, bottom) = two_lines(cell);
+        cell_text(painter, top, &t, r.small.clone(), pal.text2, false);
+        Rect::from_min_size(
+            pos2(cell.left(), bottom.center().y - theme::BAR_H / 2.0),
+            vec2(cell.width(), theme::BAR_H),
+        )
+    } else {
+        let pct_w = 40.0;
+        cell_text(painter, cell, &t, r.small.clone(), pal.text2, true);
+        Rect::from_min_size(
+            pos2(cell.left(), cell.center().y - theme::BAR_H / 2.0),
+            vec2((cell.width() - pct_w - theme::SP2).max(10.0), theme::BAR_H),
+        )
+    };
+    let finished = s == Shown::Completed;
+    let bar_data = Bar {
+        total: if finished { total.or(Some(1)) } else { total },
+        done: if finished { total.unwrap_or(1) } else { done },
+        spans,
+        state: bar_state(s),
+        ticks: false,
+    };
+    segbar::paint(painter, bar, &bar_data, pal);
+}
+
+/// The status icon and word, and (two-line rows) the detail under them.
+fn status_cell(painter: &Painter, cell: Rect, r: &RowCtx<'_>) {
+    let pal = r.pal;
+    let st = status_text(r.it, r.p, pal);
+    let (line1, line2) = if r.comfy && st.detail.is_some() {
+        let (a, b) = two_lines(cell);
+        (a, Some(b))
+    } else {
+        (cell, None)
+    };
+    let ic = Rect::from_min_size(line1.min, vec2(theme::ICON_SM + theme::SP2, line1.height()));
+    cell_text(
+        painter,
+        ic,
+        st.glyph,
+        theme::font(theme::ICON_SM),
+        st.color,
+        false,
+    );
+    let tx = Rect::from_min_max(pos2(ic.right(), line1.top()), line1.max);
+    let tc = if r.s == Shown::Downloading {
+        pal.text2
+    } else {
+        st.color
+    };
+    match line2 {
+        Some(l2) => {
+            cell_text(painter, tx, &st.word, r.small.clone(), tc, false);
+            if let Some(d) = &st.detail {
+                let l2 = Rect::from_min_max(pos2(tx.left(), l2.top()), l2.max);
+                cell_text(painter, l2, d, r.small.clone(), pal.text2, false);
+            }
+        }
+        None => cell_text(painter, tx, st.line(), r.small.clone(), tc, false),
     }
 }
