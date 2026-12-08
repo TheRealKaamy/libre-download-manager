@@ -1,63 +1,21 @@
 //! Download manager against testsrv (loopback only): global cap, no double runs, stops.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rdm_catalog::Catalog;
 use rdm_catalog::queues::{Item, ItemStatus, NewItem};
 use rdm_core::download::Policy;
-use rdm_core::storage::remove_tree_within;
 use rdm_model::ItemId;
 use rdm_sched::manager::{Done, Manager, Origin};
 use rdm_sched::queue::{ItemOutcome, QueueKind};
 use rdm_sched::service::{RunOptions, run_queue};
+use rdm_testkit::{TmpDir, within};
 use rdm_testsrv::TestServer;
 use tokio::sync::watch;
 
 fn tmpdir(tag: &str) -> TmpDir {
-    let d = std::env::temp_dir().join(format!("rdm-mgr-{tag}-{}", std::process::id()));
-    remove_tree_within(&d, &std::env::temp_dir(), "rdm-mgr-").unwrap();
-    std::fs::create_dir_all(&d).unwrap();
-    TmpDir {
-        path: d,
-        root: std::env::temp_dir(),
-        prefix: "rdm-mgr-",
-    }
-}
-
-/// A test's temp folder: removed when the test ends, also when it fails (a panic
-/// unwinds through `Drop`), so test runs never pile up files in the temp folder.
-struct TmpDir {
-    path: PathBuf,
-    root: PathBuf,
-    prefix: &'static str,
-}
-
-impl std::ops::Deref for TmpDir {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.path
-    }
-}
-
-// Prints as the path itself (tests build journal keys from `{dir:?}`).
-impl std::fmt::Debug for TmpDir {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.path.fmt(f)
-    }
-}
-
-impl AsRef<std::path::Path> for TmpDir {
-    fn as_ref(&self) -> &std::path::Path {
-        &self.path
-    }
-}
-
-impl Drop for TmpDir {
-    fn drop(&mut self) {
-        let _ = rdm_core::storage::remove_tree_within(&self.path, &self.root, self.prefix);
-    }
+    TmpDir::new("rdm-mgr-", tag)
 }
 
 fn item(c: &Catalog, url: String, dir: &std::path::Path) -> Item {
@@ -84,12 +42,6 @@ fn policy() -> Policy {
         max_attempts: 1,
         ..Policy::default()
     }
-}
-
-async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(30), f)
-        .await
-        .expect("timed out")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -122,7 +74,7 @@ async fn global_cap_holds_back_the_second_download() {
     assert_eq!(c.item(a.id).unwrap().unwrap().status, ItemStatus::Completed);
     assert_eq!(c.item(b.id).unwrap().unwrap().status, ItemStatus::Completed);
     assert_eq!(m.running_ids(), [] as [ItemId; 0]);
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -148,7 +100,7 @@ async fn second_start_joins_the_running_download() {
     // Exactly one file, no numbered copy.
     let files: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
     assert_eq!(files.len(), 1);
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -173,7 +125,7 @@ async fn stop_while_waiting_for_a_slot_pauses() {
         within(ha.finished()).await,
         Done::Finished(ItemOutcome::Paused, None)
     );
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -227,7 +179,7 @@ async fn queue_respects_shared_cap() {
     for id in ids {
         assert_eq!(c.item(id).unwrap().unwrap().status, ItemStatus::Completed);
     }
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -262,7 +214,7 @@ async fn start_while_pausing_runs_again_afterwards() {
     assert_eq!(m.running_ids(), [] as [ItemId; 0]);
     let files: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
     assert_eq!(files.len(), 1, "one file, no numbered copy");
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -293,7 +245,7 @@ async fn pausing_a_waiting_rerun_never_runs_twice() {
     assert_eq!(c.item(a.id).unwrap().unwrap().status, ItemStatus::Completed);
     let files: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
     assert_eq!(files.len(), 1);
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -327,5 +279,5 @@ async fn status_is_recorded_before_the_end_is_announced() {
     .await;
     assert_eq!(c.item(a.id).unwrap().unwrap().status, ItemStatus::Paused);
     assert!(!m.is_running(a.id));
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();
+    dir.remove();
 }

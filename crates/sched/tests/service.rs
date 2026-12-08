@@ -1,62 +1,20 @@
 //! Queue service against testsrv (loopback only).
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rdm_catalog::Catalog;
 use rdm_catalog::queues::{ItemStatus, NewItem};
-use rdm_core::storage::remove_tree_within;
 use rdm_model::{ChecksumSource, ItemId};
 use rdm_sched::actions::CompletionAction;
 use rdm_sched::quota::Quota;
 use rdm_sched::service::{QUOTA_KEY, RunOptions, RunSummary, run_queue};
+use rdm_testkit::TmpDir;
 use rdm_testsrv::TestServer;
 use tokio::sync::watch;
 
 fn tmpdir(tag: &str) -> TmpDir {
-    let d = std::env::temp_dir().join(format!("rdm-sched-{tag}-{}", std::process::id()));
-    remove_tree_within(&d, &std::env::temp_dir(), "rdm-sched-").unwrap();
-    std::fs::create_dir_all(&d).unwrap();
-    TmpDir {
-        path: d,
-        root: std::env::temp_dir(),
-        prefix: "rdm-sched-",
-    }
-}
-
-/// A test's temp folder: removed when the test ends, also when it fails (a panic
-/// unwinds through `Drop`), so test runs never pile up files in the temp folder.
-struct TmpDir {
-    path: PathBuf,
-    root: PathBuf,
-    prefix: &'static str,
-}
-
-impl std::ops::Deref for TmpDir {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.path
-    }
-}
-
-// Prints as the path itself (tests build journal keys from `{dir:?}`).
-impl std::fmt::Debug for TmpDir {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.path.fmt(f)
-    }
-}
-
-impl AsRef<std::path::Path> for TmpDir {
-    fn as_ref(&self) -> &std::path::Path {
-        &self.path
-    }
-}
-
-impl Drop for TmpDir {
-    fn drop(&mut self) {
-        let _ = rdm_core::storage::remove_tree_within(&self.path, &self.root, self.prefix);
-    }
+    TmpDir::new("rdm-sched-", tag)
 }
 
 fn add(c: &Catalog, queue: &str, url: String, dir: &std::path::Path) -> ItemId {
@@ -152,7 +110,7 @@ async fn queue_runs_retries_and_reports_actions() {
     assert!(dir.join("a.bin").exists() && dir.join("f.bin").exists());
     // Completed items left the download queue.
     assert_eq!(c.queue_items(q.id).unwrap(), vec![gone]);
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-sched-").unwrap();
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -186,7 +144,7 @@ async fn manual_stop_pauses_without_actions_and_resumes() {
     assert!(s.finished_naturally);
     assert_eq!(status(&c, id), ItemStatus::Completed);
     assert_eq!(s.actions.immediate, vec![CompletionAction::ExitApp]);
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-sched-").unwrap();
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -212,7 +170,7 @@ async fn scheduled_stop_time() {
         "{s:?}"
     );
     assert_eq!(status(&c, id), ItemStatus::Paused);
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-sched-").unwrap();
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -263,7 +221,7 @@ async fn quota_pauses_the_queue() {
     let w: Option<rdm_sched::quota::QuotaWindow> =
         c.setting(rdm_sched::service::QUOTA_WINDOW_KEY).unwrap();
     assert!(w.is_some(), "window persisted");
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-sched-").unwrap();
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -296,7 +254,7 @@ async fn sync_queue_redownloads_only_changed_files() {
         vec![a, b],
         "sync items stay"
     );
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-sched-").unwrap();
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -336,7 +294,7 @@ async fn turning_the_limit_off_releases_a_blocked_queue() {
     for id in ids {
         assert_eq!(status(&c, id), ItemStatus::Completed);
     }
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-sched-").unwrap();
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -385,7 +343,7 @@ async fn resumed_bytes_are_not_counted_against_the_limit_again() {
     let s = run(&c, "main", opts, None).await;
     assert!(s.finished_naturally, "{s:?}");
     assert_eq!(status(&c, id), ItemStatus::Completed);
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-sched-").unwrap();
+    dir.remove();
 }
 
 /// A checksum the server sent is recorded (with where it came from) once the file
@@ -436,5 +394,5 @@ async fn a_servers_checksum_is_recorded_and_a_changed_file_is_checked_against_th
     let it = c.item(id).unwrap().unwrap();
     assert_eq!(it.checksum.as_deref(), Some(v1.as_str()));
     assert_eq!(it.checksum_source, None);
-    remove_tree_within(&dir, &std::env::temp_dir(), "rdm-sched-").unwrap();
+    dir.remove();
 }

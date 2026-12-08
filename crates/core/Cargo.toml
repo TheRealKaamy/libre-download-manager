@@ -38,6 +38,7 @@ test-hooks = []
 [dev-dependencies]
 proptest.workspace = true
 rdm-testsrv.workspace = true
+rdm-testkit.workspace = true
 rdm-core = { path = ".", features = ["test-hooks"] }
 
 [lints]

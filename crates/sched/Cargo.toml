@@ -20,6 +20,7 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+rdm-testkit.workspace = true
 rdm-testsrv.workspace = true
 
 [lints]

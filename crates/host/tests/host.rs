@@ -7,62 +7,17 @@ use std::time::Duration;
 
 use rdm_catalog::Catalog;
 use rdm_core::download::Policy;
-use rdm_core::storage::remove_tree_within;
 use rdm_host::{Host, HostConfig, LocalClient};
 use rdm_ipc::api::{
     AddOutcome, AddRequest, Client, CompletionAction, DuplicateChoice, Event, EventMsg, Incoming,
     ItemId, ItemStatus, Phase, QueueId, Reply, Request,
 };
+use rdm_testkit::{TmpDir, within};
 use rdm_testsrv::TestServer;
 use tokio::sync::broadcast;
 
 fn tmpdir(tag: &str) -> TmpDir {
-    let d = std::env::temp_dir().join(format!("rdm-host-{tag}-{}", std::process::id()));
-    remove_tree_within(&d, &std::env::temp_dir(), "rdm-host-").unwrap();
-    std::fs::create_dir_all(&d).unwrap();
-    TmpDir {
-        path: d,
-        root: std::env::temp_dir(),
-        prefix: "rdm-host-",
-    }
-}
-
-/// A test's temp folder: removed when the test ends, also when it fails (a panic
-/// unwinds through `Drop`), so test runs never pile up files in the temp folder.
-struct TmpDir {
-    path: PathBuf,
-    root: PathBuf,
-    prefix: &'static str,
-}
-
-impl std::ops::Deref for TmpDir {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.path
-    }
-}
-
-// Prints as the path itself (tests build journal keys from `{dir:?}`).
-impl std::fmt::Debug for TmpDir {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.path.fmt(f)
-    }
-}
-
-impl AsRef<std::path::Path> for TmpDir {
-    fn as_ref(&self) -> &std::path::Path {
-        &self.path
-    }
-}
-
-impl Drop for TmpDir {
-    fn drop(&mut self) {
-        let _ = rdm_core::storage::remove_tree_within(&self.path, &self.root, self.prefix);
-    }
-}
-
-fn cleanup(d: &std::path::Path) {
-    remove_tree_within(d, &std::env::temp_dir(), "rdm-host-").unwrap();
+    TmpDir::new("rdm-host-", tag)
 }
 
 fn host(dir: &std::path::Path) -> Arc<Host> {
@@ -107,12 +62,12 @@ async fn status(h: &Arc<Host>, id: ItemId) -> ItemStatus {
     s.items.iter().find(|i| i.id == id).unwrap().status
 }
 
-/// Wait for an event matching `f` (30 s cap).
+/// Wait for an event matching `f`.
 async fn wait_for(
     rx: &mut broadcast::Receiver<EventMsg>,
     mut f: impl FnMut(&Event) -> bool,
 ) -> Event {
-    tokio::time::timeout(Duration::from_secs(30), async {
+    within(async {
         loop {
             let m = rx.recv().await.unwrap();
             if f(&m.event) {
@@ -121,7 +76,6 @@ async fn wait_for(
         }
     })
     .await
-    .expect("event never came")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -156,7 +110,7 @@ async fn add_start_progress_finish() {
     assert_eq!((it.total, it.done), (Some(1 << 20), 1 << 20));
     assert!(it.path.as_deref().unwrap().ends_with("a.bin"));
     assert!(s.progress.is_empty(), "nothing runs");
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -204,7 +158,7 @@ async fn duplicates_are_reported_and_resolved() {
         panic!()
     };
     assert_ne!(first, second);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -234,7 +188,7 @@ async fn pause_then_resume_completes() {
     )
     .await;
     assert_eq!(status(&h, id).await, ItemStatus::Completed);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -284,7 +238,7 @@ async fn queue_runs_and_paused_item_stays_paused() {
     assert_eq!(status(&h, slow).await, ItemStatus::Paused);
     assert_eq!(status(&h, fast).await, ItemStatus::Completed);
     assert_eq!(h.manager().running_ids(), [] as [ItemId; 0]);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -318,7 +272,7 @@ async fn remove_unfinished_deletes_part_file() {
         panic!()
     };
     assert_eq!(s.items, [] as [rdm_ipc::api::ItemView; 0]);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[test]
@@ -352,7 +306,7 @@ fn local_client_replies_and_wakes() {
         other => panic!("unexpected {other:?}"),
     }
     assert!(wakes.load(Ordering::SeqCst) >= 1);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -405,7 +359,7 @@ async fn probe_suggests_name_size_and_category_folder() {
         panic!()
     };
     assert!(s.items.is_empty(), "probing adds nothing");
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -452,7 +406,7 @@ async fn overwrite_replaces_the_existing_file() {
         256 << 10
     );
     assert!(!dir.join("o (1).bin").exists(), "no numbered copy");
-    cleanup(&dir);
+    dir.remove();
 }
 
 /// A schedule starting daily at `start` and optionally stopping at `stop`.
@@ -522,7 +476,7 @@ async fn scheduler_starts_a_queue_at_its_start_time() {
     )
     .await;
     assert_eq!(status(&h, id).await, ItemStatus::Completed);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -572,7 +526,7 @@ async fn stop_time_pauses_a_running_queue() {
         "stopped, not finished: {st:?}"
     );
     assert_eq!(h.manager().running_ids(), [] as [ItemId; 0]);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -626,7 +580,7 @@ async fn queues_can_be_renamed_and_deleted_but_not_builtins() {
         panic!()
     };
     assert!(!s.queues.iter().any(|q| q.id == id));
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -658,7 +612,7 @@ async fn watching_a_paused_download_sends_its_saved_map() {
     assert_eq!(d.connections, [] as [rdm_ipc::api::ConnectionView; 0]);
     let on_disk: u64 = d.progress.spans.iter().map(|s| s.durable - s.start).sum();
     assert!(on_disk > 0 && on_disk == d.progress.durable);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -699,15 +653,15 @@ async fn speed_limit_is_kept_and_changes_a_running_download() {
     )
     .await;
     assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
-    cleanup(&dir);
+    dir.remove();
 }
 
-/// Collect events until one matches `f` (30 s cap); the match is included.
+/// Collect events until one matches `f`; the match is included.
 async fn collect_until(
     rx: &mut broadcast::Receiver<EventMsg>,
     mut f: impl FnMut(&Event) -> bool,
 ) -> Vec<Event> {
-    tokio::time::timeout(Duration::from_secs(30), async {
+    within(async {
         let mut all = Vec::new();
         loop {
             let m = rx.recv().await.unwrap();
@@ -719,7 +673,6 @@ async fn collect_until(
         }
     })
     .await
-    .expect("event never came")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -750,7 +703,7 @@ async fn resume_right_after_pause_is_not_lost() {
         .filter(|e| matches!(e, Event::Idle(x) if *x == id))
         .count();
     assert_eq!(idles, 1, "{seen:?}");
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -777,7 +730,7 @@ async fn pause_while_connecting_pauses_at_once() {
     .await
     .expect("pause took as long as the connect");
     assert_eq!(status(&h, id).await, ItemStatus::Paused);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -849,7 +802,7 @@ async fn paused_queue_item_reads_paused_and_resumes() {
     )
     .await;
     assert_eq!(status(&h, slow).await, ItemStatus::Completed);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -906,7 +859,7 @@ async fn edited_address_is_checked_and_stored_like_a_new_one() {
         .await
         .unwrap_err();
     assert_eq!(edit.message, add.message);
-    cleanup(&dir);
+    dir.remove();
 }
 
 // -- "when done" actions ----------------------------------------------------------
@@ -985,7 +938,7 @@ async fn shutdown_after_a_download_counts_down_then_runs_once() {
     let s = snapshot(&h).await;
     assert_eq!(s.items.iter().find(|i| i.id == id).unwrap().when_done, None);
     assert!(s.countdown.is_none());
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1014,7 +967,7 @@ async fn a_cancelled_countdown_does_nothing() {
     wait_for(&mut rx, |e| matches!(e, Event::CountdownCancelled)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(ran.lock().unwrap().is_empty());
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1068,7 +1021,7 @@ async fn only_one_download_or_queue_holds_the_action() {
         s.items.iter().find(|i| i.id == a).unwrap().when_done,
         Some(WhenDone::Exit)
     );
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1106,7 +1059,7 @@ async fn a_queue_runs_its_own_action_when_it_drains() {
     wait_for(&mut rx, |e| matches!(e, Event::CountdownCancelled)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(*ran.lock().unwrap(), vec![WhenDone::ForceShutdown]);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1131,7 +1084,7 @@ async fn a_headless_host_refuses_power_actions() {
         },
     )
     .await;
-    cleanup(&dir);
+    dir.remove();
 }
 
 // -- single instance and the local socket ------------------------------------------
@@ -1190,7 +1143,7 @@ async fn one_host_per_state_folder_and_requests_over_the_socket() {
     assert!(bad.unwrap().unwrap_err().contains("424242"));
     drop(lock);
     assert!(matches!(instance::claim(&dir).unwrap(), Claim::Host(_)));
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1242,7 +1195,7 @@ async fn losing_the_network_pauses_and_getting_it_back_resumes() {
         .find(|i| i.id == id)
         .unwrap();
     assert_eq!(it.status, rdm_ipc::api::ItemStatus::Completed);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1302,7 +1255,7 @@ async fn a_queue_stopped_by_the_network_resumes_and_only_then_runs_its_action() 
     wait_for(&mut rx, |e| matches!(e, Event::CountdownCancelled)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(*ran.lock().unwrap(), vec![WhenDone::Sleep]);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1353,7 +1306,7 @@ async fn the_global_speed_limit_holds_for_all_downloads_together() {
     )
     .await;
     assert_eq!(snapshot(&h).await.global_limit, None);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1402,7 +1355,7 @@ async fn copied_download_links_are_offered_and_others_are_not() {
     )
     .await;
     assert_eq!(h.clipboard_offer(text), [] as [std::string::String; 0]);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1476,7 +1429,7 @@ async fn a_batch_action_runs_once_on_the_first_file_when_all_parts_are_done() {
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].0, action);
     assert!(got[0].1.ends_with("set.part1.rar"), "{:?}", got[0].1);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1573,7 +1526,7 @@ async fn a_pasted_checksum_is_checked_and_can_be_added_after_the_download() {
         .find(|i| i.id == id)
         .unwrap();
     assert_eq!((v.checksum, v.verified), (None, None));
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1658,7 +1611,7 @@ async fn a_batch_action_is_kept_across_a_restart() {
         catalog.batches().unwrap(),
         [] as [rdm_catalog::queues::Batch; 0]
     );
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1698,7 +1651,7 @@ async fn a_downloads_when_done_action_is_kept_across_a_restart() {
         .unwrap();
     let (h4, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30));
     assert_eq!(when(snapshot(&h4).await), None);
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1743,7 +1696,7 @@ async fn waking_from_sleep_restarts_what_ran_once_there_is_a_network() {
         .unwrap();
     assert_ne!(it.status, rdm_ipc::api::ItemStatus::Completed);
     assert!(snapshot(&h).await.online);
-    cleanup(&dir);
+    dir.remove();
 }
 
 /// A download from the browser: a headless host adds and starts it, and
@@ -1822,7 +1775,7 @@ async fn browser_downloads_are_taken_with_their_cookies_or_left_to_the_browser()
     );
     assert_eq!(snapshot(&h).await.items.len(), 2);
     h.shutdown().await;
-    cleanup(&dir);
+    dir.remove();
 }
 
 /// With a window, a taken download waits in the host until the window fetches it
@@ -1861,7 +1814,7 @@ async fn with_a_window_taken_downloads_wait_until_it_fetches_them() {
         Reply::Captures(vec![])
     );
     h.shutdown().await;
-    cleanup(&dir);
+    dir.remove();
 }
 
 /// Links selected in the browser: with a window they wait for it as one
@@ -1915,7 +1868,7 @@ async fn selected_links_from_the_browser_arrive_as_one_list() {
     assert_eq!(got[0].links.len(), 2, "duplicates and javascript: dropped");
     assert!(snapshot(&h).await.items.is_empty(), "nothing added yet");
     h.shutdown().await;
-    cleanup(&dir);
+    dir.remove();
 
     // Without a window: added and downloaded, each with its own cookies.
     let dir = tmpdir("links-headless");
@@ -1940,7 +1893,7 @@ async fn selected_links_from_the_browser_arrive_as_one_list() {
         );
     }
     h.shutdown().await;
-    cleanup(&dir);
+    dir.remove();
 }
 
 /// The About page's numbers come from the host, and they are real ones.
@@ -1959,5 +1912,5 @@ async fn diagnostics_answer_with_version_and_memory() {
         assert!(d.resident_bytes.unwrap() > 1 << 20);
         assert!(d.private_bytes.unwrap() > 0);
     }
-    cleanup(&dir);
+    dir.remove();
 }

@@ -36,6 +36,7 @@ tracing-subscriber.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+rdm-testkit.workspace = true
 rdm-testsrv.workspace = true
 # The soak test checks every finished file byte for byte.
 sha2.workspace = true

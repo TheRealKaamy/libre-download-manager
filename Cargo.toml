@@ -27,6 +27,7 @@ rdm-platform = { path = "crates/platform" }
 rdm-ipc = { path = "crates/ipc" }
 rdm-gui = { path = "crates/gui" }
 rdm-testsrv = { path = "crates/testsrv" }
+rdm-testkit = { path = "crates/testkit" }
 
 # async / io
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "fs", "signal"] }

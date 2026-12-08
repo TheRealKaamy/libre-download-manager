@@ -1,0 +1,17 @@
+[package]
+name = "rdm-testkit"
+description = "Shared helpers for rdm's tests: temp folders, timeouts, engine runs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rdm-core.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+url.workspace = true

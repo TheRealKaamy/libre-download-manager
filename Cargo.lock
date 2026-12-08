@@ -3462,6 +3462,7 @@ dependencies = [
  "proptest",
  "rdm-core",
  "rdm-model",
+ "rdm-testkit",
  "rdm-testsrv",
  "rustls",
  "rustls-platform-verifier",
@@ -3509,6 +3510,7 @@ dependencies = [
  "rdm-model",
  "rdm-platform",
  "rdm-sched",
+ "rdm-testkit",
  "rdm-testsrv",
  "serde_json",
  "sha2",
@@ -3572,12 +3574,23 @@ dependencies = [
  "rdm-catalog",
  "rdm-core",
  "rdm-model",
+ "rdm-testkit",
  "rdm-testsrv",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
+]
+
+[[package]]
+name = "rdm-testkit"
+version = "0.8.0"
+dependencies = [
+ "rdm-core",
+ "sha2",
+ "tokio",
  "url",
 ]
 

@@ -1,86 +1,17 @@
 //! Checksums the server offers: every header form servers use, and
 //! checksum files next to the download (only when switched on). Loopback only.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
-
-use rdm_core::download::{self, DownloadError, DownloadRequest, DownloadView, Outcome, Policy};
-use rdm_core::journal::MemJournal;
+use rdm_core::download::{self, DownloadError, Outcome, Policy};
 use rdm_core::proto::DigestOrigin;
 use rdm_core::storage::remove_tree_within;
+use rdm_testkit::TmpDir;
+use rdm_testkit::download::Fetch;
 use rdm_testsrv::{TestServer, content};
 use sha2::Digest;
-use tokio::sync::watch;
 use url::Url;
 
 fn tmpdir(tag: &str) -> TmpDir {
-    let d = std::env::temp_dir().join(format!("rdm-ck-{tag}-{}", std::process::id()));
-    remove_tree_within(&d, &std::env::temp_dir(), "rdm-ck-").unwrap();
-    std::fs::create_dir_all(&d).unwrap();
-    TmpDir {
-        path: d,
-        root: std::env::temp_dir(),
-        prefix: "rdm-ck-",
-    }
-}
-
-/// A test's temp folder: removed when the test ends, also when it fails (a panic
-/// unwinds through `Drop`), so test runs never pile up files in the temp folder.
-struct TmpDir {
-    path: PathBuf,
-    root: PathBuf,
-    prefix: &'static str,
-}
-
-impl std::ops::Deref for TmpDir {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.path
-    }
-}
-
-// Prints as the path itself (tests build journal keys from `{dir:?}`).
-impl std::fmt::Debug for TmpDir {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.path.fmt(f)
-    }
-}
-
-impl AsRef<std::path::Path> for TmpDir {
-    fn as_ref(&self) -> &std::path::Path {
-        &self.path
-    }
-}
-
-impl Drop for TmpDir {
-    fn drop(&mut self) {
-        let _ = rdm_core::storage::remove_tree_within(&self.path, &self.root, self.prefix);
-    }
-}
-
-fn cleanup(d: &Path) {
-    remove_tree_within(d, &std::env::temp_dir(), "rdm-ck-").unwrap();
-}
-
-async fn get(url: &str, dir: &Path, pol: Policy) -> Result<Outcome, DownloadError> {
-    let url = Url::parse(url).unwrap();
-    let req = DownloadRequest {
-        key: format!("{}|{url}", dir.display()),
-        url,
-        dest_dir: dir.to_path_buf(),
-        file_name: None,
-        headers: vec![],
-        expected_digest: None,
-    };
-    let (ptx, _prx) = watch::channel(DownloadView::default());
-    let (_stx, srx) = watch::channel(false);
-    tokio::time::timeout(
-        Duration::from_secs(60),
-        download::run(req, pol, Arc::new(MemJournal::default()), ptx, srx),
-    )
-    .await
-    .expect("download hung")
+    TmpDir::new("rdm-ck-", tag)
 }
 
 fn origin(o: &Result<Outcome, DownloadError>) -> Option<DigestOrigin> {
@@ -111,7 +42,11 @@ async fn every_header_form_is_checked_and_a_wrong_one_refused() {
         let good = srv.url(&format!(
             "/file/g{i}.bin?size=3MiB&seed={i}&digest=1&digest_as={form}{extra}"
         ));
-        let out = get(&good, &dir, Policy::default()).await;
+        let out = Fetch::new(&good, &dir)
+            .policy(Policy::default())
+            .run()
+            .await
+            .out;
         assert_eq!(origin(&out), Some(want), "{form}: {out:?}");
         match &out {
             Ok(Outcome::Completed(c)) => {
@@ -125,27 +60,33 @@ async fn every_header_form_is_checked_and_a_wrong_one_refused() {
         let bad = srv.url(&format!(
             "/file/b{i}.bin?size=3MiB&seed={i}&digest=bad&digest_as={form}{extra}"
         ));
-        let out = get(&bad, &dir, Policy::default()).await;
+        let out = Fetch::new(&bad, &dir)
+            .policy(Policy::default())
+            .run()
+            .await
+            .out;
         assert!(
             matches!(out, Err(DownloadError::Integrity { .. })),
             "{form}: a wrong checksum gave {out:?}"
         );
         assert!(!dir.join(format!("b{i}.bin")).exists(), "{form}");
-        cleanup(&dir);
+        dir.remove();
     }
     // Body checksums on a range response are not used (they'd describe a part).
     let dir = tmpdir("hdr-range");
-    let out = get(
+    let out = Fetch::new(
         &srv.url("/file/r.bin?size=1MiB&digest=bad&digest_as=content"),
         &dir,
-        Policy::default(),
     )
-    .await;
+    .policy(Policy::default())
+    .run()
+    .await
+    .out;
     assert!(
         matches!(&out, Ok(Outcome::Completed(c)) if c.digest.is_none()),
         "{out:?}"
     );
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -171,7 +112,11 @@ async fn checksum_files_are_used_only_when_switched_on() {
         for f in ["SHA256SUMS", "SHA512SUMS"] {
             srv.forget(&format!("sums:{f}"));
         }
-        let out = get(&url, &dir, Policy::default()).await;
+        let out = Fetch::new(&url, &dir)
+            .policy(Policy::default())
+            .run()
+            .await
+            .out;
         assert!(
             matches!(&out, Ok(Outcome::Completed(c)) if c.digest.is_none()),
             "{out:?}"
@@ -191,31 +136,30 @@ async fn checksum_files_are_used_only_when_switched_on() {
             checksum_files: true,
             ..Policy::default()
         };
-        let out = get(&url, &dir, pol).await;
+        let out = Fetch::new(&url, &dir).policy(pol).run().await.out;
         assert_eq!(
             origin(&out),
             Some(DigestOrigin::Sidecar),
             "{sums}/{style}: {out:?}"
         );
         assert!(matches!(&out, Ok(Outcome::Completed(c)) if c.verified && c.bytes == size));
-        cleanup(&dir);
+        dir.remove();
     }
     // On, but the site has no checksum file: the download still works.
     let dir = tmpdir("side-none");
-    let out = get(
-        &srv.url("/file/plain.iso?size=1MiB"),
-        &dir,
-        Policy {
+    let out = Fetch::new(&srv.url("/file/plain.iso?size=1MiB"), &dir)
+        .policy(Policy {
             checksum_files: true,
             ..Policy::default()
-        },
-    )
-    .await;
+        })
+        .run()
+        .await
+        .out;
     assert!(
         matches!(&out, Ok(Outcome::Completed(c)) if c.digest.is_none()),
         "{out:?}"
     );
-    cleanup(&dir);
+    dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]

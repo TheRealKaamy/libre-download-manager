@@ -3,138 +3,29 @@
 //! (testsrv); small files. nextest runs each test in its own process, so the
 //! process-wide slow-disk knob can't leak into other tests.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rdm_core::alloc::AllocConfig;
-use rdm_core::download::{self, DownloadError, DownloadRequest, DownloadView, Outcome, Policy};
+use rdm_core::download::DownloadError;
 use rdm_core::journal::{Journal, MemJournal};
+use rdm_testkit::TmpDir;
+use rdm_testkit::download::{Fetch, Run};
+use rdm_testkit::sha256_file;
 use rdm_testsrv::{Faults, Script, TestServer, content};
-use sha2::{Digest, Sha256};
-use tokio::sync::watch;
 use url::Url;
 
 fn tmpdir(tag: &str) -> TmpDir {
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let d = std::env::temp_dir().join(format!("rdm-sc-{tag}-{}-{n}", std::process::id()));
-    rdm_core::storage::remove_tree_within(&d, &std::env::temp_dir(), "rdm-sc-").unwrap();
-    std::fs::create_dir_all(&d).unwrap();
-    TmpDir {
-        path: d,
-        root: std::env::temp_dir(),
-        prefix: "rdm-sc-",
-    }
-}
-
-/// A test's temp folder: removed when the test ends, also when it fails (a panic
-/// unwinds through `Drop`), so test runs never pile up files in the temp folder.
-struct TmpDir {
-    path: PathBuf,
-    root: PathBuf,
-    prefix: &'static str,
-}
-
-impl std::ops::Deref for TmpDir {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.path
-    }
-}
-
-// Prints as the path itself (tests build journal keys from `{dir:?}`).
-impl std::fmt::Debug for TmpDir {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.path.fmt(f)
-    }
-}
-
-impl AsRef<std::path::Path> for TmpDir {
-    fn as_ref(&self) -> &std::path::Path {
-        &self.path
-    }
-}
-
-impl Drop for TmpDir {
-    fn drop(&mut self) {
-        let _ = rdm_core::storage::remove_tree_within(&self.path, &self.root, self.prefix);
-    }
-}
-
-fn cleanup(d: &std::path::Path) {
-    rdm_core::storage::remove_tree_within(d, &std::env::temp_dir(), "rdm-sc-").unwrap();
-}
-
-fn policy() -> Policy {
-    Policy {
-        max_connections: 8,
-        adaptive: false,
-        alloc: AllocConfig {
-            min_segment: 256 << 10,
-            min_gain: 0.1,
-            endgame_max_bytes: 4 << 20,
-            endgame_min_t: 0.5,
-            align: 4096,
-        },
-        commit_interval: Duration::from_millis(200),
-        stall_timeout: Duration::from_secs(2),
-        max_attempts: 3,
-        buffer_size: 256 << 10,
-        ..Policy::default()
-    }
-}
-
-struct Run {
-    out: Result<Outcome, DownloadError>,
-    view: DownloadView,
-    /// Largest `received - durable` seen: bytes held in memory or not yet synced.
-    peak_ahead: u64,
-}
-
-async fn get(url: &str, dir: &std::path::Path, pol: Policy, journal: Arc<dyn Journal>) -> Run {
-    let url = Url::parse(url).unwrap();
-    let req = DownloadRequest {
-        key: format!("{}|{url}", dir.display()),
-        url,
-        dest_dir: dir.to_path_buf(),
-        file_name: None,
-        headers: vec![],
-        expected_digest: None,
-    };
-    let (ptx, mut prx) = watch::channel(DownloadView::default());
-    let (_stx, srx) = watch::channel(false);
-    let watcher = tokio::spawn(async move {
-        let mut peak = 0u64;
-        while prx.changed().await.is_ok() {
-            let v = prx.borrow_and_update();
-            peak = peak.max(v.received.saturating_sub(v.durable));
-        }
-        (peak, prx.borrow().clone())
-    });
-    let out = tokio::time::timeout(
-        Duration::from_secs(90),
-        download::run(req, pol, journal, ptx, srx),
-    )
-    .await
-    .expect("download hung");
-    let (peak_ahead, view) = watcher.await.unwrap();
-    Run {
-        out,
-        view,
-        peak_ahead,
-    }
+    TmpDir::new("rdm-sc-", tag)
 }
 
 fn assert_content(r: &Run, size: u64, seed: u64) {
-    let c = match &r.out {
-        Ok(Outcome::Completed(c)) => c,
-        other => panic!("expected completion, got {other:?}"),
-    };
+    let c = r.completed();
     assert_eq!(c.bytes, size);
-    let data = std::fs::read(&c.path).unwrap();
-    let got: [u8; 32] = Sha256::digest(&data).into();
-    assert_eq!(got, content::sha256(size, seed, 0), "content mismatch");
+    assert_eq!(
+        sha256_file(&c.path),
+        content::sha256(size, seed, 0),
+        "content mismatch"
+    );
 }
 
 /// Slow disk (HDD, USB stick, NAS): writes block, so workers stop reading and TCP
@@ -150,13 +41,10 @@ async fn slow_disk_pushes_back_without_piling_up() {
     rdm_core::storage::slow_disk::set_write_delay(Duration::from_millis(100));
     let size = 64u64 << 20;
     let t = std::time::Instant::now();
-    let r = get(
-        &srv.url("/file/hdd.bin?size=64MiB&seed=4"),
-        &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
-    )
-    .await;
+    let r = Fetch::new(&srv.url("/file/hdd.bin?size=64MiB&seed=4"), &dir)
+        .timeout(Duration::from_secs(90))
+        .run()
+        .await;
     let disk_rate = size as f64 / t.elapsed().as_secs_f64();
     rdm_core::storage::slow_disk::set_write_delay(Duration::ZERO);
     assert_content(&r, size, 4);
@@ -172,7 +60,7 @@ async fn slow_disk_pushes_back_without_piling_up() {
         bound >> 20,
         size >> 20
     );
-    cleanup(&dir);
+    dir.remove();
 }
 
 /// A write that takes longer than the stall timeout (a USB stick flushing, a NAS
@@ -183,17 +71,14 @@ async fn a_write_slower_than_the_stall_timeout_is_not_a_stall() {
     let dir = tmpdir("slowwrite");
     // Each write takes 2.5 s; the stall timeout is 2 s.
     rdm_core::storage::slow_disk::set_write_delay(Duration::from_millis(2500));
-    let r = get(
-        &srv.url("/file/usb.bin?size=1MiB&seed=5"),
-        &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
-    )
-    .await;
+    let r = Fetch::new(&srv.url("/file/usb.bin?size=1MiB&seed=5"), &dir)
+        .timeout(Duration::from_secs(90))
+        .run()
+        .await;
     rdm_core::storage::slow_disk::set_write_delay(Duration::ZERO);
     assert_content(&r, 1 << 20, 5);
     assert!(r.view.attempt <= 1, "retried: attempt {}", r.view.attempt);
-    cleanup(&dir);
+    dir.remove();
 }
 
 /// Many downloads at once, each with several connections and dropped responses:
@@ -219,7 +104,16 @@ async fn many_downloads_at_once_all_finish_correctly() {
         );
         let url = srv.url(&format!("/file/{name}?size=4MiB&seed={i}&rate=3MB"));
         let (dir, journal) = (dir.clone(), journal.clone());
-        set.spawn(async move { (i, get(&url, &dir, policy(), journal).await) });
+        set.spawn(async move {
+            (
+                i,
+                Fetch::new(&url, &dir)
+                    .journal(journal)
+                    .timeout(Duration::from_secs(90))
+                    .run()
+                    .await,
+            )
+        });
     }
     let mut done = 0;
     while let Some(res) = set.join_next().await {
@@ -228,7 +122,7 @@ async fn many_downloads_at_once_all_finish_correctly() {
         done += 1;
     }
     assert_eq!(done, 8);
-    cleanup(&dir);
+    dir.remove();
 }
 
 /// A folder the user can't write to: a clear error at once (no retries), no temp
@@ -245,7 +139,7 @@ async fn a_read_only_folder_fails_at_once_with_a_clear_error() {
     if std::fs::File::create(ro.join("probe")).is_ok() {
         // Running as root: permissions don't apply, nothing to test.
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
-        cleanup(&dir);
+        dir.remove();
         return;
     }
     let journal = Arc::new(MemJournal::default());
@@ -254,7 +148,11 @@ async fn a_read_only_folder_fails_at_once_with_a_clear_error() {
         let t = std::time::Instant::now();
         let url = srv.url("/file/ro.bin?size=1MiB");
         let key = format!("{dest:?}|{}", Url::parse(&url).unwrap());
-        let r = get(&url, &dest, policy(), journal.clone()).await;
+        let r = Fetch::new(&url, &dest)
+            .journal(journal.clone())
+            .timeout(Duration::from_secs(90))
+            .run()
+            .await;
         match &r.out {
             Err(DownloadError::NotWritable { dir }) => {
                 assert!(dir.ends_with("ro") || dir.ends_with("sub"), "{dir}");
@@ -277,5 +175,5 @@ async fn a_read_only_folder_fails_at_once_with_a_clear_error() {
         "file left behind"
     );
     std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
-    cleanup(&dir);
+    dir.remove();
 }

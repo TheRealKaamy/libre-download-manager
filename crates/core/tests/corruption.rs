@@ -18,62 +18,18 @@ use rdm_core::alloc::AllocConfig;
 use rdm_core::download::{self, DownloadError, DownloadRequest, DownloadView, Outcome, Policy};
 use rdm_core::journal::{Journal, MemJournal};
 use rdm_core::storage::remove_tree_within;
+use rdm_testkit::TmpDir;
+use rdm_testkit::sha256_file;
 use rdm_testsrv::{Faults, Script, TestServer, content};
 use tokio::sync::watch;
 use url::Url;
 
+fn tmpdir(tag: &str) -> TmpDir {
+    TmpDir::new_in(base_dir(), "rdm-fz-", tag)
+}
+
 fn base_dir() -> PathBuf {
     std::env::var_os("RDM_FUZZ_DIR").map_or_else(std::env::temp_dir, PathBuf::from)
-}
-
-fn tmpdir(tag: &str) -> TmpDir {
-    let base = base_dir();
-    let d = base.join(format!("rdm-fz-{tag}-{}", std::process::id()));
-    remove_tree_within(&d, &base, "rdm-fz-").unwrap();
-    std::fs::create_dir_all(&d).unwrap();
-    TmpDir {
-        path: d,
-        root: base,
-        prefix: "rdm-fz-",
-    }
-}
-
-/// A test's temp folder: removed when the test ends, also when it fails (a panic
-/// unwinds through `Drop`), so test runs never pile up files in the temp folder.
-struct TmpDir {
-    path: PathBuf,
-    root: PathBuf,
-    prefix: &'static str,
-}
-
-impl std::ops::Deref for TmpDir {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.path
-    }
-}
-
-// Prints as the path itself (tests build journal keys from `{dir:?}`).
-impl std::fmt::Debug for TmpDir {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.path.fmt(f)
-    }
-}
-
-impl AsRef<std::path::Path> for TmpDir {
-    fn as_ref(&self) -> &std::path::Path {
-        &self.path
-    }
-}
-
-impl Drop for TmpDir {
-    fn drop(&mut self) {
-        let _ = rdm_core::storage::remove_tree_within(&self.path, &self.root, self.prefix);
-    }
-}
-
-fn cleanup(d: &Path) {
-    remove_tree_within(d, &base_dir(), "rdm-fz-").unwrap();
 }
 
 /// xorshift64*: small and reproducible.
@@ -94,11 +50,6 @@ impl Rng {
     fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
         xs[usize::try_from(self.below(xs.len() as u64)).unwrap()]
     }
-}
-
-fn sha256_file(p: &Path) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(std::fs::read(p).unwrap()).into()
 }
 
 fn leftovers(dir: &Path) -> Vec<String> {
@@ -216,7 +167,7 @@ async fn a_partial_file_cut_short_is_downloaded_again() {
             other => panic!("expected completion, got {other:?}"),
         }
         assert_eq!(leftovers(&dir), [] as [std::string::String; 0]);
-        cleanup(&dir);
+        dir.remove();
     }
 }
 
@@ -259,7 +210,7 @@ async fn a_server_without_ranges_starts_over_after_a_break_or_a_pause() {
     );
     assert_eq!(log[1].bytes_sent, size, "{log:?}");
     assert_eq!(leftovers(&dir), [] as [std::string::String; 0]);
-    cleanup(&dir);
+    dir.remove();
     // Paused, then resumed: same thing.
     let dir = tmpdir("norange-pause");
     let url = srv.url("/file/nr-pause.bin?size=2MiB&seed=4&no_range=1&rate=1MB");
@@ -283,7 +234,7 @@ async fn a_server_without_ranges_starts_over_after_a_break_or_a_pause() {
         other => panic!("expected completion, got {other:?}"),
     }
     assert_eq!(leftovers(&dir), [] as [std::string::String; 0]);
-    cleanup(&dir);
+    dir.remove();
 }
 
 /// A response with a different part of the file than asked for (a broken proxy or
@@ -333,7 +284,7 @@ async fn a_wrong_range_is_asked_again_and_a_lying_server_fails_clearly() {
     let e = out.expect_err("a server that always lies can't finish");
     assert!(e.to_string().contains("wrong part of the file"), "{e}");
     assert!(!dir.join("wr-always.bin").exists());
-    cleanup(&dir);
+    dir.remove();
 }
 
 /// The file changes on the server mid-download, and the server sends only
@@ -393,7 +344,7 @@ async fn a_file_changed_mid_download_is_never_mixed_whatever_its_validators() {
                 }
                 (_, other) => panic!("{validators}, consent {consent}: {other:?}"),
             }
-            cleanup(&dir);
+            dir.remove();
         }
     }
 }
@@ -644,5 +595,5 @@ async fn random_faults_never_complete_a_wrong_file() {
         "downloads that gave up:\n{}",
         failed.join("\n")
     );
-    cleanup(&dir);
+    dir.remove();
 }

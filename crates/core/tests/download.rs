@@ -1,139 +1,19 @@
 //! Engine tests against testsrv.
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rdm_core::alloc::AllocConfig;
-use rdm_core::download::{self, DownloadError, DownloadRequest, DownloadView, Outcome, Policy};
+use rdm_core::download::{self, DownloadError, Outcome, Policy};
 use rdm_core::journal::{Journal, MemJournal};
+use rdm_testkit::TmpDir;
+use rdm_testkit::download::{Fetch, policy};
+use rdm_testkit::sha256_file;
 use rdm_testsrv::{EdgeConfig, Faults, Script, TestServer, content};
-use tokio::sync::watch;
 use url::Url;
 
 fn tmpdir(tag: &str) -> TmpDir {
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let d = std::env::temp_dir().join(format!("rdm-dl-{tag}-{}-{n}", std::process::id()));
-    rdm_core::storage::remove_tree_within(&d, &std::env::temp_dir(), "rdm-dl-").unwrap();
-    std::fs::create_dir_all(&d).unwrap();
-    TmpDir {
-        path: d,
-        root: std::env::temp_dir(),
-        prefix: "rdm-dl-",
-    }
-}
-
-/// A test's temp folder: removed when the test ends, also when it fails (a panic
-/// unwinds through `Drop`), so test runs never pile up files in the temp folder.
-struct TmpDir {
-    path: PathBuf,
-    root: PathBuf,
-    prefix: &'static str,
-}
-
-impl std::ops::Deref for TmpDir {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.path
-    }
-}
-
-// Prints as the path itself (tests build journal keys from `{dir:?}`).
-impl std::fmt::Debug for TmpDir {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.path.fmt(f)
-    }
-}
-
-impl AsRef<std::path::Path> for TmpDir {
-    fn as_ref(&self) -> &std::path::Path {
-        &self.path
-    }
-}
-
-impl Drop for TmpDir {
-    fn drop(&mut self) {
-        let _ = rdm_core::storage::remove_tree_within(&self.path, &self.root, self.prefix);
-    }
-}
-
-fn policy() -> Policy {
-    Policy {
-        max_connections: 8,
-        adaptive: false,
-        alloc: AllocConfig {
-            min_segment: 256 << 10,
-            min_gain: 0.1,
-            endgame_max_bytes: 4 << 20,
-            endgame_min_t: 0.5,
-            align: 4096,
-        },
-        commit_interval: Duration::from_millis(200),
-        stall_timeout: Duration::from_secs(2),
-        max_attempts: 3,
-        buffer_size: 256 << 10,
-        ..Policy::default()
-    }
-}
-
-struct Run {
-    out: Result<Outcome, DownloadError>,
-    view: DownloadView,
-}
-
-async fn get(url: &str, dir: &Path, pol: Policy, journal: Arc<dyn Journal>) -> Run {
-    get_with(url, dir, pol, journal, None, None).await
-}
-
-async fn get_with(
-    url: &str,
-    dir: &Path,
-    pol: Policy,
-    journal: Arc<dyn Journal>,
-    stop_after: Option<Duration>,
-    sha: Option<Vec<u8>>,
-) -> Run {
-    let url = Url::parse(url).unwrap();
-    let req = DownloadRequest {
-        key: format!("{}|{url}", dir.display()),
-        url,
-        dest_dir: dir.to_path_buf(),
-        file_name: None,
-        headers: vec![],
-        // The algorithm goes by the digest's length (MD5, SHA-1, SHA-256, SHA-512).
-        expected_digest: sha.map(|v| (rdm_core::proto::DigestAlgo::for_len(v.len()).unwrap(), v)),
-    };
-    let (ptx, prx) = watch::channel(DownloadView::default());
-    let (stx, srx) = watch::channel(false);
-    if let Some(d) = stop_after {
-        tokio::spawn(async move {
-            tokio::time::sleep(d).await;
-            let _ = stx.send(true);
-        });
-    } else {
-        std::mem::forget(stx);
-    }
-    let out = tokio::time::timeout(
-        Duration::from_secs(60),
-        download::run(req, pol, journal, ptx, srx),
-    )
-    .await
-    .expect("download hung");
-    let view = prx.borrow().clone();
-    Run { out, view }
-}
-
-fn sha256_file(p: &std::path::Path) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(std::fs::read(p).unwrap()).into()
-}
-
-fn completed(r: &Run) -> &download::Completed {
-    match &r.out {
-        Ok(Outcome::Completed(c)) => c,
-        other => panic!("expected completion, got {other:?}"),
-    }
+    TmpDir::new("rdm-dl-", tag)
 }
 
 fn assert_content(c: &download::Completed, size: u64, seed: u64, version: u64) {
@@ -155,14 +35,10 @@ fn assert_content(c: &download::Completed, size: u64, seed: u64, version: u64) {
 async fn segmented_download_with_reuse() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("seg");
-    let r = get(
-        &srv.url("/file/seg.bin?size=16MiB&seed=3&rate=4MB"),
-        &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
-    )
-    .await;
-    let c = completed(&r);
+    let r = Fetch::new(&srv.url("/file/seg.bin?size=16MiB&seed=3&rate=4MB"), &dir)
+        .run()
+        .await;
+    let c = r.completed();
     assert_content(c, 16 << 20, 3, 0);
     assert_eq!(c.path, dir.join("seg.bin"));
     let st = srv.stats("seg.bin");
@@ -218,14 +94,11 @@ async fn keep_alive_connections_are_reused() {
         },
         ..policy()
     };
-    let r = get(
-        &srv.url("/file/reuse.bin?size=8MiB&rate=2MB"),
-        &dir,
-        pol,
-        Arc::new(MemJournal::default()),
-    )
-    .await;
-    assert_content(completed(&r), 8 << 20, 0, 0);
+    let r = Fetch::new(&srv.url("/file/reuse.bin?size=8MiB&rate=2MB"), &dir)
+        .policy(pol)
+        .run()
+        .await;
+    assert_content(r.completed(), 8 << 20, 0, 0);
     let st = srv.stats("reuse.bin");
     assert!(
         st.requests > st.connections,
@@ -245,14 +118,11 @@ async fn adaptive_ramp_on_per_connection_throttle() {
         ..policy()
     };
     let t = Instant::now();
-    let r = get(
-        &srv.url("/file/ramp.bin?size=24MiB&rate=1MB"),
-        &dir,
-        pol,
-        Arc::new(MemJournal::default()),
-    )
-    .await;
-    assert_content(completed(&r), 24 << 20, 0, 0);
+    let r = Fetch::new(&srv.url("/file/ramp.bin?size=24MiB&rate=1MB"), &dir)
+        .policy(pol)
+        .run()
+        .await;
+    assert_content(r.completed(), 24 << 20, 0, 0);
     assert!(
         srv.stats("ramp.bin").peak_active >= 6,
         "ramp did not reach the cap"
@@ -286,46 +156,30 @@ async fn survives_drops_and_stalls() {
                 },
             ),
     );
-    let r = get(
-        &srv.url("/file/f.bin?size=12MiB&seed=9&rate=3MB"),
-        &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
-    )
-    .await;
-    assert_content(completed(&r), 12 << 20, 9, 0);
+    let r = Fetch::new(&srv.url("/file/f.bin?size=12MiB&seed=9&rate=3MB"), &dir)
+        .run()
+        .await;
+    assert_content(r.completed(), 12 << 20, 9, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn not_resumable_and_chunked_use_one_connection() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("single");
-    let r = get(
-        &srv.url("/file/nr.bin?size=3MiB&no_range=1"),
-        &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
-    )
-    .await;
-    assert_content(completed(&r), 3 << 20, 0, 0);
+    let r = Fetch::new(&srv.url("/file/nr.bin?size=3MiB&no_range=1"), &dir)
+        .run()
+        .await;
+    assert_content(r.completed(), 3 << 20, 0, 0);
     assert!(!r.view.resumable);
     assert_eq!(srv.stats("nr.bin").requests, 1);
-    let r = get(
-        &srv.url("/file/ch.bin?size=3MiB&chunked=1&seed=2"),
-        &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
-    )
-    .await;
-    assert_content(completed(&r), 3 << 20, 2, 0);
-    let r = get(
-        &srv.url("/file/empty.bin?size=0"),
-        &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
-    )
-    .await;
-    assert_eq!(completed(&r).bytes, 0);
+    let r = Fetch::new(&srv.url("/file/ch.bin?size=3MiB&chunked=1&seed=2"), &dir)
+        .run()
+        .await;
+    assert_content(r.completed(), 3 << 20, 2, 0);
+    let r = Fetch::new(&srv.url("/file/empty.bin?size=0"), &dir)
+        .run()
+        .await;
+    assert_eq!(r.completed().bytes, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -333,8 +187,8 @@ async fn redirect_chain_and_disposition_name() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("redir");
     let url = srv.url("/redirect/4/file/r.bin?size=2MiB&cd_star=..%2F..%2Fevil%20name.iso");
-    let r = get(&url, &dir, policy(), Arc::new(MemJournal::default())).await;
-    let c = completed(&r);
+    let r = Fetch::new(&url, &dir).run().await;
+    let c = r.completed();
     assert_content(c, 2 << 20, 0, 0);
     assert_eq!(
         c.path,
@@ -347,12 +201,11 @@ async fn redirect_chain_and_disposition_name() {
 async fn file_changed_mid_download_is_never_completed() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("changed");
-    let r = get(
+    let r = Fetch::new(
         &srv.url("/file/chg.bin?size=16MiB&rate=2MB&version_after=4"),
         &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
     )
+    .run()
     .await;
     assert!(
         matches!(r.out, Err(DownloadError::FileChanged(_))),
@@ -368,23 +221,19 @@ async fn pause_then_resume_completes_without_refetching() {
     let dir = tmpdir("resume");
     let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
     let url = srv.url("/file/pr.bin?size=16MiB&seed=5&rate=500kB");
-    let r = get_with(
-        &url,
-        &dir,
-        policy(),
-        j.clone(),
-        Some(Duration::from_millis(1200)),
-        None,
-    )
-    .await;
+    let r = Fetch::new(&url, &dir)
+        .journal(j.clone())
+        .stop_after(Duration::from_millis(1200))
+        .run()
+        .await;
     let Ok(Outcome::Paused { durable, .. }) = r.out else {
         panic!("expected pause, got {:?}", r.out)
     };
     assert!(durable > 0, "nothing durable after 1.5 s");
     assert!(dir.join("pr.bin.rdm-part").exists());
     let sent_before = srv.stats("pr.bin").bytes_sent;
-    let r = get(&url, &dir, policy(), j).await;
-    let c = completed(&r);
+    let r = Fetch::new(&url, &dir).journal(j).run().await;
+    let c = r.completed();
     assert!(c.resumed);
     assert_content(c, 16 << 20, 5, 0);
     let refetched = srv.stats("pr.bin").bytes_sent - sent_before;
@@ -400,18 +249,14 @@ async fn resume_detects_changed_file_and_restarts_only_with_consent() {
     let dir = tmpdir("chg-resume");
     let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
     let url = srv.url("/file/cr.bin?size=8MiB&rate=400kB");
-    let r = get_with(
-        &url,
-        &dir,
-        policy(),
-        j.clone(),
-        Some(Duration::from_millis(800)),
-        None,
-    )
-    .await;
+    let r = Fetch::new(&url, &dir)
+        .journal(j.clone())
+        .stop_after(Duration::from_millis(800))
+        .run()
+        .await;
     assert!(matches!(r.out, Ok(Outcome::Paused { .. })));
     srv.bump("cr.bin");
-    let r = get(&url, &dir, policy(), j.clone()).await;
+    let r = Fetch::new(&url, &dir).journal(j.clone()).run().await;
     assert!(
         matches!(r.out, Err(DownloadError::FileChanged(_))),
         "{:?}",
@@ -421,17 +266,15 @@ async fn resume_detects_changed_file_and_restarts_only_with_consent() {
         dir.join("cr.bin.rdm-part").exists(),
         "partial data must be kept"
     );
-    let r = get(
-        &url,
-        &dir,
-        Policy {
+    let r = Fetch::new(&url, &dir)
+        .policy(Policy {
             restart_if_changed: true,
             ..policy()
-        },
-        j,
-    )
-    .await;
-    assert_content(completed(&r), 8 << 20, 0, 1);
+        })
+        .journal(j)
+        .run()
+        .await;
+    assert_content(r.completed(), 8 << 20, 0, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -440,18 +283,14 @@ async fn weak_validators_resume_via_overlap_sample() {
     let dir = tmpdir("weak");
     let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
     let url = srv.url("/file/w.bin?size=8MiB&rate=400kB&etag=weak&lm=0");
-    let r = get_with(
-        &url,
-        &dir,
-        policy(),
-        j.clone(),
-        Some(Duration::from_millis(800)),
-        None,
-    )
-    .await;
+    let r = Fetch::new(&url, &dir)
+        .journal(j.clone())
+        .stop_after(Duration::from_millis(800))
+        .run()
+        .await;
     assert!(matches!(r.out, Ok(Outcome::Paused { .. })));
-    let r = get(&url, &dir, policy(), j).await;
-    assert_content(completed(&r), 8 << 20, 0, 0);
+    let r = Fetch::new(&url, &dir).journal(j).run().await;
+    assert_content(r.completed(), 8 << 20, 0, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -471,8 +310,8 @@ async fn expired_signed_url_is_re_resolved() {
         ),
     );
     let url = srv.url("/sign/s.bin?size=8MiB&rate=400kB&ttl_ms=1200");
-    let r = get(&url, &dir, policy(), Arc::new(MemJournal::default())).await;
-    assert_content(completed(&r), 8 << 20, 0, 0);
+    let r = Fetch::new(&url, &dir).run().await;
+    assert_content(r.completed(), 8 << 20, 0, 0);
     assert!(
         srv.stats("s.bin").expired > 0,
         "the link never expired; test is vacuous"
@@ -483,37 +322,24 @@ async fn expired_signed_url_is_re_resolved() {
 async fn digests_verify_or_fail() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("digest");
-    let r = get(
-        &srv.url("/file/d1.bin?size=4MiB&digest=1"),
-        &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
-    )
-    .await;
-    assert!(completed(&r).verified);
-    let r = get(
-        &srv.url("/file/d2.bin?size=4MiB&digest=bad"),
-        &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
-    )
-    .await;
+    let r = Fetch::new(&srv.url("/file/d1.bin?size=4MiB&digest=1"), &dir)
+        .run()
+        .await;
+    assert!(r.completed().verified);
+    let r = Fetch::new(&srv.url("/file/d2.bin?size=4MiB&digest=bad"), &dir)
+        .run()
+        .await;
     assert!(
         matches!(r.out, Err(DownloadError::Integrity { .. })),
         "{:?}",
         r.out
     );
     let good = content::sha256(1 << 20, 0, 0).to_vec();
-    let r = get_with(
-        &srv.url("/file/d3.bin?size=1MiB"),
-        &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
-        None,
-        Some(good),
-    )
-    .await;
-    assert!(completed(&r).verified);
+    let r = Fetch::new(&srv.url("/file/d3.bin?size=1MiB"), &dir)
+        .digest(good)
+        .run()
+        .await;
+    assert!(r.completed().verified);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -532,16 +358,14 @@ async fn a_pasted_md5_or_sha1_is_checked_before_the_file_gets_its_name() {
         .into_iter()
         .enumerate()
     {
-        let r = get_with(
+        let r = Fetch::new(
             &srv.url(&format!("/file/ok{i}.bin?size=3MiB&rate=8MB")),
             &dir,
-            policy(),
-            Arc::new(MemJournal::default()),
-            None,
-            Some(digest(algo)),
         )
+        .digest(digest(algo))
+        .run()
         .await;
-        let c = completed(&r);
+        let c = r.completed();
         assert!(c.verified, "{algo:?}");
         assert!(
             c.sha256.is_none(),
@@ -550,15 +374,10 @@ async fn a_pasted_md5_or_sha1_is_checked_before_the_file_gets_its_name() {
     }
     let mut wrong = digest(DigestAlgo::Md5);
     wrong[0] ^= 1;
-    let r = get_with(
-        &srv.url("/file/bad.bin?size=3MiB"),
-        &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
-        None,
-        Some(wrong),
-    )
-    .await;
+    let r = Fetch::new(&srv.url("/file/bad.bin?size=3MiB"), &dir)
+        .digest(wrong)
+        .run()
+        .await;
     match &r.out {
         Err(e @ DownloadError::Integrity { algo, .. }) => {
             assert_eq!(*algo, "md5");
@@ -587,14 +406,14 @@ async fn connections_spread_over_edges_and_bad_edge_is_quarantined() {
     pol.http
         .resolve
         .insert(("cdn.test".into(), 80), srv.http_addrs().to_vec());
-    let r = get(
+    let r = Fetch::new(
         "http://cdn.test/file/e.bin?size=16MiB&rate=2MB&seed=4",
         &dir,
-        pol,
-        Arc::new(MemJournal::default()),
     )
+    .policy(pol)
+    .run()
     .await;
-    assert_content(completed(&r), 16 << 20, 4, 0);
+    assert_content(r.completed(), 16 << 20, 4, 0);
     let st = srv.stats("e.bin");
     let served = |e| {
         st.log
@@ -620,14 +439,13 @@ async fn connections_spread_over_edges_and_bad_edge_is_quarantined() {
 async fn connection_cap_503_lowers_target() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("cap");
-    let r = get(
+    let r = Fetch::new(
         &srv.url("/file/cap.bin?size=8MiB&rate=2MB&max_conns=3&retry_after=0"),
         &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
     )
+    .run()
     .await;
-    assert_content(completed(&r), 8 << 20, 0, 0);
+    assert_content(r.completed(), 8 << 20, 0, 0);
     assert!(srv.stats("cap.bin").peak_active <= 3);
 }
 
@@ -651,14 +469,11 @@ async fn slow_tail_connection_does_not_hold_the_download() {
         ..policy()
     };
     let t = Instant::now();
-    let r = get(
-        &srv.url("/file/t.bin?size=8MiB&rate=2MB"),
-        &dir,
-        pol,
-        Arc::new(MemJournal::default()),
-    )
-    .await;
-    assert_content(completed(&r), 8 << 20, 0, 0);
+    let r = Fetch::new(&srv.url("/file/t.bin?size=8MiB&rate=2MB"), &dir)
+        .policy(pol)
+        .run()
+        .await;
+    assert_content(r.completed(), 8 << 20, 0, 0);
     // Alone, the slow connection would need ~40 s for its half.
     assert!(
         t.elapsed() < Duration::from_secs(15),
@@ -671,27 +486,19 @@ async fn slow_tail_connection_does_not_hold_the_download() {
 async fn gone_and_numbered_names() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("gone");
-    let r = get(
-        &srv.url("/file/x.bin?status=404"),
-        &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
-    )
-    .await;
+    let r = Fetch::new(&srv.url("/file/x.bin?status=404"), &dir)
+        .run()
+        .await;
     assert!(
         matches!(r.out, Err(DownloadError::Gone(404))),
         "{:?}",
         r.out
     );
     std::fs::write(dir.join("n.bin"), b"keep me").unwrap();
-    let r = get(
-        &srv.url("/file/n.bin?size=100000"),
-        &dir,
-        policy(),
-        Arc::new(MemJournal::default()),
-    )
-    .await;
-    assert_eq!(completed(&r).path, dir.join("n (1).bin"));
+    let r = Fetch::new(&srv.url("/file/n.bin?size=100000"), &dir)
+        .run()
+        .await;
+    assert_eq!(r.completed().path, dir.join("n (1).bin"));
     assert_eq!(std::fs::read(dir.join("n.bin")).unwrap(), b"keep me");
 }
 
@@ -708,14 +515,11 @@ async fn dead_address_in_dns_does_not_throttle() {
     pol.http
         .resolve
         .insert(("dual.test".into(), 80), vec![dead, srv.http_addr(0)]);
-    let r = get(
-        "http://dual.test/file/dd.bin?size=16MiB&rate=2MB",
-        &dir,
-        pol,
-        Arc::new(MemJournal::default()),
-    )
-    .await;
-    assert_content(completed(&r), 16 << 20, 0, 0);
+    let r = Fetch::new("http://dual.test/file/dd.bin?size=16MiB&rate=2MB", &dir)
+        .policy(pol)
+        .run()
+        .await;
+    assert_content(r.completed(), 16 << 20, 0, 0);
     assert!(
         srv.stats("dd.bin").peak_active >= 4,
         "a dead address collapsed the connection count"
@@ -731,14 +535,15 @@ async fn learned_host_cap_is_used_next_time() {
         adaptive: true,
         ..policy()
     };
-    let r = get(
+    let r = Fetch::new(
         &srv.url("/file/l1.bin?size=8MiB&rate=2MB&max_conns=3&retry_after=0"),
         &dir,
-        pol.clone(),
-        j.clone(),
     )
+    .policy(pol.clone())
+    .journal(j.clone())
+    .run()
     .await;
-    assert_content(completed(&r), 8 << 20, 0, 0);
+    assert_content(r.completed(), 8 << 20, 0, 0);
     assert!(
         srv.stats("l1.bin").statuses.contains_key(&503),
         "first download should hit the cap"
@@ -748,14 +553,15 @@ async fn learned_host_cap_is_used_next_time() {
         .unwrap();
     assert!(cap.is_some_and(|c| c <= 3), "learned cap {cap:?}");
     // Second download from the same host starts at the learned cap: no 503s.
-    let r = get(
+    let r = Fetch::new(
         &srv.url("/file/l2.bin?size=8MiB&rate=2MB&max_conns=3&retry_after=0"),
         &dir,
-        pol,
-        j,
     )
+    .policy(pol)
+    .journal(j)
+    .run()
     .await;
-    assert_content(completed(&r), 8 << 20, 0, 0);
+    assert_content(r.completed(), 8 << 20, 0, 0);
     assert_eq!(
         srv.stats("l2.bin").statuses.get(&503),
         None,
@@ -770,8 +576,8 @@ async fn check_remote_detects_changes() {
     let dir = tmpdir("check");
     let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
     let url = srv.url("/file/sy.bin?size=1MiB");
-    let r = get(&url, &dir, policy(), j.clone()).await;
-    completed(&r);
+    let r = Fetch::new(&url, &dir).journal(j.clone()).run().await;
+    r.completed();
     let key = format!("{}|{url}", dir.display());
     let known = j.load(&key).unwrap().unwrap().identity;
     let u = Url::parse(&url).unwrap();
@@ -862,8 +668,8 @@ async fn crash_after_journal_before_part_file_starts_clean() {
         1 << 20,
     ))
     .unwrap();
-    let r = get(&url, &dir, policy(), j).await;
-    let c = completed(&r);
+    let r = Fetch::new(&url, &dir).journal(j).run().await;
+    let c = r.completed();
     assert_eq!(c.path, dir.join("ce.bin"), "same name, not a numbered one");
     assert_content(c, 1 << 20, 9, 0);
     assert_eq!(
@@ -888,8 +694,8 @@ async fn crash_right_after_part_file_creation_resumes_into_it() {
     );
     drop(rdm_core::storage::PartFile::create(&rec.part_path, Some(1 << 20)).unwrap());
     j.commit(&rec).unwrap();
-    let r = get(&url, &dir, policy(), j).await;
-    let c = completed(&r);
+    let r = Fetch::new(&url, &dir).journal(j).run().await;
+    let c = r.completed();
     assert_eq!(c.path, dir.join("cc.bin"));
     assert_content(c, 1 << 20, 10, 0);
     assert_eq!(
@@ -922,8 +728,8 @@ async fn a_fully_saved_download_finishes_even_if_the_server_cant_resume() {
         .unwrap();
     drop(part);
     j.commit(&rec).unwrap();
-    let r = get(&url, &dir, policy(), j).await;
-    assert_content(completed(&r), size, 12, 0);
+    let r = Fetch::new(&url, &dir).journal(j).run().await;
+    assert_content(r.completed(), size, 12, 0);
     assert_eq!(
         srv.stats("fn.bin").requests,
         0,
@@ -953,9 +759,9 @@ async fn speed_limit_holds_and_can_change_while_running() {
         ..policy()
     };
     let t = std::time::Instant::now();
-    let r = get(&url, &dir, pol, Arc::new(MemJournal::default())).await;
+    let r = Fetch::new(&url, &dir).policy(pol).run().await;
     let took = t.elapsed();
-    assert_content(completed(&r), 2 << 20, 3, 0);
+    assert_content(r.completed(), 2 << 20, 3, 0);
     let free = 250_000.0 + 417_792.0;
     let least = Duration::from_secs_f64(((2u64 << 20) as f64 - free) / 1_000_000.0);
     assert!(
@@ -975,46 +781,15 @@ async fn speed_limit_holds_and_can_change_while_running() {
         lim.set_rate(None);
     });
     let t = std::time::Instant::now();
-    let r = get(&url, &dir, pol, Arc::new(MemJournal::default())).await;
-    assert_content(completed(&r), 4 << 20, 4, 0);
+    let r = Fetch::new(&url, &dir).policy(pol).run().await;
+    assert_content(r.completed(), 4 << 20, 4, 0);
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
 }
 
-/// Like `get_with`, but with a fixed journal key, so the address can change
-/// between runs (the host keys by download id).
-async fn get_keyed(
-    key: &str,
-    url: &str,
-    dir: &std::path::Path,
-    j: Arc<dyn Journal>,
-    stop_after: Option<Duration>,
-) -> Run {
-    let req = DownloadRequest {
-        key: key.into(),
-        url: Url::parse(url).unwrap(),
-        dest_dir: dir.to_path_buf(),
-        file_name: Some("big.bin".into()),
-        headers: vec![],
-        expected_digest: None,
-    };
-    let (ptx, prx) = watch::channel(DownloadView::default());
-    let (stx, srx) = watch::channel(false);
-    if let Some(d) = stop_after {
-        tokio::spawn(async move {
-            tokio::time::sleep(d).await;
-            let _ = stx.send(true);
-        });
-    } else {
-        std::mem::forget(stx);
-    }
-    let out = tokio::time::timeout(
-        Duration::from_secs(60),
-        download::run(req, policy(), j, ptx, srx),
-    )
-    .await
-    .expect("download hung");
-    let view = prx.borrow().clone();
-    Run { out, view }
+/// A run with a fixed journal key, so the address can change between runs
+/// (the host keys by download id).
+fn keyed(key: &str, url: &str, dir: &std::path::Path) -> Fetch {
+    Fetch::new(url, dir).key(key).file_name("big.bin")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1024,14 +799,11 @@ async fn a_new_address_for_the_same_file_resumes_where_it_stopped() {
     let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
     // 72 MiB so the second sample near the end is taken too.
     let old = srv.url("/file/old.bin?size=72MiB&seed=9&rate=1MB&etag=strong");
-    let r = get_keyed(
-        "k",
-        &old,
-        &dir,
-        j.clone(),
-        Some(Duration::from_millis(2500)),
-    )
-    .await;
+    let r = keyed("k", &old, &dir)
+        .journal(j.clone())
+        .stop_after(Duration::from_millis(2500))
+        .run()
+        .await;
     let Ok(Outcome::Paused { durable, .. }) = r.out else {
         panic!("expected pause, got {:?}", r.out)
     };
@@ -1049,7 +821,7 @@ async fn a_new_address_for_the_same_file_resumes_where_it_stopped() {
 
     // A different file at the new address (other bytes, same size): refused, data kept.
     let wrong = srv.url("/file/wrong.bin?size=72MiB&seed=10");
-    let r = get_keyed("k", &wrong, &dir, j.clone(), None).await;
+    let r = keyed("k", &wrong, &dir).journal(j.clone()).run().await;
     assert!(
         matches!(&r.out, Err(DownloadError::FileChanged(m)) if m.contains("different file")),
         "{:?}",
@@ -1057,7 +829,7 @@ async fn a_new_address_for_the_same_file_resumes_where_it_stopped() {
     );
     // A different size: refused too.
     let short = srv.url("/file/short.bin?size=71MiB&seed=9");
-    let r = get_keyed("k", &short, &dir, j.clone(), None).await;
+    let r = keyed("k", &short, &dir).journal(j.clone()).run().await;
     assert!(
         matches!(r.out, Err(DownloadError::FileChanged(_))),
         "{:?}",
@@ -1070,8 +842,8 @@ async fn a_new_address_for_the_same_file_resumes_where_it_stopped() {
 
     // The same file at a new address (another validator form too): it continues.
     let new = srv.url("/file/new.bin?size=72MiB&seed=9&etag=weak");
-    let r = get_keyed("k", &new, &dir, j.clone(), None).await;
-    let c = completed(&r);
+    let r = keyed("k", &new, &dir).journal(j.clone()).run().await;
+    let c = r.completed();
     assert!(c.resumed);
     assert_content(c, 72 << 20, 9, 0);
     // Apart from the small check samples, no request asks for a saved byte. (The
