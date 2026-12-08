@@ -48,34 +48,8 @@ fn basic_auth_from_url(url: &Url) -> Option<HeaderValue> {
     }
     let user = String::from_utf8(proto::percent_decode_bytes(url.username())).ok()?;
     let pass = String::from_utf8(proto::percent_decode_bytes(url.password().unwrap_or(""))).ok()?;
-    let token = base64_encode(format!("{user}:{pass}").as_bytes());
+    let token = proto::base64_encode(format!("{user}:{pass}").as_bytes());
     HeaderValue::from_str(&format!("Basic {token}")).ok()
-}
-
-fn base64_encode(input: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for c in input.chunks(3) {
-        let b = [
-            c[0],
-            c.get(1).copied().unwrap_or(0),
-            c.get(2).copied().unwrap_or(0),
-        ];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 {
-            T[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if c.len() > 2 {
-            T[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 
 /// GET with redirects. Credentials are dropped when a redirect goes to another site.

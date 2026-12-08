@@ -4,6 +4,16 @@
 //! request (query parameters or per-key scripts), so engine tests are deterministic.
 //! Every query parameter is listed in `faults.rs`.
 //!
+//! The server has its own hex, base64 and percent coding (`content::hex`,
+//! `content::base64`, `faults::percent_decode`) on purpose, apart from the
+//! ones in `rdm-core`: a bug in core's code must not show up on both sides of
+//! a test, where it would cancel itself out.
+//!
+//! Code map: `http/` (listeners and routing in `mod.rs`, files in
+//! `resource.rs`, checksum files in `sums.rs`, the admin API in
+//! `admin.rs`), `ftp.rs`, `stream.rs` (bodies at a set rate, with drops and
+//! stalls, for both), `faults.rs`, `state.rs`, `content.rs`.
+//!
 //! ```no_run
 //! # async fn demo() -> Result<(), rdm_testsrv::Error> {
 //! use rdm_testsrv::{Faults, Script, TestServer};
@@ -23,6 +33,7 @@ pub mod faults;
 mod ftp;
 mod http;
 mod state;
+mod stream;
 mod tls;
 
 use std::io;
