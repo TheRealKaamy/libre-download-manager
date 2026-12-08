@@ -17,7 +17,7 @@ use rdm_ipc::api::{BrowserSetup, BrowserView, ErrorCode};
 use rdm_platform::browsers::{self, Browser, Family};
 use tracing::{info, warn};
 
-use crate::host::{ApiResult, Host, err, internal};
+use crate::ctx::{ApiResult, err};
 
 /// Where the browser pieces live.
 #[derive(Debug, Clone)]
@@ -94,7 +94,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> io::Result<u64> {
     Ok(n)
 }
 
-fn view(b: &Browser, own: Option<&Path>) -> BrowserView {
+pub(crate) fn view(b: &Browser, own: Option<&Path>) -> BrowserView {
     BrowserView {
         id: b.id.into(),
         name: b.name.into(),
@@ -127,30 +127,7 @@ pub fn refresh(p: &BrowserPaths) {
     }
 }
 
-impl Host {
-    /// `browser.list`.
-    pub(crate) fn browsers(&self) -> Vec<BrowserView> {
-        let own = self.cfg.browser.as_ref().map(|p| p.own.as_path());
-        browsers::BROWSERS.iter().map(|b| view(b, own)).collect()
-    }
-
-    /// `browser.setup`.
-    pub(crate) async fn setup_browser(&self, id: &str) -> ApiResult<BrowserSetup> {
-        let b = browsers::by_id(id)
-            .ok_or_else(|| err(ErrorCode::NotFound, format!("no browser called {id}")))?;
-        let p = self.cfg.browser.clone().ok_or_else(|| {
-            err(
-                ErrorCode::Unsupported,
-                "browser setup isn't available in this mode",
-            )
-        })?;
-        tokio::task::spawn_blocking(move || setup(&b, &p))
-            .await
-            .map_err(internal)?
-    }
-}
-
-fn setup(b: &Browser, p: &BrowserPaths) -> ApiResult<BrowserSetup> {
+pub(crate) fn setup(b: &Browser, p: &BrowserPaths) -> ApiResult<BrowserSetup> {
     if !p.nmh.is_file() {
         return Err(err(
             ErrorCode::Unsupported,

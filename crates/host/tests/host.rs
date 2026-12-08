@@ -12,6 +12,7 @@ use rdm_ipc::api::{
     AddOutcome, AddRequest, Client, CompletionAction, DuplicateChoice, Event, EventMsg, Incoming,
     ItemId, ItemStatus, Phase, QueueId, Reply, Request,
 };
+use rdm_ipc::api::{AppReq, BrowserReq, ItemReq, QueueReq, SettingsReq};
 use rdm_testkit::{TmpDir, within};
 use rdm_testsrv::TestServer;
 use tokio::sync::broadcast;
@@ -20,7 +21,7 @@ fn tmpdir(tag: &str) -> TmpDir {
     TmpDir::new("rdm-host-", tag)
 }
 
-fn host(dir: &std::path::Path) -> Arc<Host> {
+async fn host(dir: &std::path::Path) -> Arc<Host> {
     let c = Arc::new(Catalog::open_in_memory().unwrap());
     Host::start(
         c,
@@ -32,21 +33,23 @@ fn host(dir: &std::path::Path) -> Arc<Host> {
             },
         ),
     )
+    .await
+    .unwrap()
 }
 
-async fn call(h: &Arc<Host>, r: Request) -> Reply {
+async fn call(h: &Arc<Host>, r: impl Into<Request>) -> Reply {
     h.handle(r).await.unwrap()
 }
 
 async fn add(h: &Arc<Host>, url: String, start: bool, queue: Option<QueueId>) -> ItemId {
     match call(
         h,
-        Request::Add(AddRequest {
+        Request::Items(ItemReq::Add(AddRequest {
             url,
             start,
             queue,
             ..AddRequest::default()
-        }),
+        })),
     )
     .await
     {
@@ -56,7 +59,7 @@ async fn add(h: &Arc<Host>, url: String, start: bool, queue: Option<QueueId>) ->
 }
 
 async fn status(h: &Arc<Host>, id: ItemId) -> ItemStatus {
-    let Reply::Snapshot(s) = call(h, Request::List).await else {
+    let Reply::Snapshot(s) = call(h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     s.items.iter().find(|i| i.id == id).unwrap().status
@@ -82,7 +85,7 @@ async fn wait_for(
 async fn add_start_progress_finish() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("basic");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     let id = add(&h, srv.url("/file/a.bin?size=1MiB&rate=2MB"), true, None).await;
     let Event::ItemAdded(v) = wait_for(&mut rx, |e| matches!(e, Event::ItemAdded(_))).await else {
@@ -102,7 +105,7 @@ async fn add_start_progress_finish() {
         |e| matches!(e, Event::Finished { id: x, by_queue: false } if *x == id),
     )
     .await;
-    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+    let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     let it = s.items.iter().find(|i| i.id == id).unwrap();
@@ -117,14 +120,14 @@ async fn add_start_progress_finish() {
 async fn duplicates_are_reported_and_resolved() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("dup");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let url = srv.url("/file/d.bin?size=64KiB");
     let first = add(&h, url.clone(), false, None).await;
     let req = AddRequest {
         url: url.clone(),
         ..AddRequest::default()
     };
-    let Reply::Added(out) = call(&h, Request::Add(req.clone())).await else {
+    let Reply::Added(out) = call(&h, Request::Items(ItemReq::Add(req.clone()))).await else {
         panic!()
     };
     assert_eq!(
@@ -136,10 +139,10 @@ async fn duplicates_are_reported_and_resolved() {
     );
     let Reply::Added(out) = call(
         &h,
-        Request::Add(AddRequest {
+        Request::Items(ItemReq::Add(AddRequest {
             on_duplicate: Some(DuplicateChoice::ShowExisting),
             ..req.clone()
-        }),
+        })),
     )
     .await
     else {
@@ -148,10 +151,10 @@ async fn duplicates_are_reported_and_resolved() {
     assert_eq!(out, AddOutcome::Existing(first));
     let Reply::Added(AddOutcome::Added(second)) = call(
         &h,
-        Request::Add(AddRequest {
+        Request::Items(ItemReq::Add(AddRequest {
             on_duplicate: Some(DuplicateChoice::Rename),
             ..req
-        }),
+        })),
     )
     .await
     else {
@@ -165,7 +168,7 @@ async fn duplicates_are_reported_and_resolved() {
 async fn pause_then_resume_completes() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("pause");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     let id = add(&h, srv.url("/file/p.bin?size=2MiB&rate=2MB"), true, None).await;
     wait_for(
@@ -173,15 +176,15 @@ async fn pause_then_resume_completes() {
         |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.received > 128 << 10)),
     )
     .await;
-    call(&h, Request::Pause { ids: vec![id] }).await;
+    call(&h, Request::Items(ItemReq::Pause { ids: vec![id] })).await;
     wait_for(&mut rx, |e| matches!(e, Event::Idle(x) if *x == id)).await;
     assert_eq!(status(&h, id).await, ItemStatus::Paused);
-    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+    let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     let it = s.items.iter().find(|i| i.id == id).unwrap();
     assert!(it.done > 0 && it.resumable, "{it:?}");
-    call(&h, Request::Start { ids: vec![id] }).await;
+    call(&h, Request::Items(ItemReq::Start { ids: vec![id] })).await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::Finished { id: x, .. } if *x == id),
@@ -195,8 +198,8 @@ async fn pause_then_resume_completes() {
 async fn queue_runs_and_paused_item_stays_paused() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("queue");
-    let h = host(&dir);
-    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+    let h = host(&dir).await;
+    let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     let main = s.queues.iter().find(|q| q.name == "main").unwrap().id;
@@ -216,7 +219,7 @@ async fn queue_runs_and_paused_item_stays_paused() {
         Some(main),
     )
     .await;
-    call(&h, Request::StartQueue { id: main }).await;
+    call(&h, Request::Queues(QueueReq::Start { id: main })).await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::QueueChanged(q) if q.id == main && q.running),
@@ -228,7 +231,7 @@ async fn queue_runs_and_paused_item_stays_paused() {
         |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.id == slow && p.received > 0)),
     )
     .await;
-    call(&h, Request::Pause { ids: vec![slow] }).await;
+    call(&h, Request::Items(ItemReq::Pause { ids: vec![slow] })).await;
     // `fast` may already have finished; the queue ends once it has and `slow` is held.
     wait_for(
         &mut rx,
@@ -245,7 +248,7 @@ async fn queue_runs_and_paused_item_stays_paused() {
 async fn remove_unfinished_deletes_part_file() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("remove");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     let id = add(&h, srv.url("/file/r.bin?size=2MiB&rate=1MB"), true, None).await;
     wait_for(
@@ -255,10 +258,10 @@ async fn remove_unfinished_deletes_part_file() {
     .await;
     call(
         &h,
-        Request::Remove {
+        Request::Items(ItemReq::Remove {
             ids: vec![id],
             delete_files: false,
-        },
+        }),
     )
     .await;
     wait_for(&mut rx, |e| matches!(e, Event::ItemRemoved(x) if *x == id)).await;
@@ -268,7 +271,7 @@ async fn remove_unfinished_deletes_part_file() {
         .map(|e| e.file_name())
         .collect();
     assert!(left.is_empty(), "left behind: {left:?}");
-    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+    let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     assert_eq!(s.items, [] as [rdm_ipc::api::ItemView; 0]);
@@ -279,17 +282,14 @@ async fn remove_unfinished_deletes_part_file() {
 fn local_client_replies_and_wakes() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let dir = tmpdir("local");
-    let h = {
-        let _g = rt.enter();
-        host(&dir)
-    };
+    let h = rt.block_on(host(&dir));
     let client = LocalClient::connect(h, rt.handle());
     let wakes = Arc::new(AtomicUsize::new(0));
     let w = wakes.clone();
     client.set_waker(Box::new(move || {
         w.fetch_add(1, Ordering::SeqCst);
     }));
-    client.send(7, Request::List);
+    client.send(7, Request::App(AppReq::Snapshot));
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let reply = loop {
         if let Some(m) = client.try_recv() {
@@ -313,15 +313,15 @@ fn local_client_replies_and_wakes() {
 async fn probe_suggests_name_size_and_category_folder() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("probe");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let Reply::Probed(p) = call(
         &h,
-        Request::Probe {
+        Request::Items(ItemReq::Probe {
             url: srv.url("/file/x?size=2MiB&cd=talk.mp4"),
             referer: None,
             cookies: None,
             user_agent: None,
-        },
+        }),
     )
     .await
     else {
@@ -333,29 +333,31 @@ async fn probe_suggests_name_size_and_category_folder() {
     assert_eq!(p.category.as_deref(), Some("Video"));
     assert_eq!(p.dest_dir, dir.to_string_lossy());
     let e = h
-        .handle(Request::Probe {
+        .handle(Request::Items(ItemReq::Probe {
             url: srv.url("/file/y.bin?status=404"),
             referer: None,
             cookies: None,
             user_agent: None,
-        })
+        }))
         .await
         .unwrap_err();
     assert_eq!(e.code, rdm_ipc::api::ErrorCode::Network);
     // A download from the browser is checked with the browser's cookies.
     let gated = srv.url("/file/members.zip?size=1KiB&require_cookie=s%3D1");
-    let probe = |cookies: Option<&str>| Request::Probe {
-        url: gated.clone(),
-        referer: None,
-        cookies: cookies.map(Into::into),
-        user_agent: Some("TestBrowser/1".into()),
+    let probe = |cookies: Option<&str>| {
+        Request::Items(ItemReq::Probe {
+            url: gated.clone(),
+            referer: None,
+            cookies: cookies.map(Into::into),
+            user_agent: Some("TestBrowser/1".into()),
+        })
     };
     assert!(h.handle(probe(None)).await.is_err());
     assert!(matches!(
         call(&h, probe(Some("a=2; s=1"))).await,
         Reply::Probed(p) if p.size == Some(1024)
     ));
-    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+    let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     assert!(s.items.is_empty(), "probing adds nothing");
@@ -366,7 +368,7 @@ async fn probe_suggests_name_size_and_category_folder() {
 async fn overwrite_replaces_the_existing_file() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("overwrite");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     std::fs::write(dir.join("o.bin"), b"old contents").unwrap();
     let url = srv.url("/file/o.bin?size=256KiB");
@@ -375,7 +377,7 @@ async fn overwrite_replaces_the_existing_file() {
         start: true,
         ..AddRequest::default()
     };
-    let Reply::Added(out) = call(&h, Request::Add(req.clone())).await else {
+    let Reply::Added(out) = call(&h, Request::Items(ItemReq::Add(req.clone()))).await else {
         panic!()
     };
     assert!(matches!(
@@ -387,10 +389,10 @@ async fn overwrite_replaces_the_existing_file() {
     ));
     let Reply::Added(AddOutcome::Added(id)) = call(
         &h,
-        Request::Add(AddRequest {
+        Request::Items(ItemReq::Add(AddRequest {
             on_duplicate: Some(DuplicateChoice::Overwrite),
             ..req
-        }),
+        })),
     )
     .await
     else {
@@ -435,8 +437,8 @@ fn in_secs(secs: i64) -> jiff::civil::Time {
 async fn scheduler_starts_a_queue_at_its_start_time() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("sched-start");
-    let h = host(&dir);
-    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+    let h = host(&dir).await;
+    let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     let main = s.queues.iter().find(|q| q.name == "main").unwrap().id;
@@ -450,13 +452,13 @@ async fn scheduler_starts_a_queue_at_its_start_time() {
     .await;
     call(
         &h,
-        Request::UpdateQueue {
+        Request::Queues(QueueReq::Update {
             id: main,
             patch: rdm_ipc::api::QueuePatch {
                 schedule: Some(Some(schedule(Some(in_secs(2)), None))),
                 ..Default::default()
             },
-        },
+        }),
     )
     .await;
     // The view announces the next start, then the queue runs by itself.
@@ -483,8 +485,8 @@ async fn scheduler_starts_a_queue_at_its_start_time() {
 async fn stop_time_pauses_a_running_queue() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("sched-stop");
-    let h = host(&dir);
-    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+    let h = host(&dir).await;
+    let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     let main = s.queues.iter().find(|q| q.name == "main").unwrap().id;
@@ -499,17 +501,17 @@ async fn stop_time_pauses_a_running_queue() {
     .await;
     call(
         &h,
-        Request::UpdateQueue {
+        Request::Queues(QueueReq::Update {
             id: main,
             patch: rdm_ipc::api::QueuePatch {
                 schedule: Some(Some(schedule(None, Some(in_secs(3))))),
                 ..Default::default()
             },
-        },
+        }),
     )
     .await;
     // A manual start honors the stop time too.
-    call(&h, Request::StartQueue { id: main }).await;
+    call(&h, Request::Queues(QueueReq::Start { id: main })).await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::QueueChanged(q) if q.id == main && q.running),
@@ -532,42 +534,46 @@ async fn stop_time_pauses_a_running_queue() {
 #[tokio::test(flavor = "multi_thread")]
 async fn queues_can_be_renamed_and_deleted_but_not_builtins() {
     let dir = tmpdir("queue-edit");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let Reply::QueueCreated(id) = call(
         &h,
-        Request::CreateQueue {
+        Request::Queues(QueueReq::Create {
             name: "nightly".into(),
             kind: rdm_ipc::api::QueueKind::Download,
-        },
+        }),
     )
     .await
     else {
         panic!()
     };
     let dup = h
-        .handle(Request::CreateQueue {
+        .handle(Request::Queues(QueueReq::Create {
             name: "nightly".into(),
             kind: rdm_ipc::api::QueueKind::Download,
-        })
+        }))
         .await;
     assert!(dup.is_err(), "names are unique");
     call(
         &h,
-        Request::UpdateQueue {
+        Request::Queues(QueueReq::Update {
             id,
             patch: rdm_ipc::api::QueuePatch {
                 name: Some("weekend".into()),
                 ..Default::default()
             },
-        },
+        }),
     )
     .await;
-    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+    let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     assert!(s.queues.iter().any(|q| q.id == id && q.name == "weekend"));
     let main = s.queues.iter().find(|q| q.name == "main").unwrap().id;
-    assert!(h.handle(Request::DeleteQueue { id: main }).await.is_err());
+    assert!(
+        h.handle(Request::Queues(QueueReq::Delete { id: main }))
+            .await
+            .is_err()
+    );
     let bad = serde_json::from_value::<rdm_ipc::api::QueuePatch>(
         serde_json::json!({"schedule": {"start": "soon"}}),
     );
@@ -575,8 +581,8 @@ async fn queues_can_be_renamed_and_deleted_but_not_builtins() {
         bad.is_err(),
         "schedules are checked when the request is read"
     );
-    call(&h, Request::DeleteQueue { id }).await;
-    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+    call(&h, Request::Queues(QueueReq::Delete { id })).await;
+    let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     assert!(!s.queues.iter().any(|q| q.id == id));
@@ -587,7 +593,7 @@ async fn queues_can_be_renamed_and_deleted_but_not_builtins() {
 async fn watching_a_paused_download_sends_its_saved_map() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("stored-detail");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     let id = add(
         &h,
@@ -601,9 +607,9 @@ async fn watching_a_paused_download_sends_its_saved_map() {
         |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.id == id && p.durable > 0)),
     )
     .await;
-    call(&h, Request::Pause { ids: vec![id] }).await;
+    call(&h, Request::Items(ItemReq::Pause { ids: vec![id] })).await;
     wait_for(&mut rx, |e| matches!(e, Event::Idle(x) if *x == id)).await;
-    call(&h, Request::WatchDetail { id: Some(id) }).await;
+    call(&h, Request::Items(ItemReq::WatchDetail { id: Some(id) })).await;
     let Event::Detail(d) = wait_for(&mut rx, |e| matches!(e, Event::Detail(_))).await else {
         unreachable!()
     };
@@ -619,18 +625,18 @@ async fn watching_a_paused_download_sends_its_saved_map() {
 async fn speed_limit_is_kept_and_changes_a_running_download() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("speed-limit");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     let id = add(&h, srv.url("/file/sl.bin?size=4MiB&seed=8"), false, None).await;
     call(
         &h,
-        Request::SetSpeedLimit {
+        Request::Items(ItemReq::SetSpeedLimit {
             id,
             limit: Some(200_000),
-        },
+        }),
     )
     .await;
-    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+    let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     assert_eq!(
@@ -638,15 +644,19 @@ async fn speed_limit_is_kept_and_changes_a_running_download() {
         Some(200_000)
     );
     let t = std::time::Instant::now();
-    call(&h, Request::Start { ids: vec![id] }).await;
+    call(&h, Request::Items(ItemReq::Start { ids: vec![id] })).await;
     // ~1.5 s at 200 kB/s: well under 1 MiB.
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+    let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     let p = s.progress.iter().find(|p| p.id == id).expect("running");
     assert!(p.received < 1 << 20, "limit ignored: {} bytes", p.received);
-    call(&h, Request::SetSpeedLimit { id, limit: None }).await;
+    call(
+        &h,
+        Request::Items(ItemReq::SetSpeedLimit { id, limit: None }),
+    )
+    .await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::Finished { id: f, .. } if *f == id),
@@ -679,7 +689,7 @@ async fn collect_until(
 async fn resume_right_after_pause_is_not_lost() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("quick");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     let id = add(&h, srv.url("/file/k.bin?size=1MiB&rate=1MB"), true, None).await;
     wait_for(
@@ -688,8 +698,8 @@ async fn resume_right_after_pause_is_not_lost() {
     )
     .await;
     // No waiting in between: the download is still pausing when the resume arrives.
-    call(&h, Request::Pause { ids: vec![id] }).await;
-    call(&h, Request::Start { ids: vec![id] }).await;
+    call(&h, Request::Items(ItemReq::Pause { ids: vec![id] })).await;
+    call(&h, Request::Items(ItemReq::Start { ids: vec![id] })).await;
     let seen = collect_until(
         &mut rx,
         |e| matches!(e, Event::Finished { id: x, .. } if *x == id),
@@ -710,7 +720,7 @@ async fn resume_right_after_pause_is_not_lost() {
 async fn pause_while_connecting_pauses_at_once() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("probe");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     // The server takes 20 s to answer; the pause must not wait for that, and the
     // download must end up paused, not failed.
@@ -722,7 +732,7 @@ async fn pause_while_connecting_pauses_at_once() {
     )
     .await;
     tokio::time::sleep(Duration::from_millis(400)).await;
-    call(&h, Request::Pause { ids: vec![id] }).await;
+    call(&h, Request::Items(ItemReq::Pause { ids: vec![id] })).await;
     tokio::time::timeout(
         Duration::from_secs(5),
         wait_for(&mut rx, |e| matches!(e, Event::Idle(x) if *x == id)),
@@ -737,8 +747,8 @@ async fn pause_while_connecting_pauses_at_once() {
 async fn paused_queue_item_reads_paused_and_resumes() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("qpause");
-    let h = host(&dir);
-    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+    let h = host(&dir).await;
+    let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     let main = s.queues.iter().find(|q| q.name == "main").unwrap().id;
@@ -750,13 +760,13 @@ async fn paused_queue_item_reads_paused_and_resumes() {
         Some(main),
     )
     .await;
-    call(&h, Request::StartQueue { id: main }).await;
+    call(&h, Request::Queues(QueueReq::Start { id: main })).await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.id == slow && p.received > 0)),
     )
     .await;
-    call(&h, Request::Pause { ids: vec![slow] }).await;
+    call(&h, Request::Items(ItemReq::Pause { ids: vec![slow] })).await;
     let seen = collect_until(
         &mut rx,
         |e| matches!(e, Event::QueueChanged(q) if q.id == main && !q.running),
@@ -795,7 +805,7 @@ async fn paused_queue_item_reads_paused_and_resumes() {
         "first word after idle"
     );
     // And it resumes by hand.
-    call(&h, Request::Start { ids: vec![slow] }).await;
+    call(&h, Request::Items(ItemReq::Start { ids: vec![slow] })).await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::Finished { id: x, .. } if *x == slow),
@@ -809,7 +819,7 @@ async fn paused_queue_item_reads_paused_and_resumes() {
 async fn edited_address_is_checked_and_stored_like_a_new_one() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("edit");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let id = add(&h, srv.url("/file/e1.bin?size=1KiB"), false, None).await;
     let target = srv.url("/file/e2.bin?size=1KiB");
     // Same address, spelled differently (scheme case, surrounding space).
@@ -820,23 +830,23 @@ async fn edited_address_is_checked_and_stored_like_a_new_one() {
     };
     call(
         &h,
-        Request::Update {
+        Request::Items(ItemReq::Update {
             id,
             patch: patch(&typed),
-        },
+        }),
     )
     .await;
-    let Reply::Snapshot(s) = call(&h, Request::List).await else {
+    let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     assert_eq!(s.items.iter().find(|i| i.id == id).unwrap().url, target);
     // So adding that address again is recognized as a duplicate.
     let r = call(
         &h,
-        Request::Add(AddRequest {
+        Request::Items(ItemReq::Add(AddRequest {
             url: target.clone(),
             ..AddRequest::default()
-        }),
+        })),
     )
     .await;
     assert!(
@@ -845,17 +855,17 @@ async fn edited_address_is_checked_and_stored_like_a_new_one() {
     );
     // Unsupported schemes are refused with the same message as when adding.
     let edit = h
-        .handle(Request::Update {
+        .handle(Request::Items(ItemReq::Update {
             id,
             patch: patch("ftp://example.invalid/x"),
-        })
+        }))
         .await
         .unwrap_err();
     let add = h
-        .handle(Request::Add(AddRequest {
+        .handle(Request::Items(ItemReq::Add(AddRequest {
             url: "ftp://example.invalid/x".into(),
             ..AddRequest::default()
-        }))
+        })))
         .await
         .unwrap_err();
     assert_eq!(edit.message, add.message);
@@ -867,11 +877,15 @@ async fn edited_address_is_checked_and_stored_like_a_new_one() {
 type Ran = Arc<std::sync::Mutex<Vec<rdm_ipc::api::WhenDone>>>;
 
 /// A host whose power actions are recorded instead of run, with a short countdown.
-fn power_host(dir: &std::path::Path, countdown: Duration) -> (Arc<Host>, Ran) {
-    power_host_on(Arc::new(Catalog::open_in_memory().unwrap()), dir, countdown)
+async fn power_host(dir: &std::path::Path, countdown: Duration) -> (Arc<Host>, Ran) {
+    power_host_on(Arc::new(Catalog::open_in_memory().unwrap()), dir, countdown).await
 }
 
-fn power_host_on(c: Arc<Catalog>, dir: &std::path::Path, countdown: Duration) -> (Arc<Host>, Ran) {
+async fn power_host_on(
+    c: Arc<Catalog>,
+    dir: &std::path::Path,
+    countdown: Duration,
+) -> (Arc<Host>, Ran) {
     let ran: Ran = Arc::default();
     let r2 = ran.clone();
     let h = Host::start(
@@ -890,12 +904,14 @@ fn power_host_on(c: Arc<Catalog>, dir: &std::path::Path, countdown: Duration) ->
                 },
             )
         },
-    );
+    )
+    .await
+    .unwrap();
     (h, ran)
 }
 
 async fn snapshot(h: &Arc<Host>) -> rdm_ipc::api::Snapshot {
-    let Reply::Snapshot(s) = call(h, Request::List).await else {
+    let Reply::Snapshot(s) = call(h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
     *s
@@ -906,21 +922,21 @@ async fn shutdown_after_a_download_counts_down_then_runs_once() {
     use rdm_ipc::api::WhenDone;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("after-item");
-    let (h, ran) = power_host(&dir, Duration::from_millis(300));
+    let (h, ran) = power_host(&dir, Duration::from_millis(300)).await;
     let mut rx = h.subscribe();
     let id = add(&h, srv.url("/file/w.bin?size=512KiB&rate=1MB"), false, None).await;
     call(
         &h,
-        Request::SetWhenDone {
+        Request::App(AppReq::SetWhenDone {
             id,
             action: Some(WhenDone::Shutdown),
-        },
+        }),
     )
     .await;
     let s = snapshot(&h).await;
     let it = s.items.iter().find(|i| i.id == id).unwrap();
     assert_eq!(it.when_done, Some(WhenDone::Shutdown));
-    call(&h, Request::Start { ids: vec![id] }).await;
+    call(&h, Request::Items(ItemReq::Start { ids: vec![id] })).await;
     let Event::Countdown(c) = wait_for(&mut rx, |e| matches!(e, Event::Countdown(_))).await else {
         unreachable!()
     };
@@ -946,24 +962,24 @@ async fn a_cancelled_countdown_does_nothing() {
     use rdm_ipc::api::WhenDone;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("after-cancel");
-    let (h, ran) = power_host(&dir, Duration::from_secs(30));
+    let (h, ran) = power_host(&dir, Duration::from_secs(30)).await;
     let mut rx = h.subscribe();
     let id = add(&h, srv.url("/file/c.bin?size=64KiB"), false, None).await;
     call(
         &h,
-        Request::SetWhenDone {
+        Request::App(AppReq::SetWhenDone {
             id,
             action: Some(WhenDone::Sleep),
-        },
+        }),
     )
     .await;
-    call(&h, Request::Start { ids: vec![id] }).await;
+    call(&h, Request::Items(ItemReq::Start { ids: vec![id] })).await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::Countdown(c) if c.action == WhenDone::Sleep),
     )
     .await;
-    call(&h, Request::CancelCountdown).await;
+    call(&h, Request::App(AppReq::CancelCountdown)).await;
     wait_for(&mut rx, |e| matches!(e, Event::CountdownCancelled)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(ran.lock().unwrap().is_empty());
@@ -974,7 +990,7 @@ async fn a_cancelled_countdown_does_nothing() {
 async fn only_one_download_or_queue_holds_the_action() {
     use rdm_ipc::api::{QueuePatch, WhenDone};
     let dir = tmpdir("after-one");
-    let (h, _ran) = power_host(&dir, Duration::from_secs(30));
+    let (h, _ran) = power_host(&dir, Duration::from_secs(30)).await;
     let main = snapshot(&h)
         .await
         .queues
@@ -984,7 +1000,7 @@ async fn only_one_download_or_queue_holds_the_action() {
         .id;
     let a = add(&h, "http://127.0.0.1:9/a.bin".into(), false, None).await;
     let b = add(&h, "http://127.0.0.1:9/b.bin".into(), false, None).await;
-    let set = |id, action| Request::SetWhenDone { id, action };
+    let set = |id, action| Request::App(AppReq::SetWhenDone { id, action });
     call(&h, set(a, Some(WhenDone::Sleep))).await;
     call(&h, set(b, Some(WhenDone::Shutdown))).await;
     let s = snapshot(&h).await;
@@ -1001,13 +1017,13 @@ async fn only_one_download_or_queue_holds_the_action() {
     };
     call(
         &h,
-        Request::UpdateQueue {
+        Request::Queues(QueueReq::Update {
             id: main,
             patch: QueuePatch {
                 actions: Some(vec![prog.clone(), CompletionAction::Hibernate]),
                 ..QueuePatch::default()
             },
-        },
+        }),
     )
     .await;
     let s = snapshot(&h).await;
@@ -1029,7 +1045,7 @@ async fn a_queue_runs_its_own_action_when_it_drains() {
     use rdm_ipc::api::{QueuePatch, WhenDone};
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("after-queue");
-    let (h, ran) = power_host(&dir, Duration::from_millis(200));
+    let (h, ran) = power_host(&dir, Duration::from_millis(200)).await;
     let main = snapshot(&h)
         .await
         .queues
@@ -1041,16 +1057,16 @@ async fn a_queue_runs_its_own_action_when_it_drains() {
     add(&h, srv.url("/file/qq.bin?size=64KiB"), false, Some(main)).await;
     call(
         &h,
-        Request::UpdateQueue {
+        Request::Queues(QueueReq::Update {
             id: main,
             patch: QueuePatch {
                 actions: Some(vec![CompletionAction::Shutdown { force: true }]),
                 ..QueuePatch::default()
             },
-        },
+        }),
     )
     .await;
-    call(&h, Request::StartQueue { id: main }).await;
+    call(&h, Request::Queues(QueueReq::Start { id: main })).await;
     let Event::Countdown(c) = wait_for(&mut rx, |e| matches!(e, Event::Countdown(_))).await else {
         unreachable!()
     };
@@ -1066,22 +1082,22 @@ async fn a_queue_runs_its_own_action_when_it_drains() {
 async fn a_headless_host_refuses_power_actions() {
     use rdm_ipc::api::WhenDone;
     let dir = tmpdir("after-headless");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let id = add(&h, "http://127.0.0.1:9/h.bin".into(), false, None).await;
     let r = h
-        .handle(Request::SetWhenDone {
+        .handle(Request::App(AppReq::SetWhenDone {
             id,
             action: Some(WhenDone::Shutdown),
-        })
+        }))
         .await;
     assert!(r.is_err());
     // Quitting rdm needs no power backend.
     call(
         &h,
-        Request::SetWhenDone {
+        Request::App(AppReq::SetWhenDone {
             id,
             action: Some(WhenDone::Exit),
-        },
+        }),
     )
     .await;
     dir.remove();
@@ -1099,18 +1115,18 @@ async fn one_host_per_state_folder_and_requests_over_the_socket() {
         matches!(instance::claim(&dir).unwrap(), Claim::Taken),
         "a second claim loses while the first holds the lock"
     );
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     tokio::spawn(instance::serve(h.clone(), dir.clone()));
     let d2 = dir.clone();
     let reply = tokio::task::spawn_blocking(move || {
         instance::call(
             &d2,
-            &Request::ShowUi {
+            &Request::App(AppReq::ShowUi {
                 add_url: Some("http://x/y".into()),
                 batch: false,
                 quit: false,
-            },
+            }),
             Duration::from_secs(5),
         )
     })
@@ -1127,12 +1143,12 @@ async fn one_host_per_state_folder_and_requests_over_the_socket() {
     let d3 = dir.clone();
     let (snap, bad) = tokio::task::spawn_blocking(move || {
         (
-            instance::call(&d3, &Request::List, Duration::from_secs(5)),
+            instance::call(&d3, &Request::App(AppReq::Snapshot), Duration::from_secs(5)),
             instance::call(
                 &d3,
-                &Request::Start {
+                &Request::Items(ItemReq::Start {
                     ids: vec![ItemId(424_242)],
-                },
+                }),
                 Duration::from_secs(5),
             ),
         )
@@ -1150,20 +1166,20 @@ async fn one_host_per_state_folder_and_requests_over_the_socket() {
 async fn losing_the_network_pauses_and_getting_it_back_resumes() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("net");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     // Offline before the network was ever seen counts for nothing (LAN-only boxes).
-    h.set_online(false);
+    h.set_online(false).await;
     assert!(snapshot(&h).await.online);
-    h.set_online(true);
+    h.set_online(true).await;
     let id = add(&h, srv.url("/file/n.bin?size=8MiB&rate=1MB"), false, None).await;
-    call(&h, Request::Start { ids: vec![id] }).await;
+    call(&h, Request::Items(ItemReq::Start { ids: vec![id] })).await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::Progress(p) if p.iter().any(|v| v.id == id && v.received > 0)),
     )
     .await;
-    h.set_online(false);
+    h.set_online(false).await;
     wait_for(&mut rx, |e| matches!(e, Event::Network { online: false })).await;
     assert!(!snapshot(&h).await.online);
     // It stops (not fails) and stays stopped while offline.
@@ -1182,7 +1198,7 @@ async fn losing_the_network_pauses_and_getting_it_back_resumes() {
         .unwrap();
     assert_eq!(it.status, rdm_ipc::api::ItemStatus::Paused);
     // Back online: it starts again by itself and finishes.
-    h.set_online(true);
+    h.set_online(true).await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::Finished { id: i, .. } if *i == id),
@@ -1203,8 +1219,8 @@ async fn a_queue_stopped_by_the_network_resumes_and_only_then_runs_its_action() 
     use rdm_ipc::api::{QueuePatch, WhenDone};
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("net-queue");
-    let (h, ran) = power_host(&dir, Duration::from_millis(200));
-    h.set_online(true);
+    let (h, ran) = power_host(&dir, Duration::from_millis(200)).await;
+    h.set_online(true).await;
     let main = snapshot(&h)
         .await
         .queues
@@ -1222,23 +1238,23 @@ async fn a_queue_stopped_by_the_network_resumes_and_only_then_runs_its_action() 
     .await;
     call(
         &h,
-        Request::UpdateQueue {
+        Request::Queues(QueueReq::Update {
             id: main,
             patch: QueuePatch {
                 actions: Some(vec![CompletionAction::Sleep]),
                 ..QueuePatch::default()
             },
-        },
+        }),
     )
     .await;
-    call(&h, Request::StartQueue { id: main }).await;
+    call(&h, Request::Queues(QueueReq::Start { id: main })).await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::QueueChanged(q) if q.id == main && q.running),
     )
     .await;
     tokio::time::sleep(Duration::from_millis(400)).await;
-    h.set_online(false);
+    h.set_online(false).await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::QueueChanged(q) if q.id == main && !q.running),
@@ -1247,7 +1263,7 @@ async fn a_queue_stopped_by_the_network_resumes_and_only_then_runs_its_action() 
     // Stopped by the network: not a finished queue, so no countdown.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(snapshot(&h).await.countdown.is_none());
-    h.set_online(true);
+    h.set_online(true).await;
     let Event::Countdown(c) = wait_for(&mut rx, |e| matches!(e, Event::Countdown(_))).await else {
         unreachable!()
     };
@@ -1262,22 +1278,22 @@ async fn a_queue_stopped_by_the_network_resumes_and_only_then_runs_its_action() 
 async fn the_global_speed_limit_holds_for_all_downloads_together() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("global-limit");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     let limit = serde_json::json!({"on": true, "rate": 500_000});
     call(
         &h,
-        Request::SetSetting {
+        Request::Settings(SettingsReq::Set {
             key: rdm_ipc::api::GLOBAL_LIMIT_KEY.into(),
             value: limit,
-        },
+        }),
     )
     .await;
     assert_eq!(snapshot(&h).await.global_limit, Some(500_000));
     let a = add(&h, srv.url("/file/ga.bin?size=1MiB"), false, None).await;
     let b = add(&h, srv.url("/file/gb.bin?size=1MiB"), false, None).await;
     let t0 = std::time::Instant::now();
-    call(&h, Request::Start { ids: vec![a, b] }).await;
+    call(&h, Request::Items(ItemReq::Start { ids: vec![a, b] })).await;
     let mut left = 2;
     while left > 0 {
         wait_for(&mut rx, |e| matches!(e, Event::Finished { .. })).await;
@@ -1299,10 +1315,10 @@ async fn the_global_speed_limit_holds_for_all_downloads_together() {
     let later = serde_json::json!({"on": true, "rate": 500_000, "between": [(m + 120) % 1440, (m + 180) % 1440]});
     call(
         &h,
-        Request::SetSetting {
+        Request::Settings(SettingsReq::Set {
             key: rdm_ipc::api::GLOBAL_LIMIT_KEY.into(),
             value: later,
-        },
+        }),
     )
     .await;
     assert_eq!(snapshot(&h).await.global_limit, None);
@@ -1312,30 +1328,32 @@ async fn the_global_speed_limit_holds_for_all_downloads_together() {
 #[tokio::test(flavor = "multi_thread")]
 async fn copied_download_links_are_offered_and_others_are_not() {
     let dir = tmpdir("clip");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     // A web page address: nothing.
     assert_eq!(
-        h.clipboard_offer("https://www.example.org/news/today"),
+        h.clipboard_offer("https://www.example.org/news/today")
+            .await,
         [] as [std::string::String; 0]
     );
     // Links already in the list (like rdm's own "Copy address"): nothing.
     add(&h, "http://127.0.0.1:9/have.zip".into(), false, None).await;
     assert_eq!(
-        h.clipboard_offer("http://127.0.0.1:9/have.zip"),
+        h.clipboard_offer("http://127.0.0.1:9/have.zip").await,
         [] as [std::string::String; 0]
     );
     // Two parts of an archive among other text: both, web pages dropped.
     let text = "parts:\nhttps://files.example.org/a.part1.rar\n\
                 https://files.example.org/a.part2.rar\nhttps://example.org/about";
     assert_eq!(
-        h.clipboard_offer(text),
+        h.clipboard_offer(text).await,
         vec![
             "https://files.example.org/a.part1.rar",
             "https://files.example.org/a.part2.rar"
         ]
     );
-    h.clipboard_changed("get https://files.example.org/movie.MP4 now");
+    h.clipboard_changed("get https://files.example.org/movie.MP4 now")
+        .await;
     let Event::ShowUi { add_url, .. } =
         wait_for(&mut rx, |e| matches!(e, Event::ShowUi { .. })).await
     else {
@@ -1348,13 +1366,16 @@ async fn copied_download_links_are_offered_and_others_are_not() {
     // Turned off: nothing.
     call(
         &h,
-        Request::SetSetting {
+        Request::Settings(SettingsReq::Set {
             key: rdm_ipc::api::CLIPBOARD_WATCH_KEY.into(),
             value: serde_json::json!(false),
-        },
+        }),
     )
     .await;
-    assert_eq!(h.clipboard_offer(text), [] as [std::string::String; 0]);
+    assert_eq!(
+        h.clipboard_offer(text).await,
+        [] as [std::string::String; 0]
+    );
     dir.remove();
 }
 
@@ -1381,7 +1402,9 @@ async fn a_batch_action_runs_once_on_the_first_file_when_all_parts_are_done() {
                 },
             )
         },
-    );
+    )
+    .await
+    .unwrap();
     let mut rx = h.subscribe();
     let first = add(&h, srv.url("/file/set.part1.rar?size=64KiB"), false, None).await;
     let second = add(
@@ -1397,17 +1420,17 @@ async fn a_batch_action_runs_once_on_the_first_file_when_all_parts_are_done() {
     };
     call(
         &h,
-        Request::SetGroupAction {
+        Request::App(AppReq::SetGroupAction {
             ids: vec![first, second],
             action: action.clone(),
-        },
+        }),
     )
     .await;
     call(
         &h,
-        Request::Start {
+        Request::Items(ItemReq::Start {
             ids: vec![first, second],
-        },
+        }),
     )
     .await;
     for id in [first, second] {
@@ -1437,7 +1460,7 @@ async fn a_pasted_checksum_is_checked_and_can_be_added_after_the_download() {
     use rdm_core::proto::{DigestAlgo, Hasher, hex_encode};
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("checksum");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     let data = rdm_testsrv::content::bytes(0, 0, 0, 1 << 20);
     let md5 = |d: &[u8]| {
@@ -1447,22 +1470,22 @@ async fn a_pasted_checksum_is_checked_and_can_be_added_after_the_download() {
     };
     // Not a checksum: refused, nothing added.
     let bad = h
-        .handle(Request::Add(AddRequest {
+        .handle(Request::Items(ItemReq::Add(AddRequest {
             url: srv.url("/file/c0.bin?size=1MiB"),
             checksum: Some("abc123".into()),
             ..AddRequest::default()
-        }))
+        })))
         .await;
     assert!(bad.is_err());
     // As pasted from a page ("<hex>  name"): checked by the engine.
     let Reply::Added(AddOutcome::Added(id)) = call(
         &h,
-        Request::Add(AddRequest {
+        Request::Items(ItemReq::Add(AddRequest {
             url: srv.url("/file/c1.bin?size=1MiB"),
             checksum: Some(format!("{}  c1.bin", md5(&data).to_uppercase())),
             start: true,
             ..AddRequest::default()
-        }),
+        })),
     )
     .await
     else {
@@ -1487,13 +1510,13 @@ async fn a_pasted_checksum_is_checked_and_can_be_added_after_the_download() {
     wrong[0] = if wrong[0] == b'0' { b'1' } else { b'0' };
     call(
         &h,
-        Request::Update {
+        Request::Items(ItemReq::Update {
             id,
             patch: rdm_ipc::api::ItemPatch {
                 checksum: Some(String::from_utf8(wrong).unwrap()),
                 ..Default::default()
             },
-        },
+        }),
     )
     .await;
     wait_for(&mut rx, |e| {
@@ -1510,13 +1533,13 @@ async fn a_pasted_checksum_is_checked_and_can_be_added_after_the_download() {
     // Removing it clears the result.
     call(
         &h,
-        Request::Update {
+        Request::Items(ItemReq::Update {
             id,
             patch: rdm_ipc::api::ItemPatch {
                 checksum: Some(String::new()),
                 ..Default::default()
             },
-        },
+        }),
     )
     .await;
     let v = snapshot(&h)
@@ -1545,7 +1568,9 @@ async fn a_batch_action_is_kept_across_a_restart() {
     let h = Host::start(
         catalog.clone(),
         HostConfig::new(dir.to_path_buf(), policy.clone()),
-    );
+    )
+    .await
+    .unwrap();
     let mut rx = h.subscribe();
     let first = add(&h, srv.url("/file/kept.part1.rar?size=64KiB"), false, None).await;
     let second = add(
@@ -1557,18 +1582,18 @@ async fn a_batch_action_is_kept_across_a_restart() {
     .await;
     call(
         &h,
-        Request::SetGroupAction {
+        Request::App(AppReq::SetGroupAction {
             ids: vec![first, second],
             action: GroupAction::OpenFolder,
-        },
+        }),
     )
     .await;
     assert_eq!(catalog.batches().unwrap().len(), 1);
     call(
         &h,
-        Request::Start {
+        Request::Items(ItemReq::Start {
             ids: vec![first, second],
-        },
+        }),
     )
     .await;
     for id in [first, second] {
@@ -1596,7 +1621,9 @@ async fn a_batch_action_is_kept_across_a_restart() {
             })),
             ..HostConfig::new(dir.to_path_buf(), policy)
         },
-    );
+    )
+    .await
+    .unwrap();
     for _ in 0..50 {
         if !calls.lock().unwrap().is_empty() {
             break;
@@ -1620,36 +1647,36 @@ async fn a_downloads_when_done_action_is_kept_across_a_restart() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("after-restart");
     let c = Arc::new(Catalog::open(&dir.join("catalog.db")).unwrap());
-    let (h, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30));
+    let (h, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30)).await;
     let id = add(&h, srv.url("/file/r.bin?size=64KiB"), false, None).await;
     call(
         &h,
-        Request::SetWhenDone {
+        Request::App(AppReq::SetWhenDone {
             id,
             action: Some(WhenDone::Shutdown),
-        },
+        }),
     )
     .await;
     let when = |s: rdm_ipc::api::Snapshot| s.items.iter().find(|i| i.id == id).unwrap().when_done;
     // The next run still has it.
-    let (h2, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30));
+    let (h2, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30)).await;
     assert_eq!(when(snapshot(&h2).await), Some(WhenDone::Shutdown));
     // Cleared there: gone for the run after that too.
-    call(&h2, Request::SetWhenDone { id, action: None }).await;
-    let (h3, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30));
+    call(&h2, Request::App(AppReq::SetWhenDone { id, action: None })).await;
+    let (h3, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30)).await;
     assert_eq!(when(snapshot(&h3).await), None);
     // A download that finished meanwhile doesn't bring its action back.
     call(
         &h3,
-        Request::SetWhenDone {
+        Request::App(AppReq::SetWhenDone {
             id,
             action: Some(WhenDone::Sleep),
-        },
+        }),
     )
     .await;
     c.set_item_status(id, rdm_catalog::queues::ItemStatus::Completed, None)
         .unwrap();
-    let (h4, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30));
+    let (h4, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30)).await;
     assert_eq!(when(snapshot(&h4).await), None);
     dir.remove();
 }
@@ -1658,18 +1685,18 @@ async fn a_downloads_when_done_action_is_kept_across_a_restart() {
 async fn waking_from_sleep_restarts_what_ran_once_there_is_a_network() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("wake");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     let id = add(&h, srv.url("/file/w.bin?size=8MiB&rate=1MB"), false, None).await;
     let idle = add(&h, srv.url("/file/idle.bin?size=64KiB"), false, None).await;
-    call(&h, Request::Start { ids: vec![id] }).await;
+    call(&h, Request::Items(ItemReq::Start { ids: vec![id] })).await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::Progress(p) if p.iter().any(|v| v.id == id && v.received > 0)),
     )
     .await;
     // Even without a network seen first (unlike plain offline), waking holds it.
-    h.woke();
+    h.woke().await;
     for _ in 0..100 {
         if !h.manager().is_running(id) {
             break;
@@ -1707,7 +1734,7 @@ async fn browser_downloads_are_taken_with_their_cookies_or_left_to_the_browser()
     use rdm_ipc::api::{BROWSER_SKIP_SITES_KEY, Capture};
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("capture");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     let url = srv.url(
         "/file/game.zip?size=1MiB&require_cookie=session%3Dabc&require_referer=https%3A%2F%2Fshop.example%2Fp",
@@ -1721,7 +1748,7 @@ async fn browser_downloads_are_taken_with_their_cookies_or_left_to_the_browser()
         ..Capture::default()
     };
     assert_eq!(
-        call(&h, Request::Capture(cap.clone())).await,
+        call(&h, Request::Browser(BrowserReq::Capture(cap.clone()))).await,
         Reply::Captured(true)
     );
     let Event::Finished { id, .. } =
@@ -1746,14 +1773,17 @@ async fn browser_downloads_are_taken_with_their_cookies_or_left_to_the_browser()
             url,
             ..Capture::default()
         };
-        assert_eq!(call(&h, Request::Capture(c)).await, Reply::Captured(false));
+        assert_eq!(
+            call(&h, Request::Browser(BrowserReq::Capture(c))).await,
+            Reply::Captured(false)
+        );
     }
     call(
         &h,
-        Request::SetSetting {
+        Request::Settings(SettingsReq::Set {
             key: BROWSER_SKIP_SITES_KEY.into(),
             value: serde_json::json!("127.0.0.1"),
-        },
+        }),
     )
     .await;
     let skipped = Capture {
@@ -1761,7 +1791,7 @@ async fn browser_downloads_are_taken_with_their_cookies_or_left_to_the_browser()
         ..Capture::default()
     };
     assert_eq!(
-        call(&h, Request::Capture(skipped.clone())).await,
+        call(&h, Request::Browser(BrowserReq::Capture(skipped.clone()))).await,
         Reply::Captured(false)
     );
     // "Download with rdm" from a link's menu ignores the lists.
@@ -1770,7 +1800,7 @@ async fn browser_downloads_are_taken_with_their_cookies_or_left_to_the_browser()
         ..skipped
     };
     assert_eq!(
-        call(&h, Request::Capture(forced)).await,
+        call(&h, Request::Browser(BrowserReq::Capture(forced))).await,
         Reply::Captured(true)
     );
     assert_eq!(snapshot(&h).await.items.len(), 2);
@@ -1791,7 +1821,9 @@ async fn with_a_window_taken_downloads_wait_until_it_fetches_them() {
             interactive: true,
             ..HostConfig::new(dir.clone(), Policy::default())
         },
-    );
+    )
+    .await
+    .unwrap();
     let mut rx = h.subscribe();
     let cap = Capture {
         url: "https://dl.example/big.iso".into(),
@@ -1799,18 +1831,18 @@ async fn with_a_window_taken_downloads_wait_until_it_fetches_them() {
         ..Capture::default()
     };
     assert_eq!(
-        call(&h, Request::Capture(cap.clone())).await,
+        call(&h, Request::Browser(BrowserReq::Capture(cap.clone()))).await,
         Reply::Captured(true)
     );
     wait_for(&mut rx, |e| matches!(e, Event::Captured)).await;
     // Not added yet: the window shows File Info first.
     assert_eq!(snapshot(&h).await.items, [] as [rdm_ipc::api::ItemView; 0]);
     assert_eq!(
-        call(&h, Request::TakeCaptures).await,
+        call(&h, Request::Browser(BrowserReq::Take)).await,
         Reply::Captures(vec![cap])
     );
     assert_eq!(
-        call(&h, Request::TakeCaptures).await,
+        call(&h, Request::Browser(BrowserReq::Take)).await,
         Reply::Captures(vec![])
     );
     h.shutdown().await;
@@ -1854,14 +1886,20 @@ async fn selected_links_from_the_browser_arrive_as_one_list() {
             interactive: true,
             ..HostConfig::new(dir.clone(), Policy::default())
         },
-    );
+    )
+    .await
+    .unwrap();
     let mut rx = h.subscribe();
     assert_eq!(
-        call(&h, Request::CaptureLinks(batch.clone())).await,
+        call(
+            &h,
+            Request::Browser(BrowserReq::CaptureLinks(batch.clone()))
+        )
+        .await,
         Reply::Captured(true)
     );
     wait_for(&mut rx, |e| matches!(e, Event::Captured)).await;
-    let Reply::LinkBatches(got) = call(&h, Request::TakeLinkBatches).await else {
+    let Reply::LinkBatches(got) = call(&h, Request::Browser(BrowserReq::TakeLinks)).await else {
         panic!()
     };
     assert_eq!(got.len(), 1);
@@ -1872,10 +1910,10 @@ async fn selected_links_from_the_browser_arrive_as_one_list() {
 
     // Without a window: added and downloaded, each with its own cookies.
     let dir = tmpdir("links-headless");
-    let h = host(&dir);
+    let h = host(&dir).await;
     let mut rx = h.subscribe();
     assert_eq!(
-        call(&h, Request::CaptureLinks(batch)).await,
+        call(&h, Request::Browser(BrowserReq::CaptureLinks(batch))).await,
         Reply::Captured(true)
     );
     for _ in 0..2 {
@@ -1900,8 +1938,8 @@ async fn selected_links_from_the_browser_arrive_as_one_list() {
 #[tokio::test(flavor = "multi_thread")]
 async fn diagnostics_answer_with_version_and_memory() {
     let dir = tmpdir("diag");
-    let h = host(&dir);
-    let Reply::Diagnostics(d) = call(&h, Request::Diagnostics).await else {
+    let h = host(&dir).await;
+    let Reply::Diagnostics(d) = call(&h, Request::App(AppReq::Diagnostics)).await else {
         panic!("no diagnostics")
     };
     assert_eq!(d.version, env!("CARGO_PKG_VERSION"));

@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 
 use egui::{RichText, Ui};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{DiagnosticsView, NoticeLevel, Request};
+use rdm_ipc::api::AppReq;
+use rdm_ipc::api::{DiagnosticsView, NoticeLevel};
 
 use crate::app::{Pending, RdmApp};
 use crate::fmt;
@@ -79,7 +80,7 @@ const LOG_INFO: &str = "rdm writes notes about what it does to this file. If \
 impl RdmApp {
     /// The page opened: ask the host for fresh numbers.
     pub(crate) fn refresh_diagnostics(&mut self) {
-        self.request(Request::Diagnostics, Pending::Diagnostics);
+        self.request(AppReq::Diagnostics, Pending::Diagnostics);
     }
 
     #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]

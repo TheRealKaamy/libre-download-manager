@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use egui::{Align, Key, Layout, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{DetailView, ItemId, ItemView, ProgressView, Request, Span};
+use rdm_ipc::api::ItemReq;
+use rdm_ipc::api::{DetailView, ItemId, ItemView, ProgressView, Span};
 use rdm_model::num;
 
 use crate::app::{Action, Pending, RdmApp};
@@ -220,7 +221,7 @@ impl RdmApp {
         if want != self.watched {
             self.watched = want;
             self.request(
-                Request::WatchDetail { id: want },
+                ItemReq::WatchDetail { id: want },
                 Pending::Other("Couldn't read download details"),
             );
         }
@@ -490,13 +491,13 @@ impl RdmApp {
             }
             if pause {
                 app.request(
-                    Request::Pause { ids: vec![w.id] },
+                    ItemReq::Pause { ids: vec![w.id] },
                     Pending::Other("Couldn't pause"),
                 );
             }
             if resume {
                 app.request(
-                    Request::Start { ids: vec![w.id] },
+                    ItemReq::Start { ids: vec![w.id] },
                     Pending::Other("Couldn't resume"),
                 );
             }
@@ -505,7 +506,7 @@ impl RdmApp {
                     i.speed_limit = limit;
                 }
                 app.request(
-                    Request::SetSpeedLimit { id: w.id, limit },
+                    ItemReq::SetSpeedLimit { id: w.id, limit },
                     Pending::Other("Couldn't set the speed limit"),
                 );
             }

@@ -5,15 +5,7 @@
 //! downloads open the File Info dialog when a window can be shown (the same flow as
 //! Add URL), or are added and started right away by a headless host.
 
-use std::sync::Arc;
-
-use rdm_ipc::api::{
-    AddOutcome, AddRequest, BROWSER_CAPTURE_KEY, BROWSER_SKIP_SITES_KEY, BROWSER_TYPES_DEFAULT,
-    BROWSER_TYPES_KEY, Capture, Event, LinkBatch, Reply,
-};
-use tracing::{debug, info};
-
-use crate::host::{ApiResult, Host};
+use rdm_ipc::api::{Capture, LinkBatch};
 
 /// Why a download stays in the browser (for the log).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,7 +126,7 @@ pub fn decide(c: &Capture, r: &Rules) -> Result<(), Skip> {
 }
 
 /// Downloads waiting for the window, at most.
-const MAX_WAITING: usize = 64;
+pub(crate) const MAX_WAITING: usize = 64;
 /// Links in one list, at most (a page can have thousands).
 pub const MAX_LINKS: usize = 10_000;
 
@@ -148,117 +140,6 @@ pub fn clean_links(b: &mut LinkBatch) {
             && seen.insert(l.url.clone())
     });
     b.links.truncate(MAX_LINKS);
-}
-
-impl Host {
-    /// `browser.take`.
-    pub(crate) fn take_captures(&self) -> Vec<Capture> {
-        self.captures
-            .lock()
-            .map(|mut q| q.drain(..).collect())
-            .unwrap_or_default()
-    }
-
-    fn capture_rules(&self) -> Rules {
-        let c = self.catalog();
-        let enabled = c
-            .setting::<bool>(BROWSER_CAPTURE_KEY)
-            .ok()
-            .flatten()
-            .unwrap_or(true);
-        let types = c
-            .setting::<String>(BROWSER_TYPES_KEY)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| BROWSER_TYPES_DEFAULT.to_string());
-        let sites = c
-            .setting::<String>(BROWSER_SKIP_SITES_KEY)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        Rules::new(enabled, &types, &sites)
-    }
-
-    /// `browser.take_links`.
-    pub(crate) fn take_link_batches(&self) -> Vec<LinkBatch> {
-        self.link_batches
-            .lock()
-            .map(|mut q| q.drain(..).collect())
-            .unwrap_or_default()
-    }
-
-    /// `browser.capture_links`: links the user chose in the browser. Always taken
-    /// (the user asked for rdm); the window shows them as a list to pick from.
-    pub(crate) fn capture_links(self: &Arc<Self>, mut b: LinkBatch) -> Reply {
-        clean_links(&mut b);
-        if b.links.is_empty() {
-            return Reply::Captured(false);
-        }
-        info!(links = b.links.len(), "links taken from the browser");
-        if self.cfg.interactive {
-            if let Ok(mut q) = self.link_batches.lock() {
-                q.push_back(b);
-                while q.len() > MAX_WAITING {
-                    q.pop_front();
-                }
-            }
-            self.emit(Event::Captured);
-            return Reply::Captured(true);
-        }
-        // No window: add and start each.
-        for l in b.links {
-            let req = AddRequest {
-                url: l.url,
-                referer: b.page.clone(),
-                cookies: l.cookies,
-                user_agent: b.user_agent.clone(),
-                start: true,
-                ..AddRequest::default()
-            };
-            if let Err(e) = self.add(req) {
-                debug!(%e, "a link from the browser wasn't added");
-            }
-        }
-        Reply::Captured(true)
-    }
-
-    /// `browser.capture`.
-    pub(crate) fn capture(self: &Arc<Self>, c: Capture) -> ApiResult<Reply> {
-        if let Err(why) = decide(&c, &self.capture_rules()) {
-            debug!(?why, "left to the browser");
-            return Ok(Reply::Captured(false));
-        }
-        info!(forced = c.forced, "download taken from the browser");
-        if self.cfg.interactive {
-            // The window checks the address and shows File Info; it may be closed
-            // now (tray), so the download waits here until it asks.
-            if let Ok(mut q) = self.captures.lock() {
-                q.push_back(c);
-                // A window that never comes shouldn't make this grow forever.
-                while q.len() > MAX_WAITING {
-                    q.pop_front();
-                }
-            }
-            self.emit(Event::Captured);
-            return Ok(Reply::Captured(true));
-        }
-        // No window: add and start it.
-        let req = AddRequest {
-            url: c.url,
-            file_name: c.file_name,
-            referer: c.referer,
-            cookies: c.cookies,
-            user_agent: c.user_agent,
-            start: true,
-            ..AddRequest::default()
-        };
-        match self.add(req)? {
-            AddOutcome::Added(_) => {}
-            // Already in the list: the browser shouldn't download it again either.
-            other => debug!(?other, "already known"),
-        }
-        Ok(Reply::Captured(true))
-    }
 }
 
 /// Request headers for the browser's context of a download.
@@ -286,6 +167,7 @@ pub fn browser_headers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rdm_ipc::api::BROWSER_TYPES_DEFAULT;
 
     fn cap(url: &str, name: Option<&str>) -> Capture {
         Capture {

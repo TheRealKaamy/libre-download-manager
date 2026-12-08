@@ -55,7 +55,7 @@ async fn run(
     }
     tokio::time::timeout(
         Duration::from_secs(60),
-        run_queue(c.clone(), queue, opts, rx),
+        run_queue(rdm_catalog::Db::start(c.clone()).unwrap(), queue, opts, rx),
     )
     .await
     .expect("queue run hung")

@@ -8,7 +8,8 @@ use std::fmt::Write as _;
 use egui::{Align, Key, Layout, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use jiff::civil::{Date, Time};
-use rdm_ipc::api::{ItemId, QueueId, QueueKind, QueuePatch, QueueView, Request, WhenDone};
+use rdm_ipc::api::{AppReq, QueueReq};
+use rdm_ipc::api::{ItemId, QueueId, QueueKind, QueuePatch, QueueView, WhenDone};
 use rdm_model::actions::{when_done_of, with_when_done};
 use rdm_model::queue_display_name;
 use rdm_model::schedule::{Days, Schedule};
@@ -131,7 +132,7 @@ impl RdmApp {
                     it.when_done = a;
                 }
                 self.request(
-                    Request::SetWhenDone { id, action: a },
+                    AppReq::SetWhenDone { id, action: a },
                     Pending::Other("Couldn't set that"),
                 );
             }
@@ -173,7 +174,7 @@ impl RdmApp {
             }
         }
         self.request(
-            Request::UpdateQueue { id, patch },
+            QueueReq::Update { id, patch },
             Pending::Queue("Couldn't change the queue"),
         );
     }
@@ -291,7 +292,7 @@ impl RdmApp {
                     n += 1;
                 };
                 app.request(
-                    Request::CreateQueue {
+                    QueueReq::Create {
                         name,
                         kind: QueueKind::Download,
                     },
@@ -340,13 +341,13 @@ impl RdmApp {
                 if q.running {
                     if controls::button(ui, "Stop", Kind::Secondary, true).clicked() {
                         self.request(
-                            Request::StopQueue { id: q.id },
+                            QueueReq::Stop { id: q.id },
                             Pending::Other("Couldn't stop the queue"),
                         );
                     }
                 } else if controls::button(ui, "Start now", Kind::Secondary, true).clicked() {
                     self.request(
-                        Request::StartQueue { id: q.id },
+                        QueueReq::Start { id: q.id },
                         Pending::Other("Couldn't start the queue"),
                     );
                 }
@@ -704,7 +705,7 @@ impl RdmApp {
                 x.items.clone_from(&order);
             }
             self.request(
-                Request::SetQueueOrder {
+                QueueReq::SetOrder {
                     id: q.id,
                     ids: order,
                 },
@@ -713,7 +714,7 @@ impl RdmApp {
         }
         if remove && let Some(id) = self.queues_win.as_ref().and_then(|w| w.file_sel) {
             self.request(
-                Request::MoveToQueue {
+                QueueReq::MoveItems {
                     ids: vec![id],
                     to: None,
                 },
@@ -858,7 +859,7 @@ impl RdmApp {
         }
         if let Some(name) = rename {
             self.request(
-                Request::UpdateQueue {
+                QueueReq::Update {
                     id: q.id,
                     patch: QueuePatch {
                         name: Some(name),
@@ -894,7 +895,7 @@ impl RdmApp {
                 w.confirm_delete = false;
             }
             self.request(
-                Request::DeleteQueue { id: q.id },
+                QueueReq::Delete { id: q.id },
                 Pending::Queue("Couldn't delete the queue"),
             );
         }

@@ -314,7 +314,7 @@ pub struct BrowserView {
     pub registered: bool,
 }
 
-/// Result of [`Request::SetupBrowser`].
+/// Result of [`BrowserReq::Setup`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserSetup {
     pub browser: BrowserView,
@@ -429,14 +429,115 @@ pub struct QueuePatch {
     pub actions: Option<Vec<CompletionAction>>,
 }
 
-/// A request to the host. Serializes as JSON-RPC `method` + `params`.
+/// A request to the host, grouped by the service that answers it.
+///
+/// On the wire it is JSON-RPC `method` + `params`, and the method's first word
+/// names the group (`items.add`, `queues.start`). The inner enums carry the
+/// method names; [`Request`] only adds the grouping.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Request {
+    App(AppReq),
+    Items(ItemReq),
+    Queues(QueueReq),
+    Browser(BrowserReq),
+    Settings(SettingsReq),
+}
+
+impl<'de> Deserialize<'de> for Request {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        #[derive(Deserialize)]
+        struct Raw {
+            method: String,
+            #[serde(default)]
+            params: Option<serde_json::Value>,
+        }
+        fn inner<T: serde::de::DeserializeOwned, E: Error>(raw: Raw) -> Result<T, E> {
+            let mut v = serde_json::Map::new();
+            v.insert("method".into(), raw.method.into());
+            if let Some(p) = raw.params {
+                v.insert("params".into(), p);
+            }
+            serde_json::from_value(serde_json::Value::Object(v)).map_err(E::custom)
+        }
+        let raw = Raw::deserialize(d)?;
+        match raw.method.split('.').next().unwrap_or_default() {
+            "app" => inner(raw).map(Request::App),
+            "items" => inner(raw).map(Request::Items),
+            "queues" => inner(raw).map(Request::Queues),
+            "browser" => inner(raw).map(Request::Browser),
+            "settings" => inner(raw).map(Request::Settings),
+            _ => Err(D::Error::custom(format!("unknown method {}", raw.method))),
+        }
+    }
+}
+
+macro_rules! into_request {
+    ($($t:ident => $v:ident),*) => {$(
+        impl From<$t> for Request {
+            fn from(r: $t) -> Self {
+                Request::$v(r)
+            }
+        }
+    )*};
+}
+into_request!(AppReq => App, ItemReq => Items, QueueReq => Queues, BrowserReq => Browser, SettingsReq => Settings);
+
+/// The app as a whole: the first hello, the full list, "when done" actions
+/// and the countdown before them, the window, quitting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
-pub enum Request {
-    #[serde(rename = "host.hello")]
+pub enum AppReq {
+    #[serde(rename = "app.hello")]
     Hello { protocol: u32 },
-    #[serde(rename = "items.list")]
-    List,
+    /// Everything a client shows: downloads, queues, categories, live progress.
+    #[serde(rename = "app.snapshot")]
+    Snapshot,
+    /// The host's version, memory and folders (the About page in Options).
+    #[serde(rename = "app.diagnostics")]
+    Diagnostics,
+    /// After download `id` completes, do `action` (`None` clears it). One-shot: it
+    /// is cleared when it runs. Only one download or queue holds such an action:
+    /// setting it here clears it everywhere else (queues' too).
+    #[serde(rename = "app.set_when_done")]
+    SetWhenDone {
+        id: ItemId,
+        action: Option<WhenDone>,
+    },
+    /// When every download in `ids` has finished, do `action` once. `ids[0]` is
+    /// the "first file". Saved, so it survives a restart; removing a download
+    /// takes it out of the batch.
+    #[serde(rename = "app.set_group_action")]
+    SetGroupAction {
+        ids: Vec<ItemId>,
+        action: GroupAction,
+    },
+    #[serde(rename = "app.cancel_countdown")]
+    CancelCountdown,
+    /// Run the counting-down action now.
+    #[serde(rename = "app.run_countdown_now")]
+    RunCountdownNow,
+    /// Show the main window (tray, a second launch); `add_url` opens Add URL with
+    /// that text (empty: blank), `batch` the batch window.
+    #[serde(rename = "app.show_ui")]
+    ShowUi {
+        #[serde(default)]
+        add_url: Option<String>,
+        #[serde(default)]
+        batch: bool,
+        /// Ask "Quit rdm?" (the tray's Quit while downloads run).
+        #[serde(default)]
+        quit: bool,
+    },
+    #[serde(rename = "app.quit")]
+    Quit,
+}
+
+/// Downloads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params")]
+pub enum ItemReq {
     /// Ask the server about a URL without adding it (the File Info dialog).
     #[serde(rename = "items.probe")]
     Probe {
@@ -450,38 +551,6 @@ pub enum Request {
         #[serde(default)]
         user_agent: Option<String>,
     },
-    /// The browser extension offers a download the browser started, or one
-    /// picked from a link's menu. The host decides whether to take it (Options >
-    /// Browsers); when it does, the browser cancels its own download.
-    #[serde(rename = "browser.capture")]
-    Capture(Capture),
-    /// The window takes the downloads rdm accepted from the browser (after
-    /// [`Event::Captured`], and when it opens).
-    #[serde(rename = "browser.take")]
-    TakeCaptures,
-    /// Several links chosen in the browser at once ("Download selected links with
-    /// rdm"): the window shows them as one list to pick from.
-    #[serde(rename = "browser.capture_links")]
-    CaptureLinks(LinkBatch),
-    /// The window takes the link lists waiting for it (after [`Event::Captured`]).
-    #[serde(rename = "browser.take_links")]
-    TakeLinkBatches,
-    /// Whether rdm starts when the user signs in: `{"supported": bool, "on": bool}`.
-    #[serde(rename = "system.autostart")]
-    Autostart,
-    /// The host's version, memory and folders (the About page in Options).
-    #[serde(rename = "system.diagnostics")]
-    Diagnostics,
-    /// Turn starting at sign-in (minimized, in the tray) on or off.
-    #[serde(rename = "system.set_autostart")]
-    SetAutostart { on: bool },
-    /// Browsers rdm can work with, and whether each is set up.
-    #[serde(rename = "browser.list")]
-    Browsers,
-    /// Set up one browser (Options > Browsers): register `rdm-nmh` with it, put the
-    /// extension in rdm's folder and open the browser's extensions page.
-    #[serde(rename = "browser.setup")]
-    SetupBrowser { id: String },
     #[serde(rename = "items.add")]
     Add(AddRequest),
     #[serde(rename = "items.start")]
@@ -505,74 +574,86 @@ pub enum Request {
     /// if it is running and is kept for later runs.
     #[serde(rename = "items.set_speed_limit")]
     SetSpeedLimit { id: ItemId, limit: Option<u64> },
+    /// Send detailed progress (connections, disk map) for this download.
     #[serde(rename = "items.watch_detail")]
     WatchDetail { id: Option<ItemId> },
+}
+
+/// Queues and categories.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params")]
+pub enum QueueReq {
     #[serde(rename = "queues.create")]
-    CreateQueue { name: String, kind: QueueKind },
+    Create { name: String, kind: QueueKind },
     #[serde(rename = "queues.update")]
-    UpdateQueue { id: QueueId, patch: QueuePatch },
+    Update { id: QueueId, patch: QueuePatch },
     #[serde(rename = "queues.delete")]
-    DeleteQueue { id: QueueId },
+    Delete { id: QueueId },
     #[serde(rename = "queues.start")]
-    StartQueue { id: QueueId },
+    Start { id: QueueId },
     #[serde(rename = "queues.stop")]
-    StopQueue { id: QueueId },
+    Stop { id: QueueId },
     #[serde(rename = "queues.set_order")]
-    SetQueueOrder { id: QueueId, ids: Vec<ItemId> },
+    SetOrder { id: QueueId, ids: Vec<ItemId> },
     /// Move items into a queue (`None` = out of any queue).
     #[serde(rename = "queues.move_items")]
-    MoveToQueue {
+    MoveItems {
         ids: Vec<ItemId>,
         to: Option<QueueId>,
     },
-    #[serde(rename = "categories.set")]
+    #[serde(rename = "queues.set_category")]
     SetCategory(CategoryView),
+}
+
+/// The browser add-on and browser setup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params")]
+pub enum BrowserReq {
+    /// The browser extension offers a download the browser started, or one
+    /// picked from a link's menu. The host decides whether to take it (Options >
+    /// Browsers); when it does, the browser cancels its own download.
+    #[serde(rename = "browser.capture")]
+    Capture(Capture),
+    /// The window takes the downloads rdm accepted from the browser (after
+    /// [`Event::Captured`], and when it opens).
+    #[serde(rename = "browser.take")]
+    Take,
+    /// Several links chosen in the browser at once ("Download selected links with
+    /// rdm"): the window shows them as one list to pick from.
+    #[serde(rename = "browser.capture_links")]
+    CaptureLinks(LinkBatch),
+    /// The window takes the link lists waiting for it (after [`Event::Captured`]).
+    #[serde(rename = "browser.take_links")]
+    TakeLinks,
+    /// Browsers rdm can work with, and whether each is set up.
+    #[serde(rename = "browser.list")]
+    List,
+    /// Set up one browser (Options > Browsers): register `rdm-nmh` with it, put the
+    /// extension in rdm's folder and open the browser's extensions page.
+    #[serde(rename = "browser.setup")]
+    Setup { id: String },
+}
+
+/// Settings, and the system settings Options shows next to them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params")]
+pub enum SettingsReq {
     #[serde(rename = "settings.get")]
-    GetSetting { key: String },
-    /// Free bytes where `dir` is (a missing folder: its nearest parent). Replies
-    /// `Value(number)`, or `Value(null)` when unknown.
-    #[serde(rename = "storage.free_space")]
-    FreeSpace { dir: String },
+    Get { key: String },
     #[serde(rename = "settings.set")]
-    SetSetting {
+    Set {
         key: String,
         value: serde_json::Value,
     },
-    /// When every download in `ids` has finished, do `action` once. `ids[0]` is
-    /// the "first file". Saved, so it survives a restart; removing a download
-    /// takes it out of the batch.
-    #[serde(rename = "actions.set_group")]
-    SetGroupAction {
-        ids: Vec<ItemId>,
-        action: GroupAction,
-    },
-    /// After download `id` completes, do `action` (`None` clears it). One-shot: it
-    /// is cleared when it runs. Only one download or queue holds such an action:
-    /// setting it here clears it everywhere else (queues' too).
-    #[serde(rename = "actions.set_when_done")]
-    SetWhenDone {
-        id: ItemId,
-        action: Option<WhenDone>,
-    },
-    #[serde(rename = "actions.cancel_countdown")]
-    CancelCountdown,
-    /// Run the counting-down action now.
-    #[serde(rename = "actions.run_countdown_now")]
-    RunCountdownNow,
-    /// Show the main window (tray, a second launch); `add_url` opens Add URL with
-    /// that text (empty: blank), `batch` the batch window.
-    #[serde(rename = "ui.show")]
-    ShowUi {
-        #[serde(default)]
-        add_url: Option<String>,
-        #[serde(default)]
-        batch: bool,
-        /// Ask "Quit rdm?" (the tray's Quit while downloads run).
-        #[serde(default)]
-        quit: bool,
-    },
-    #[serde(rename = "host.quit")]
-    Quit,
+    /// Whether rdm starts when the user signs in.
+    #[serde(rename = "settings.autostart")]
+    Autostart,
+    /// Turn starting at sign-in (minimized, in the tray) on or off.
+    #[serde(rename = "settings.set_autostart")]
+    SetAutostart { on: bool },
+    /// Free bytes where `dir` is (a missing folder: its nearest parent).
+    #[serde(rename = "settings.free_space")]
+    FreeSpace { dir: String },
 }
 
 /// A successful answer.
@@ -585,13 +666,21 @@ pub enum Reply {
     Added(AddOutcome),
     Probed(ProbeView),
     QueueCreated(QueueId),
-    Value(serde_json::Value),
-    /// Answer to [`Request::Capture`]: true when rdm takes the download (the
+    /// Answer to [`SettingsReq::Get`]: the stored value, or null.
+    Setting(serde_json::Value),
+    /// Answer to [`SettingsReq::Autostart`].
+    Autostart {
+        supported: bool,
+        on: bool,
+    },
+    /// Answer to [`SettingsReq::FreeSpace`]: `None` when unknown.
+    FreeSpace(Option<u64>),
+    /// Answer to [`BrowserReq::Capture`]: true when rdm takes the download (the
     /// browser then cancels its own).
     Captured(bool),
-    /// Answer to [`Request::TakeCaptures`], oldest first.
+    /// Answer to [`BrowserReq::Take`], oldest first.
     Captures(Vec<Capture>),
-    /// Answer to [`Request::TakeLinkBatches`], oldest first.
+    /// Answer to [`BrowserReq::TakeLinks`], oldest first.
     LinkBatches(Vec<LinkBatch>),
     Browsers(Vec<BrowserView>),
     BrowserSetup(BrowserSetup),
@@ -664,7 +753,7 @@ pub enum Event {
     },
     /// The global speed limit in force changed (bytes/s; `None`: no limit).
     GlobalLimit(Option<u64>),
-    /// A client asked for the main window ([`Request::ShowUi`]).
+    /// A client asked for the main window ([`AppReq::ShowUi`]).
     ShowUi {
         #[serde(default)]
         add_url: Option<String>,
@@ -675,7 +764,7 @@ pub enum Event {
         quit: bool,
     },
     /// rdm took a download from the browser: the window fetches it with
-    /// [`Request::TakeCaptures`], checks it and shows File Info.
+    /// [`BrowserReq::Take`], checks it and shows File Info.
     Captured,
     /// A download finished; the GUI decides whether to show the completion dialog.
     Finished {
@@ -880,18 +969,42 @@ mod tests {
 
     #[test]
     fn request_is_jsonrpc_method_params() {
-        let v = serde_json::to_value(Request::Start {
+        let v = serde_json::to_value(Request::from(ItemReq::Start {
             ids: vec![ItemId(3)],
-        })
+        }))
         .unwrap();
         assert_eq!(
             v,
             serde_json::json!({"method": "items.start", "params": {"ids": [3]}})
         );
-        let v = serde_json::to_value(Request::List).unwrap();
-        assert_eq!(v, serde_json::json!({"method": "items.list"}));
         let back: Request = serde_json::from_value(v).unwrap();
-        assert_eq!(back, Request::List);
+        assert_eq!(
+            back,
+            ItemReq::Start {
+                ids: vec![ItemId(3)]
+            }
+            .into()
+        );
+        let v = serde_json::to_value(Request::from(AppReq::Snapshot)).unwrap();
+        assert_eq!(v, serde_json::json!({"method": "app.snapshot"}));
+        let back: Request = serde_json::from_value(v).unwrap();
+        assert_eq!(back, AppReq::Snapshot.into());
+        // A null params, as a JSON-RPC peer may send for a method without any.
+        let back: Request =
+            serde_json::from_value(serde_json::json!({"method": "app.snapshot", "params": null}))
+                .unwrap();
+        assert_eq!(back, AppReq::Snapshot.into());
+    }
+
+    #[test]
+    fn unknown_methods_and_bad_params_are_refused() {
+        for v in [
+            serde_json::json!({"method": "nothing.here"}),
+            serde_json::json!({"method": "items.nothing"}),
+            serde_json::json!({"method": "items.start", "params": {"ids": "x"}}),
+        ] {
+            assert!(serde_json::from_value::<Request>(v).is_err());
+        }
     }
 
     #[test]

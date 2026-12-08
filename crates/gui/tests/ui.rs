@@ -12,6 +12,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use jiff::civil::time;
 use rdm_gui::RdmApp;
+use rdm_ipc::api::{AppReq, ItemReq, QueueReq, SettingsReq};
 use rdm_ipc::api::{ItemId, ItemStatus, Phase, ProgressView, QueueId, Request, Snapshot};
 use rdm_model::schedule::{Days, Schedule};
 
@@ -96,9 +97,9 @@ fn toolbar_follows_selection_and_space_resumes() {
 
     h.key_press(Key::Space);
     h.run();
-    assert!(sent(&f).contains(&Request::Start {
+    assert!(sent(&f).contains(&Request::Items(ItemReq::Start {
         ids: vec![ItemId(1)]
-    }));
+    })));
 }
 
 #[test]
@@ -122,10 +123,10 @@ fn keyboard_selection_and_delete_flow() {
     h.get_by_label_contains("Remove 2 downloads");
     h.key_press(Key::Enter);
     h.run();
-    assert!(sent(&f).contains(&Request::Remove {
+    assert!(sent(&f).contains(&Request::Items(ItemReq::Remove {
         ids: vec![ItemId(2), ItemId(3)],
         delete_files: false
-    }));
+    })));
     assert!(
         h.query_by_label_contains("Remove 2 downloads").is_none(),
         "dialog closed"
@@ -143,7 +144,11 @@ fn escape_cancels_delete() {
     h.key_press(Key::Escape);
     h.run();
     assert!(h.query_by_label_contains("Remove this download").is_none());
-    assert!(!sent(&f).iter().any(|r| matches!(r, Request::Remove { .. })));
+    assert!(
+        !sent(&f)
+            .iter()
+            .any(|r| matches!(r, Request::Items(ItemReq::Remove { .. })))
+    );
 }
 
 #[test]
@@ -175,7 +180,7 @@ fn add_url_probes_then_file_info_starts_the_download() {
     assert!(
         sent(&f)
             .iter()
-            .any(|r| matches!(r, Request::Probe { url, .. }
+            .any(|r| matches!(r, Request::Items(ItemReq::Probe { url, .. })
         if url == "https://example.invalid/talk.mp4"))
     );
     // File Info: the probed name, size and the suggested category and folder.
@@ -183,7 +188,7 @@ fn add_url_probes_then_file_info_starts_the_download() {
     h.get_by_label("Start download").click();
     h.run();
     let add = sent(&f).into_iter().find_map(|r| match r {
-        Request::Add(a) => Some(a),
+        Request::Items(ItemReq::Add(a)) => Some(a),
         _ => None,
     });
     let add = add.expect("an Add request");
@@ -219,12 +224,12 @@ fn a_download_from_the_browser_opens_file_info_and_keeps_its_cookies() {
     // A focused field blinks its cursor: step frames instead of waiting for idle.
     h.run_steps(6);
     let probe = sent(&f).into_iter().find_map(|r| match r {
-        Request::Probe {
+        Request::Items(ItemReq::Probe {
             url,
             referer,
             cookies,
             user_agent,
-        } => Some((url, referer, cookies, user_agent)),
+        }) => Some((url, referer, cookies, user_agent)),
         _ => None,
     });
     let (url, referer, cookies, ua) = probe.expect("the address was checked");
@@ -237,7 +242,7 @@ fn a_download_from_the_browser_opens_file_info_and_keeps_its_cookies() {
     let add = sent(&f)
         .into_iter()
         .find_map(|r| match r {
-            Request::Add(a) => Some(a),
+            Request::Items(ItemReq::Add(a)) => Some(a),
             _ => None,
         })
         .expect("an Add request");
@@ -281,7 +286,7 @@ fn file_info_fills_in_the_servers_checksum() {
         let add = sent(&f)
             .into_iter()
             .find_map(|r| match r {
-                Request::Add(a) => Some(a),
+                Request::Items(ItemReq::Add(a)) => Some(a),
                 _ => None,
             })
             .expect("an Add request");
@@ -332,13 +337,13 @@ fn selected_links_from_the_browser_go_into_a_new_queue() {
     let sent = sent(&f);
     let made = sent
         .iter()
-        .position(|r| matches!(r, Request::CreateQueue { name, .. } if name == "example.org"))
+        .position(|r| matches!(r, Request::Queues(QueueReq::Create { name, .. }) if name == "example.org"))
         .expect("the queue was made");
     let adds: Vec<_> = sent
         .iter()
         .enumerate()
         .filter_map(|(i, r)| match r {
-            Request::Add(a) => Some((i, a.clone())),
+            Request::Items(ItemReq::Add(a)) => Some((i, a.clone())),
             _ => None,
         })
         .collect();
@@ -373,7 +378,7 @@ fn starting_at_sign_in_is_an_option() {
     assert!(
         sent(&f)
             .iter()
-            .any(|r| matches!(r, Request::SetAutostart { on: true }))
+            .any(|r| matches!(r, Request::Settings(SettingsReq::SetAutostart { on: true })))
     );
 }
 
@@ -421,7 +426,7 @@ fn view_menu_choices_are_saved() {
     assert_eq!(h.ctx.theme(), egui::Theme::Light);
     let saved = |k: &str, v: &str| {
         sent(&f).iter().any(|r| {
-            matches!(r, Request::SetSetting { key, value }
+            matches!(r, Request::Settings(SettingsReq::Set { key, value })
                 if key == k && value == &serde_json::json!(v))
         })
     };
@@ -504,9 +509,9 @@ fn zoom_keys_step_and_are_saved() {
     h.run();
     assert!((h.ctx.zoom_factor() - 1.0).abs() < 1e-3);
     assert!(
-        sent(&f)
-            .iter()
-            .any(|r| matches!(r, Request::SetSetting { key, .. } if key == "ui.zoom"))
+        sent(&f).iter().any(
+            |r| matches!(r, Request::Settings(SettingsReq::Set { key, .. }) if key == "ui.zoom")
+        )
     );
 }
 
@@ -524,9 +529,9 @@ fn enter_on_an_unfinished_download_opens_its_progress_window() {
     h.get_by_label_contains("Downloaded:");
     h.get_by_label_contains("File size: 1.00 kB");
     assert!(
-        sent(&f).contains(&Request::WatchDetail {
+        sent(&f).contains(&Request::Items(ItemReq::WatchDetail {
             id: Some(ItemId(3))
-        }),
+        })),
         "details are open by default and ask the host for connections"
     );
     h.get_by_label_contains("Hide details").click();
@@ -535,11 +540,11 @@ fn enter_on_an_unfinished_download_opens_its_progress_window() {
     h.run();
     h.get_by_label("Cancel").click();
     h.run();
-    assert!(sent(&f).contains(&Request::Pause {
+    assert!(sent(&f).contains(&Request::Items(ItemReq::Pause {
         ids: vec![ItemId(3)]
-    }));
+    })));
     assert_eq!(h.state().progress_windows(), [] as [ItemId; 0]);
-    assert!(sent(&f).contains(&Request::WatchDetail { id: None }));
+    assert!(sent(&f).contains(&Request::Items(ItemReq::WatchDetail { id: None })));
 }
 
 #[test]
@@ -556,12 +561,10 @@ fn finished_download_shows_the_complete_window_unless_switched_off() {
     h.get_by_label("Close").click();
     h.run();
     assert!(h.query_by_label("Don't show this window again").is_none());
-    assert!(
-        sent(&f)
-            .iter()
-            .any(|r| matches!(r, Request::SetSetting { key, value }
-        if key == "downloads.show_complete" && value == &serde_json::json!(false)))
-    );
+    assert!(sent(&f).iter().any(
+        |r| matches!(r, Request::Settings(SettingsReq::Set { key, value })
+        if key == "downloads.show_complete" && value == &serde_json::json!(false))
+    ));
     f.push_event(Event::Finished {
         id: ItemId(1),
         by_queue: false,
@@ -601,10 +604,10 @@ fn properties_save_only_what_changed() {
     h.get_by_label("Save").click();
     h.run();
     let patch = sent(&f).into_iter().find_map(|r| match r {
-        Request::Update {
+        Request::Items(ItemReq::Update {
             id: ItemId(1),
             patch,
-        } => Some(patch),
+        }) => Some(patch),
         _ => None,
     });
     let patch = patch.expect("an Update request");
@@ -636,10 +639,10 @@ fn a_checksum_pasted_in_properties_is_sent_and_its_state_shown() {
     let patch = sent(&f)
         .into_iter()
         .find_map(|r| match r {
-            Request::Update {
+            Request::Items(ItemReq::Update {
                 id: ItemId(1),
                 patch,
-            } => Some(patch),
+            }) => Some(patch),
             _ => None,
         })
         .expect("an Update request");
@@ -669,7 +672,7 @@ fn unreachable_address_can_be_added_anyway() {
     h.get_by_label("Download later").click();
     h.run();
     let add = sent(&f).into_iter().find_map(|r| match r {
-        Request::Add(a) => Some(a),
+        Request::Items(ItemReq::Add(a)) => Some(a),
         _ => None,
     });
     let add = add.expect("an Add request");
@@ -695,8 +698,12 @@ fn duplicate_file_can_be_replaced() {
     h.get_by_label_contains("A file with this name already exists");
     h.get_by_label("Replace the file").click();
     h.run();
-    assert!(sent(&f).iter().any(|r| matches!(r, Request::Add(a)
-        if a.on_duplicate == Some(rdm_ipc::api::DuplicateChoice::Overwrite))));
+    assert!(
+        sent(&f)
+            .iter()
+            .any(|r| matches!(r, Request::Items(ItemReq::Add(a))
+        if a.on_duplicate == Some(rdm_ipc::api::DuplicateChoice::Overwrite)))
+    );
     assert!(
         h.query_by_label("Start download").is_none(),
         "flow finished"
@@ -719,7 +726,7 @@ fn added_addresses_are_remembered_and_can_be_cleared() {
     h.run();
     let saved = |v: serde_json::Value| {
         sent(&f).iter().any(|r| {
-            matches!(r, Request::SetSetting { key, value }
+            matches!(r, Request::Settings(SettingsReq::Set { key, value })
             if key == "ui.add_url_history" && value == &v)
         })
     };
@@ -735,7 +742,7 @@ fn added_addresses_are_remembered_and_can_be_cleared() {
     let probes = |f: &Fake| {
         sent(f)
             .iter()
-            .filter(|r| matches!(r, Request::Probe { url, .. } if url == "https://example.invalid/one.iso"))
+            .filter(|r| matches!(r, Request::Items(ItemReq::Probe { url, .. }) if url == "https://example.invalid/one.iso"))
             .count()
     };
     assert_eq!(probes(&f), 1);
@@ -794,7 +801,7 @@ fn batch_pattern_adds_each_checked_address_to_the_queue() {
         .sent()
         .into_iter()
         .filter_map(|r| match r {
-            Request::Add(a) => Some(a),
+            Request::Items(ItemReq::Add(a)) => Some(a),
             _ => None,
         })
         .collect();
@@ -850,7 +857,7 @@ fn exit_quits_the_host_not_only_the_window() {
     ));
     h.state_mut().act(rdm_gui::Action::Quit);
     h.run();
-    assert!(f.sent().contains(&Request::Quit));
+    assert!(f.sent().contains(&Request::App(AppReq::Quit)));
 }
 
 #[test]
@@ -860,12 +867,15 @@ fn quitting_while_downloading_asks_first() {
     h.state_mut().act(rdm_gui::Action::Quit);
     h.run();
     h.get_by_label_contains("1 download is running");
-    assert!(!f.sent().contains(&Request::Quit), "not before the answer");
+    assert!(
+        !f.sent().contains(&Request::App(AppReq::Quit)),
+        "not before the answer"
+    );
     // Escape keeps rdm running.
     h.key_press(Key::Escape);
     h.run();
     assert!(h.query_by_label_contains("1 download is running").is_none());
-    assert!(!f.sent().contains(&Request::Quit));
+    assert!(!f.sent().contains(&Request::App(AppReq::Quit)));
     // The tray's Quit asks the same way; Enter says yes.
     f.push_event(Event::ShowUi {
         add_url: None,
@@ -878,7 +888,7 @@ fn quitting_while_downloading_asks_first() {
     h.get_by_label_contains("1 download is running");
     h.key_press(Key::Enter);
     h.run();
-    assert!(f.sent().contains(&Request::Quit));
+    assert!(f.sent().contains(&Request::App(AppReq::Quit)));
 }
 
 #[test]
@@ -893,10 +903,10 @@ fn shutdown_after_this_download_is_sent_to_the_host() {
     h.run();
     h.get_by_label("Shut down").click();
     h.run();
-    assert!(f.sent().contains(&Request::SetWhenDone {
+    assert!(f.sent().contains(&Request::App(AppReq::SetWhenDone {
         id: ItemId(3),
         action: Some(WhenDone::Shutdown),
-    }));
+    })));
 }
 
 #[test]
@@ -935,7 +945,7 @@ fn setting_when_done_on_a_queue_moves_it_off_the_download() {
     assert!(
         f.sent()
             .iter()
-            .any(|r| matches!(r, Request::UpdateQueue { id: QueueId(1), .. }))
+            .any(|r| matches!(r, Request::Queues(QueueReq::Update { id: QueueId(1), .. })))
     );
 }
 
@@ -953,7 +963,7 @@ fn countdown_window_cancels_on_escape_and_runs_on_request() {
     h.get_by_label_contains("goes to sleep in");
     h.get_by_label("Sleep now").click();
     h.run();
-    assert!(f.sent().contains(&Request::RunCountdownNow));
+    assert!(f.sent().contains(&Request::App(AppReq::RunCountdownNow)));
     assert!(h.query_by_label("Sleep now").is_none(), "closes at once");
     f.push_event(Event::Countdown(CountdownView {
         deadline_unix: cd.deadline_unix + 1,
@@ -962,7 +972,7 @@ fn countdown_window_cancels_on_escape_and_runs_on_request() {
     h.run();
     h.key_press(Key::Escape);
     h.run();
-    assert!(f.sent().contains(&Request::CancelCountdown));
+    assert!(f.sent().contains(&Request::App(AppReq::CancelCountdown)));
 }
 
 #[test]
@@ -1000,10 +1010,10 @@ fn schedule_edits_are_saved_at_once() {
     h.get_by_label("Start the queue by itself").click();
     h.run();
     let sched = sent(&f).into_iter().rev().find_map(|r| match r {
-        Request::UpdateQueue {
+        Request::Queues(QueueReq::Update {
             id: QueueId(7),
             patch,
-        } => patch.schedule,
+        }) => patch.schedule,
         _ => None,
     });
     assert_eq!(
@@ -1018,10 +1028,10 @@ fn schedule_edits_are_saved_at_once() {
     h.get_by_label("Sat").click();
     h.run();
     let last = sent(&f).into_iter().rev().find_map(|r| match r {
-        Request::UpdateQueue {
+        Request::Queues(QueueReq::Update {
             id: QueueId(7),
             patch,
-        } => patch.schedule,
+        }) => patch.schedule,
         _ => None,
     });
     // Mon-Fri preset plus Saturday.
@@ -1035,7 +1045,7 @@ fn schedule_edits_are_saved_at_once() {
     h.get_by_label("Start the queue by itself").click();
     h.run();
     assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::UpdateQueue { id: QueueId(7), patch } if patch.schedule == Some(None))));
+        Request::Queues(QueueReq::Update { id: QueueId(7), patch }) if patch.schedule == Some(None))));
 }
 
 #[test]
@@ -1050,23 +1060,23 @@ fn queue_files_reorder_and_settings_change() {
     h.run();
     h.get_by_label_contains("Move up").click();
     h.run();
-    assert!(sent(&f).contains(&Request::SetQueueOrder {
+    assert!(sent(&f).contains(&Request::Queues(QueueReq::SetOrder {
         id: QueueId(1),
         ids: vec![ItemId(3), ItemId(1)]
-    }));
+    })));
     h.get_by_label("Remove from queue").click();
     h.run();
-    assert!(sent(&f).contains(&Request::MoveToQueue {
+    assert!(sent(&f).contains(&Request::Queues(QueueReq::MoveItems {
         ids: vec![ItemId(3)],
         to: None
-    }));
+    })));
     h.get_by_label("Settings").click();
     h.run();
     // "At once" is the first spin box on the page.
     h.query_all_by_label("Increase").next().unwrap().click();
     h.run();
     assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::UpdateQueue { id: QueueId(1), patch } if patch.max_parallel == Some(5))));
+        Request::Queues(QueueReq::Update { id: QueueId(1), patch }) if patch.max_parallel == Some(5))));
 }
 
 #[test]
@@ -1080,10 +1090,10 @@ fn custom_queues_can_be_deleted_after_confirming() {
     h.run();
     h.get_by_label("Delete queue...").click();
     h.run();
-    assert!(!sent(&f).contains(&Request::DeleteQueue { id: QueueId(7) }));
+    assert!(!sent(&f).contains(&Request::Queues(QueueReq::Delete { id: QueueId(7) })));
     h.get_by_label("Delete queue").click();
     h.run();
-    assert!(sent(&f).contains(&Request::DeleteQueue { id: QueueId(7) }));
+    assert!(sent(&f).contains(&Request::Queues(QueueReq::Delete { id: QueueId(7) })));
 }
 
 #[test]
@@ -1092,25 +1102,25 @@ fn options_apply_right_away() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
     h.run();
     assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::GetSetting { key } if key == "downloads.max_total")));
+        Request::Settings(SettingsReq::Get { key }) if key == "downloads.max_total")));
     h.query_all_by_label("Downloads").last().unwrap().click();
     h.run();
     // Connections, then downloads at once.
     h.query_all_by_label("Increase").nth(1).unwrap().click();
     h.run();
     assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::SetSetting { key, value } if key == "downloads.max_total" && value == &serde_json::json!(5))));
+        Request::Settings(SettingsReq::Set { key, value }) if key == "downloads.max_total" && value == &serde_json::json!(5))));
     h.get_by_label("Ask where to save before downloading")
         .click();
     h.run();
     assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::SetSetting { key, value } if key == "downloads.show_file_info" && value == &serde_json::json!(false))));
+        Request::Settings(SettingsReq::Set { key, value }) if key == "downloads.show_file_info" && value == &serde_json::json!(false))));
     h.get_by_label("Limits").click();
     h.run();
     h.get_by_label("Limit how much queues download").click();
     h.run();
     assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::SetSetting { key, value } if key == "quota"
+        Request::Settings(SettingsReq::Set { key, value }) if key == "quota"
             && value == &serde_json::json!({"limit_bytes": 1_000_000_000u64, "window_secs": 86_400}))));
     h.key_press(Key::Escape);
     h.run();
@@ -1128,7 +1138,7 @@ fn font_choice_is_saved() {
     h.get_by_label("Fira Sans").click();
     h.run();
     assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::SetSetting { key, value } if key == "ui.font" && value == &serde_json::json!("fira"))));
+        Request::Settings(SettingsReq::Set { key, value }) if key == "ui.font" && value == &serde_json::json!("fira"))));
 }
 
 #[test]
@@ -1142,16 +1152,16 @@ fn speed_limit_from_the_download_window() {
     h.run();
     h.get_by_label("1 MB/s").click();
     h.run();
-    assert!(sent(&f).contains(&Request::SetSpeedLimit {
+    assert!(sent(&f).contains(&Request::Items(ItemReq::SetSpeedLimit {
         id: ItemId(3),
         limit: Some(1_000_000)
-    }));
+    })));
     h.get_by_label("Limit this download to").click();
     h.run();
-    assert!(sent(&f).contains(&Request::SetSpeedLimit {
+    assert!(sent(&f).contains(&Request::Items(ItemReq::SetSpeedLimit {
         id: ItemId(3),
         limit: None
-    }));
+    })));
 }
 
 #[test]
@@ -1168,17 +1178,17 @@ fn new_address_replaces_the_link_and_resumes() {
     h.run();
     h.run();
     let sent = f.sent();
-    assert!(sent.contains(&Request::Update {
+    assert!(sent.contains(&Request::Items(ItemReq::Update {
         id: ItemId(2),
         patch: ItemPatch {
             url: Some("https://mirror.example.org/file.iso".into()),
             ..ItemPatch::default()
         },
-    }));
+    })));
     assert!(
-        sent.contains(&Request::Start {
+        sent.contains(&Request::Items(ItemReq::Start {
             ids: vec![ItemId(2)]
-        }),
+        })),
         "{sent:?}"
     );
 }
@@ -1203,13 +1213,13 @@ fn batch_checks_sizes_and_warns_when_the_folder_is_too_small() {
     let probes = f
         .sent()
         .iter()
-        .filter(|r| matches!(r, Request::Probe { .. }))
+        .filter(|r| matches!(r, Request::Items(ItemReq::Probe { .. })))
         .count();
     assert_eq!(probes, 8, "{:?}", f.sent());
     assert!(
         f.sent()
             .iter()
-            .any(|r| matches!(r, Request::FreeSpace { .. }))
+            .any(|r| matches!(r, Request::Settings(SettingsReq::FreeSpace { .. })))
     );
     // 8 files of 181 MB in a folder with 1 GB free.
     h.get_by_label_contains("Not enough space");
@@ -1246,14 +1256,14 @@ fn batch_action_is_set_for_the_new_downloads_in_list_order_before_they_start() {
     let adds: Vec<usize> = sent
         .iter()
         .enumerate()
-        .filter(|(_, r)| matches!(r, Request::Add(_)))
+        .filter(|(_, r)| matches!(r, Request::Items(ItemReq::Add(_))))
         .map(|(i, _)| i)
         .collect();
     assert_eq!(adds.len(), 2);
-    let Some((g, Request::SetGroupAction { ids, action })) = sent
+    let Some((g, Request::App(AppReq::SetGroupAction { ids, action }))) = sent
         .iter()
         .enumerate()
-        .find(|(_, r)| matches!(r, Request::SetGroupAction { .. }))
+        .find(|(_, r)| matches!(r, Request::App(AppReq::SetGroupAction { .. })))
     else {
         panic!("no batch action: {sent:?}")
     };
@@ -1272,6 +1282,6 @@ fn batch_action_is_set_for_the_new_downloads_in_list_order_before_they_start() {
     assert!(g > adds[1]);
     assert!(
         sent.iter()
-            .all(|r| !matches!(r, Request::Add(a) if a.start))
+            .all(|r| !matches!(r, Request::Items(ItemReq::Add(a)) if a.start))
     );
 }

@@ -26,12 +26,12 @@ one through this socket and hands over to it.
 | Crate | What it does |
 |-------|--------------|
 | `core` | The download engine: checking a link, splitting the file, connections, writing to disk, resume, speed limits. Pure Rust with no UI or database, so it can run on Android later. |
-| `catalog` | The download list, queues, categories, settings and the engine's journal, all in one SQLite file. |
+| `catalog` | The download list, queues, categories, settings and the engine's journal, all in one SQLite file, run on a thread of its own. |
 | `sched` | Schedules, queues, download limits over time, and "when done" actions. |
 | `platform` | Everything that differs between Linux, Windows and macOS: tray, notifications, sleep and shut down, network state, browser setup. |
 | `ipc` | The messages between the app and its clients. |
-| `host` | The `rdm` program itself. `HostCore` ties the engine, catalog and scheduler together. |
-| `gui` | The window, built with egui. It only talks to `HostCore` through the `ipc` types. |
+| `host` | The `rdm` program itself: the services that answer requests and tie the engine, catalog and scheduler together. |
+| `gui` | The window, built with egui. It only talks to the host through the `ipc` types. |
 | `cli` | `rdm-cli`. |
 | `nmh` | `rdm-nmh`, the browser helper. |
 | `testsrv` | A local test server for HTTP, HTTPS and FTP that can act like a bad server on purpose. |
@@ -142,6 +142,28 @@ answers with what to do. `engine/mod.rs` is the loop that does the work: it
 starts connections, waits for events and carries out the answers. So the rules
 are tested in `state/tests.rs` with simulated time, thousands of transfers in
 a second, and the loop is tested against testsrv.
+
+## The host
+
+Every client (the window, `rdm-cli`, the browser helper, a second launch)
+sends the host requests and listens to its events, all defined in `ipc`. A
+request belongs to one group, and its method name says which:
+`app.*`, `items.*`, `queues.*`, `browser.*` or `settings.*`. The first request
+of a client is `app.hello`, which checks that both sides speak the same
+protocol version.
+
+`host/src/host.rs` hands each request to the service of its group. Each
+service is a module that keeps its own state and its own background tasks:
+`app` (the snapshot, "when done" actions, quitting), `items` (adding,
+starting, pausing, editing, progress), `queues` (queue runs and the
+scheduler), `browser` (downloads taken from the browser, browser setup) and
+`settings`. They share one `Ctx` with the download manager, the configuration,
+the event stream and the catalog.
+
+The catalog is SQLite, which blocks. It runs on its own thread, and the
+services send it work with `db.call(|c| ...)` and wait for the answer without
+blocking the async tasks. One call can do several reads and writes, so a
+request usually needs only one or two.
 
 ## The window
 

@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use rdm_ipc::api::BrowserReq;
 use rdm_ipc::api::{Capture, LinkBatch, Reply, Request};
 use serde_json::{Value, json};
 
@@ -120,7 +121,7 @@ fn answer(msg: &Value, call: &mut dyn FnMut(&Request) -> Result<Reply, String>) 
                 Ok(c) => c,
                 Err(e) => return json!({ "error": format!("bad capture message: {e}") }),
             };
-            match call(&Request::Capture(c)) {
+            match call(&Request::Browser(BrowserReq::Capture(c))) {
                 Ok(Reply::Captured(taken)) => json!({ "taken": taken }),
                 Ok(other) => json!({ "error": format!("unexpected reply: {other:?}") }),
                 Err(e) => json!({ "error": e }),
@@ -131,7 +132,7 @@ fn answer(msg: &Value, call: &mut dyn FnMut(&Request) -> Result<Reply, String>) 
                 Ok(b) => b,
                 Err(e) => return json!({ "error": format!("bad links message: {e}") }),
             };
-            match call(&Request::CaptureLinks(b)) {
+            match call(&Request::Browser(BrowserReq::CaptureLinks(b))) {
                 Ok(Reply::Captured(taken)) => json!({ "taken": taken }),
                 Ok(other) => json!({ "error": format!("unexpected reply: {other:?}") }),
                 Err(e) => json!({ "error": e }),
@@ -206,7 +207,7 @@ mod tests {
         };
         assert_eq!(answer(&msg, &mut fake), json!({"taken": true}));
         match seen {
-            Some(Request::Capture(c)) => {
+            Some(Request::Browser(BrowserReq::Capture(c))) => {
                 assert_eq!(c.cookies.as_deref(), Some("s=1"));
                 assert_eq!(c.referer.as_deref(), Some("https://h/page"));
                 assert_eq!(c.size, Some(5));
@@ -239,7 +240,7 @@ mod tests {
         };
         assert_eq!(answer(&msg, &mut fake), json!({"taken": true}));
         match seen {
-            Some(Request::CaptureLinks(b)) => {
+            Some(Request::Browser(BrowserReq::CaptureLinks(b))) => {
                 assert_eq!(b.page.as_deref(), Some("https://h/list"));
                 assert_eq!(b.links.len(), 2);
                 assert_eq!(b.links[0].cookies.as_deref(), Some("s=1"));

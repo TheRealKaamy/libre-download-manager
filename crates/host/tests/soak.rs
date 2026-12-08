@@ -26,6 +26,7 @@ use rdm_host::{Host, HostConfig};
 use rdm_ipc::api::{
     AddOutcome, AddRequest, Event, GlobalLimit, ItemId, ItemStatus, Reply, Request,
 };
+use rdm_ipc::api::{AppReq, ItemReq, SettingsReq};
 use rdm_testsrv::{Faults, Script, TestServer, content};
 use sha2::{Digest, Sha256};
 
@@ -92,7 +93,7 @@ fn part_files(dir: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-async fn call(h: &Arc<Host>, r: Request) -> Reply {
+async fn call(h: &Arc<Host>, r: impl Into<Request>) -> Reply {
     h.handle(r).await.unwrap()
 }
 
@@ -174,8 +175,10 @@ async fn soak() {
                 ..Policy::default()
             },
         ),
-    );
-    h.set_online(true);
+    )
+    .await
+    .unwrap();
+    h.set_online(true).await;
     let mut rx = h.subscribe();
 
     let mut live: HashMap<ItemId, Live> = HashMap::new();
@@ -203,11 +206,11 @@ async fn soak() {
             let url = srv.url(&format!("/file/{name}?size={size}&seed={seed}&{q}"));
             let id = match call(
                 &h,
-                Request::Add(AddRequest {
+                Request::Items(ItemReq::Add(AddRequest {
                     url,
                     start: true,
                     ..AddRequest::default()
-                }),
+                })),
             )
             .await
             {
@@ -243,7 +246,8 @@ async fn soak() {
                 }
                 Event::Finished { id, .. } => {
                     let Some(l) = live.remove(&id) else { continue };
-                    let Reply::Snapshot(snap) = call(&h, Request::List).await else {
+                    let Reply::Snapshot(snap) = call(&h, Request::App(AppReq::Snapshot)).await
+                    else {
                         panic!("list")
                     };
                     let Some(v) = snap.items.into_iter().find(|i| i.id == id) else {
@@ -266,10 +270,10 @@ async fn soak() {
                     }
                     call(
                         &h,
-                        Request::Remove {
+                        Request::Items(ItemReq::Remove {
                             ids: vec![id],
                             delete_files: false,
-                        },
+                        }),
                     )
                     .await;
                     srv.forget(&l.name);
@@ -304,7 +308,7 @@ async fn soak() {
         }
         if online_again.is_some_and(|t| t <= now) {
             online_again = None;
-            h.set_online(true);
+            h.set_online(true).await;
         }
 
         // Chaos, about once a second.
@@ -317,10 +321,10 @@ async fn soak() {
             match rng.below(100) {
                 0..40 => {
                     if let Some(id) = pick {
-                        call(&h, Request::Pause { ids: vec![id] }).await;
+                        call(&h, Request::Items(ItemReq::Pause { ids: vec![id] })).await;
                         pending.push((
                             now + Duration::from_millis(200 + rng.below(2000)),
-                            Request::Start { ids: vec![id] },
+                            Request::Items(ItemReq::Start { ids: vec![id] }),
                         ));
                         tally.pauses += 1;
                     }
@@ -332,22 +336,22 @@ async fn soak() {
                         }
                         call(
                             &h,
-                            Request::Remove {
+                            Request::Items(ItemReq::Remove {
                                 ids: vec![id],
                                 delete_files: false,
-                            },
+                            }),
                         )
                         .await;
                         tally.removed_mid_way += 1;
                     }
                 }
                 50..58 => {
-                    h.set_online(false);
+                    h.set_online(false).await;
                     online_again = Some(now + Duration::from_millis(500 + rng.below(4000)));
                     tally.offline += 1;
                 }
                 58..64 => {
-                    h.woke();
+                    h.woke().await;
                     online_again = Some(now + Duration::from_millis(200 + rng.below(1500)));
                     tally.wakes += 1;
                 }
@@ -360,10 +364,10 @@ async fn soak() {
                     };
                     call(
                         &h,
-                        Request::SetSetting {
+                        Request::Settings(SettingsReq::Set {
                             key: rdm_ipc::api::GLOBAL_LIMIT_KEY.into(),
                             value: serde_json::to_value(limit).unwrap(),
-                        },
+                        }),
                     )
                     .await;
                     tally.limit_toggles += 1;
@@ -377,7 +381,7 @@ async fn soak() {
         let held: Vec<ItemId> = pending
             .iter()
             .filter_map(|(_, r)| match r {
-                Request::Start { ids } => ids.first().copied(),
+                Request::Items(ItemReq::Start { ids }) => ids.first().copied(),
                 _ => None,
             })
             .collect();
@@ -411,8 +415,8 @@ async fn soak() {
     }
 
     // Wind down: everything paused, nothing left running.
-    h.set_online(true);
-    call(&h, Request::PauseAll).await;
+    h.set_online(true).await;
+    call(&h, Request::Items(ItemReq::PauseAll)).await;
     for _ in 0..100 {
         if h.manager().handles().is_empty() {
             break;
@@ -424,10 +428,10 @@ async fn soak() {
     if !left.is_empty() {
         call(
             &h,
-            Request::Remove {
+            Request::Items(ItemReq::Remove {
                 ids: left,
                 delete_files: false,
-            },
+            }),
         )
         .await;
     }

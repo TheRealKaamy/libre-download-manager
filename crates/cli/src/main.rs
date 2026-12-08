@@ -720,7 +720,8 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
                 max_parallel: parallel,
                 ..rdm_sched::service::RunOptions::default()
             };
-            let s = rdm_sched::service::run_queue(c, &queue, opts, srx).await?;
+            let db = rdm_catalog::Db::start(c)?;
+            let s = rdm_sched::service::run_queue(db, &queue, opts, srx).await?;
             eprintln!(
                 "completed {}, unchanged {}, failed {}{}",
                 s.completed.len(),

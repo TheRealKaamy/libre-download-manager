@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::Context;
 use rdm_host::desktop::{self, UiMsg};
 use rdm_host::{Host, HostConfig, LocalClient, instance};
+use rdm_ipc::api::{AppReq, QueueReq};
 use rdm_ipc::api::{Reply, Request};
 
 struct Args {
@@ -91,7 +92,6 @@ fn log_target(state_dir: &std::path::Path) -> Option<std::fs::File> {
     std::fs::File::create(state_dir.join("rdm.log")).ok()
 }
 
-#[expect(clippy::too_many_lines, reason = "split in pass 3 (host services)")]
 fn main() -> anyhow::Result<()> {
     let a = args()?;
     let state_dir = a
@@ -108,10 +108,49 @@ fn main() -> anyhow::Result<()> {
         instance::Claim::Host(lock) => lock,
         instance::Claim::Taken => return forward(&a, &state_dir),
     };
+    let log_file = init_logging(&state_dir);
+    let db = state_dir.join("catalog.db");
+    let catalog = Arc::new(
+        rdm_catalog::Catalog::open(&db).with_context(|| format!("opening {}", db.display()))?,
+    );
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("rdm-host")
+        .build()?;
+    let awake = Arc::new(Awake::default());
+    let cfg = host_config(&a, &state_dir, log_file, &awake);
+    let host = rt
+        .block_on(Host::start(catalog, cfg))
+        .context("starting the catalog thread")?;
+    if let Some(name) = &a.start_queue {
+        rt.block_on(start_queue_named(&host, name))?;
+    }
+    spawn_background(&rt, &host, &state_dir, awake);
 
+    if a.headless {
+        rt.block_on(async {
+            quit_signal(&host).await;
+            host.shutdown().await;
+        });
+        return Ok(());
+    }
+    // Ctrl-C / SIGTERM / a client's Quit: pause everything (commits the journal),
+    // which also tells the GUI to close.
+    let h2 = host.clone();
+    rt.spawn(async move {
+        quit_signal(&h2).await;
+        h2.shutdown().await;
+    });
+    let result = run_desktop(&a, &rt, &host);
+    rt.block_on(host.shutdown());
+    result
+}
+
+/// Logs to stderr or to `rdm.log` (see [`log_target`]); returns the log file.
+fn init_logging(state_dir: &std::path::Path) -> Option<PathBuf> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,wgpu=warn,naga=warn,eframe=warn".into());
-    let log = log_target(&state_dir);
+    let log = log_target(state_dir);
     let log_file = log.is_some().then(|| state_dir.join("rdm.log"));
     match log {
         Some(f) => tracing_subscriber::fmt()
@@ -124,48 +163,53 @@ fn main() -> anyhow::Result<()> {
             .with_writer(std::io::stderr)
             .init(),
     }
-    let db = state_dir.join("catalog.db");
-    let catalog = Arc::new(
-        rdm_catalog::Catalog::open(&db).with_context(|| format!("opening {}", db.display()))?,
-    );
+    log_file
+}
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .thread_name("rdm-host")
-        .build()?;
-    let awake = Arc::new(Awake::default());
-    let host = {
-        let _g = rt.enter();
-        let aw = awake.clone();
-        Host::start(
-            catalog,
-            HostConfig {
-                // A headless host has nobody to cancel a countdown: no power actions.
-                power: (!a.headless)
-                    .then(|| -> rdm_host::PowerFn { Arc::new(move |w| aw.around(|| power(w))) }),
-                interactive: !a.headless,
-                browser: rdm_host::browsers::BrowserPaths::find(state_dir.join("browser")),
-                // "When this batch finishes".
-                group: (!a.headless).then(|| -> rdm_host::GroupFn { Arc::new(group_action) }),
-                state_dir: Some(state_dir.clone()),
-                log_file,
-                ..HostConfig::new(
-                    rdm_platform::paths::download_dir(),
-                    rdm_core::download::Policy::default(),
-                )
-            },
+fn host_config(
+    a: &Args,
+    state_dir: &std::path::Path,
+    log_file: Option<PathBuf>,
+    awake: &Arc<Awake>,
+) -> HostConfig {
+    let aw = awake.clone();
+    HostConfig {
+        // A headless host has nobody to cancel a countdown: no power actions.
+        power: (!a.headless)
+            .then(|| -> rdm_host::PowerFn { Arc::new(move |w| aw.around(|| power(w))) }),
+        interactive: !a.headless,
+        browser: rdm_host::browsers::BrowserPaths::find(state_dir.join("browser")),
+        // "When this batch finishes".
+        group: (!a.headless).then(|| -> rdm_host::GroupFn { Arc::new(group_action) }),
+        state_dir: Some(state_dir.to_path_buf()),
+        log_file,
+        ..HostConfig::new(
+            rdm_platform::paths::download_dir(),
+            rdm_core::download::Policy::default(),
         )
-    };
-
-    if let Some(name) = &a.start_queue {
-        let q = host
-            .catalog()
-            .queue_by_name(name)?
-            .with_context(|| format!("no queue named {name:?}"))?;
-        rt.block_on(host.handle(Request::StartQueue { id: q.id }))
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
     }
+}
 
+async fn start_queue_named(host: &Arc<Host>, name: &str) -> anyhow::Result<()> {
+    let n = name.to_string();
+    let q = host
+        .db()
+        .call(move |c| c.queue_by_name(&n))
+        .await?
+        .with_context(|| format!("no queue named {name:?}"))?;
+    host.handle(QueueReq::Start { id: q.id })
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(())
+}
+
+/// The tasks that run beside the host for the life of the process.
+fn spawn_background(
+    rt: &tokio::runtime::Runtime,
+    host: &Arc<Host>,
+    state_dir: &std::path::Path,
+    awake: Arc<Awake>,
+) {
     // Starting at sign-in keeps pointing at this program if rdm moved or updated.
     if let Ok(exe) = std::env::current_exe() {
         rt.spawn_blocking(move || {
@@ -185,51 +229,33 @@ fn main() -> anyhow::Result<()> {
     // Waking from sleep: restart what ran on fresh connections.
     rt.spawn(rdm_host::net::watch_sleep(host.clone()));
     // The global speed limit follows its hours: check at every minute.
-    {
-        let h = host.clone();
-        rt.spawn(async move {
-            loop {
-                h.apply_global_limit();
-                let second = u64::try_from(jiff::Zoned::now().second()).unwrap_or(0);
-                let s = 60 - second.min(59);
-                tokio::time::sleep(std::time::Duration::from_secs(s)).await;
-            }
-        });
-    }
-    {
-        let (h, dir) = (host.clone(), state_dir.clone());
-        rt.spawn(async move {
-            if let Err(e) = instance::serve(h, dir).await {
-                tracing::warn!(%e, "local socket unavailable: a second launch can't reach this one");
-            }
-        });
-    }
-
-    if a.headless {
-        rt.block_on(async {
-            quit_signal(&host).await;
-            host.shutdown().await;
-        });
-        return Ok(());
-    }
-
-    // Ctrl-C / SIGTERM / a client's Quit: pause everything (commits the journal),
-    // which also tells the GUI to close.
-    let h2 = host.clone();
+    let h = host.clone();
     rt.spawn(async move {
-        quit_signal(&h2).await;
-        h2.shutdown().await;
+        loop {
+            h.apply_global_limit().await;
+            let second = u64::try_from(jiff::Zoned::now().second()).unwrap_or(0);
+            let s = 60 - second.min(59);
+            tokio::time::sleep(std::time::Duration::from_secs(s)).await;
+        }
     });
+    let (h, dir) = (host.clone(), state_dir.to_path_buf());
+    rt.spawn(async move {
+        if let Err(e) = instance::serve(h, dir).await {
+            tracing::warn!(%e, "local socket unavailable: a second launch can't reach this one");
+        }
+    });
+}
 
+/// The tray, the clipboard watch, and GUI sessions: closing the main window
+/// ends one; with a tray the host keeps running until something asks for a
+/// window again.
+fn run_desktop(a: &Args, rt: &tokio::runtime::Runtime, host: &Arc<Host>) -> anyhow::Result<()> {
     let gui_open = Arc::new(AtomicBool::new(false));
     let (ui_tx, ui_rx) = std::sync::mpsc::channel();
     rt.spawn(desktop::relay(host.clone(), gui_open.clone(), ui_tx));
     // Copying a link to a file offers to download it.
-    rdm_host::clip::watch(host.clone());
+    rdm_host::clip::watch(host.clone(), rt.handle().clone());
     let tray = rt.block_on(desktop::start_tray(host.clone()));
-
-    // GUI sessions: closing the main window ends one; with a tray the host keeps
-    // running until something asks for a window again.
     let mut next = if a.minimized && a.url.is_none() && tray.is_some() {
         ui_rx.recv().unwrap_or(UiMsg::Quit)
     } else {
@@ -240,7 +266,6 @@ fn main() -> anyhow::Result<()> {
         }
     };
     let mut told_tray = false;
-    let mut result = Ok(());
     while let UiMsg::Show {
         add_url,
         batch,
@@ -263,10 +288,7 @@ fn main() -> anyhow::Result<()> {
         gui_open.store(false, Ordering::SeqCst);
         // The window and its graphics driver freed a lot: hand it back.
         rdm_platform::memory::give_back();
-        if let Err(e) = r {
-            result = Err(anyhow::anyhow!("{e}"));
-            break;
-        }
+        r.map_err(|e| anyhow::anyhow!("{e}"))?;
         if host.is_quitting() || tray.is_none() {
             break;
         }
@@ -280,8 +302,7 @@ fn main() -> anyhow::Result<()> {
         }
         next = ui_rx.recv().unwrap_or(UiMsg::Quit);
     }
-    rt.block_on(host.shutdown());
-    result
+    Ok(())
 }
 
 /// Another rdm runs for this state folder: ask it to show its window (and start
@@ -294,7 +315,7 @@ fn forward(a: &Args, state_dir: &std::path::Path) -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))
     };
     if let Some(name) = &a.start_queue {
-        let Reply::Snapshot(s) = call(Request::List)? else {
+        let Reply::Snapshot(s) = call(AppReq::Snapshot.into())? else {
             anyhow::bail!("unexpected reply from the running rdm");
         };
         let q = s
@@ -302,7 +323,7 @@ fn forward(a: &Args, state_dir: &std::path::Path) -> anyhow::Result<()> {
             .iter()
             .find(|q| &q.name == name)
             .with_context(|| format!("no queue named {name:?}"))?;
-        call(Request::StartQueue { id: q.id })?;
+        call(QueueReq::Start { id: q.id }.into())?;
     }
     if a.headless {
         eprintln!("rdm is already running");
@@ -313,11 +334,14 @@ fn forward(a: &Args, state_dir: &std::path::Path) -> anyhow::Result<()> {
     if a.minimized && a.url.is_none() {
         return Ok(());
     }
-    call(Request::ShowUi {
-        add_url: a.url.clone(),
-        batch: false,
-        quit: false,
-    })?;
+    call(
+        AppReq::ShowUi {
+            add_url: a.url.clone(),
+            batch: false,
+            quit: false,
+        }
+        .into(),
+    )?;
     Ok(())
 }
 
@@ -359,12 +383,7 @@ async fn keep_awake(host: Arc<Host>, awake: Arc<Awake>) {
     let mut act = host.activity();
     loop {
         let busy = *act.borrow_and_update();
-        let on = host
-            .catalog()
-            .setting::<bool>(KEEP_AWAKE_KEY)
-            .ok()
-            .flatten()
-            .unwrap_or(true);
+        let on = host.setting::<bool>(KEEP_AWAKE_KEY).await.unwrap_or(true);
         let aw = awake.clone();
         let _ = tokio::task::spawn_blocking(move || aw.set(busy && on)).await;
         if act.changed().await.is_err() {

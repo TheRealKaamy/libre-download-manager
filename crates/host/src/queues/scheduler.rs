@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Zoned;
+use rdm_catalog::Catalog;
 use rdm_ipc::api::QueueId;
 use rdm_model::schedule::Schedule;
 use tracing::{info, warn};
@@ -127,24 +128,25 @@ pub fn check(
 }
 
 /// The scheduler task.
-pub async fn run(host: Arc<Host>) {
+pub(crate) async fn run(host: Arc<Host>) {
     loop {
-        let queues: Vec<(QueueId, Option<String>, bool)> = match host.catalog().queues() {
-            Ok(rows) => rows
-                .into_iter()
-                .map(|q| {
-                    let running = host.is_queue_running(q.id);
-                    (q.id, q.schedule_json, running)
-                })
-                .collect(),
-            Err(e) => {
-                warn!(%e, "scheduler: reading queues");
-                Vec::new()
-            }
-        };
+        let queues: Vec<(QueueId, Option<String>, bool)> =
+            match host.ctx.call(Catalog::queues).await {
+                Ok(rows) => rows
+                    .into_iter()
+                    .map(|q| {
+                        let running = host.is_queue_running(q.id);
+                        (q.id, q.schedule_json, running)
+                    })
+                    .collect(),
+                Err(e) => {
+                    warn!(%e, "scheduler: reading queues");
+                    Vec::new()
+                }
+            };
         let now = Zoned::now();
         let (fire, sleep) = {
-            let Ok(mut t) = host.timers.lock() else {
+            let Ok(mut t) = host.queues.timers.lock() else {
                 return;
             };
             check(&mut t, &queues, &now)
@@ -159,15 +161,15 @@ pub async fn run(host: Arc<Host>) {
                 continue;
             }
             info!(queue = %id, sync = window_start.is_some(), "scheduled start");
-            if let Err(e) = host.start_queue_at(id, window_start) {
+            if let Err(e) = host.start_queue_at(id, window_start).await {
                 warn!(queue = %id, %e, "scheduled start failed");
             }
         }
         // Views carry the next start time: refresh them after re-arming.
-        host.emit_queues_if_next_changed();
+        host.emit_queues_if_next_changed().await;
         tokio::select! {
             () = tokio::time::sleep(sleep + Duration::from_millis(5)) => {}
-            () = host.sched_wake.notified() => {}
+            () = host.queues.wake.notified() => {}
         }
     }
 }

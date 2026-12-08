@@ -16,7 +16,7 @@ pub mod local;
 pub mod text;
 
 /// Bumped on any incompatible change to method names, params, or results.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Upper bound for one frame, matching the browser native-messaging limit.
 pub const MAX_FRAME_BYTES: u32 = 1024 * 1024;

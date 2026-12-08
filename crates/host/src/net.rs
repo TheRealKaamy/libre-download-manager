@@ -8,7 +8,7 @@
 //! starts wait for the network.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rdm_ipc::api::{Event, ItemId, NoticeLevel, QueueId};
@@ -17,7 +17,10 @@ use tracing::info;
 use crate::host::Host;
 
 #[derive(Debug, Default)]
-pub(crate) struct Net {
+pub(crate) struct Net(Mutex<State>);
+
+#[derive(Debug, Default)]
+struct State {
     seen_online: bool,
     offline: bool,
     items: BTreeSet<ItemId>,
@@ -26,13 +29,13 @@ pub(crate) struct Net {
 
 impl Host {
     pub(crate) fn is_offline(&self) -> bool {
-        self.net.lock().is_ok_and(|n| n.offline)
+        self.net.0.lock().is_ok_and(|n| n.offline)
     }
 
     /// A scheduled queue start while offline: run it when the network is back.
     /// Returns true when the start was put off.
     pub(crate) fn defer_while_offline(&self, q: QueueId) -> bool {
-        let Ok(mut n) = self.net.lock() else {
+        let Ok(mut n) = self.net.0.lock() else {
             return false;
         };
         if n.offline {
@@ -42,9 +45,9 @@ impl Host {
     }
 
     /// The network watcher's verdict (true: there is a network).
-    pub fn set_online(self: &Arc<Self>, online: bool) {
+    pub async fn set_online(self: &Arc<Self>, online: bool) {
         let (items, queues) = {
-            let Ok(mut n) = self.net.lock() else {
+            let Ok(mut n) = self.net.0.lock() else {
                 return;
             };
             if online {
@@ -63,13 +66,13 @@ impl Host {
             }
         };
         if !online {
-            self.hold_running();
-            self.emit(Event::Network { online: false });
-            self.emit(Event::Notice {
-                level: NoticeLevel::Warning,
-                text: "No network. Downloads continue when it is back.".into(),
-                item: None,
-            });
+            self.hold_running().await;
+            self.ctx.emit(Event::Network { online: false });
+            self.ctx.notice(
+                NoticeLevel::Warning,
+                "No network. Downloads continue when it is back.".into(),
+                None,
+            );
             return;
         }
         info!(
@@ -77,12 +80,12 @@ impl Host {
             queues = queues.len(),
             "network is back; resuming"
         );
-        self.emit(Event::Network { online: true });
+        self.ctx.emit(Event::Network { online: true });
         for q in queues {
-            let _ = self.start_queue_at(q, None);
+            let _ = self.start_queue_at(q, None).await;
         }
         for id in items {
-            let _ = self.start_item(id);
+            let _ = self.start_item(id).await;
         }
     }
 
@@ -90,8 +93,8 @@ impl Host {
     /// stop what runs now and start exactly that again once there is a network
     /// ([`Host::set_online`]`(true)`, called by [`after_wake`]). Better than letting
     /// each download wait out a read timeout and spend its retries.
-    pub fn woke(self: &Arc<Self>) {
-        let first = match self.net.lock() {
+    pub async fn woke(self: &Arc<Self>) {
+        let first = match self.net.0.lock() {
             Ok(mut n) => {
                 let first = !n.offline;
                 n.offline = true;
@@ -101,15 +104,15 @@ impl Host {
         };
         info!("woke from sleep; restarting what ran");
         if first {
-            self.hold_running();
+            self.hold_running().await;
         }
     }
 
     /// Stop queue runs and the downloads started by hand, and remember them for
     /// when the network is back.
-    fn hold_running(&self) {
+    async fn hold_running(&self) {
         let running_queues: Vec<QueueId> = self.running_queues();
-        let in_queue_runs = self.items_in_runs(&running_queues);
+        let in_queue_runs = self.items_in_runs(&running_queues).await;
         let manual: Vec<ItemId> = self
             .manager()
             .handles()
@@ -122,7 +125,7 @@ impl Host {
             queues = running_queues.len(),
             "no network; pausing"
         );
-        if let Ok(mut n) = self.net.lock() {
+        if let Ok(mut n) = self.net.0.lock() {
             n.items.extend(manual.iter().copied());
             n.queues.extend(running_queues.iter().copied());
         }
@@ -154,7 +157,7 @@ pub async fn watch_sleep(host: Arc<Host>) {
         last = now;
         if slept(tick, wall) {
             info!(secs = wall.as_secs(), "the computer slept");
-            host.woke();
+            host.woke().await;
             after_wake(&host, rdm_platform::net::has_default_route).await;
             last = std::time::SystemTime::now();
         }
@@ -168,7 +171,7 @@ pub async fn after_wake(host: &Arc<Host>, probe: fn() -> Option<bool>) {
     // Up to 10 minutes; the network watcher resumes later ones by itself.
     for _ in 0..300 {
         if probe() != Some(false) {
-            host.set_online(true);
+            host.set_online(true).await;
             return;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -184,12 +187,12 @@ pub async fn watch(host: Arc<Host>) {
             None => return,
             Some(true) => {
                 misses = 0;
-                host.set_online(true);
+                host.set_online(true).await;
             }
             Some(false) => {
                 misses += 1;
                 if misses >= 2 {
-                    host.set_online(false);
+                    host.set_online(false).await;
                 }
             }
         }

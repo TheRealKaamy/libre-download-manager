@@ -49,7 +49,7 @@ async fn global_cap_holds_back_the_second_download() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("cap");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(c.clone(), 1);
+    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 1).await;
     // ~0.5 s each at 1 MB/s.
     let a = item(&c, srv.url("/file/a.bin?size=512KiB&rate=1MB"), &dir);
     let b = item(&c, srv.url("/file/b.bin?size=64KiB"), &dir);
@@ -82,7 +82,7 @@ async fn second_start_joins_the_running_download() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("join");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(c.clone(), 4);
+    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 4).await;
     let a = item(&c, srv.url("/file/j.bin?size=512KiB&rate=2MB"), &dir);
     let mut events = m.subscribe();
     let h1 = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
@@ -108,7 +108,7 @@ async fn stop_while_waiting_for_a_slot_pauses() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("wait");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(c.clone(), 1);
+    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 1).await;
     let a = item(&c, srv.url("/file/w1.bin?size=1MiB&rate=1MB"), &dir);
     let b = item(&c, srv.url("/file/w2.bin?size=64KiB"), &dir);
     let ha = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
@@ -133,7 +133,7 @@ async fn queue_respects_shared_cap() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("queue");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(c.clone(), 1);
+    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 1).await;
     let main = c.queue_by_name("main").unwrap().unwrap();
     let mut q = main.clone();
     q.max_parallel = 3;
@@ -155,7 +155,7 @@ async fn queue_respects_shared_cap() {
         manager: Some(m.clone()),
         ..RunOptions::default()
     };
-    let run = tokio::spawn(run_queue(c.clone(), "main", opts, rx));
+    let run = tokio::spawn(run_queue(m.db().clone(), "main", opts, rx));
     // Never more than one active at a time.
     let mut active = 0i32;
     let mut peak = 0i32;
@@ -187,7 +187,7 @@ async fn start_while_pausing_runs_again_afterwards() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("again");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(c.clone(), 4);
+    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 4).await;
     let a = item(&c, srv.url("/file/r.bin?size=1MiB&rate=1MB"), &dir);
     let h1 = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
     within(h1.progress.clone().wait_for(|v| v.received > 0))
@@ -222,7 +222,7 @@ async fn pausing_a_waiting_rerun_never_runs_twice() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("twice");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(c.clone(), 4);
+    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 4).await;
     let a = item(&c, srv.url("/file/t.bin?size=1MiB&rate=1MB"), &dir);
     let h1 = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
     within(h1.progress.clone().wait_for(|v| v.received > 0))
@@ -253,7 +253,7 @@ async fn status_is_recorded_before_the_end_is_announced() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("order");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(c.clone(), 4);
+    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 4).await;
     // A queue's run too: listeners read the catalog as soon as they hear of the end.
     let a = item(&c, srv.url("/file/o.bin?size=1MiB&rate=1MB"), &dir);
     let mut events = m.subscribe();

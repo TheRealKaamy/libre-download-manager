@@ -9,8 +9,9 @@ use egui::{Key, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use rdm_ipc::api::{
     BROWSER_CAPTURE_KEY, BROWSER_SKIP_SITES_KEY, BROWSER_TYPES_DEFAULT, BROWSER_TYPES_KEY,
-    BrowserSetup, BrowserView, CategoryView, Request,
+    BrowserSetup, BrowserView, CategoryView,
 };
+use rdm_ipc::api::{BrowserReq, QueueReq, SettingsReq};
 use rdm_model::num;
 
 use crate::app::{
@@ -291,11 +292,11 @@ impl RdmApp {
             .map(|i| i.default_dir.clone())
             .unwrap_or_default();
         self.options_win = Some(OptionsWin::new(dir, &self.store.categories));
-        self.request(Request::Browsers, Pending::Browsers);
-        self.request(Request::Autostart, Pending::Autostart);
+        self.request(BrowserReq::List, Pending::Browsers);
+        self.request(SettingsReq::Autostart, Pending::Autostart);
         for key in LOADED_KEYS {
             self.request(
-                Request::GetSetting { key: key.into() },
+                SettingsReq::Get { key: key.into() },
                 Pending::OptionValue(key),
             );
         }
@@ -303,7 +304,7 @@ impl RdmApp {
 
     fn set(&mut self, key: &'static str, value: serde_json::Value) {
         self.request(
-            Request::SetSetting {
+            SettingsReq::Set {
                 key: key.into(),
                 value,
             },
@@ -467,7 +468,7 @@ impl RdmApp {
                 if let Some(o) = self.options_win.as_mut() {
                     o.autostart = Some(on);
                 }
-                self.request(Request::SetAutostart { on }, Pending::AutostartSet(on));
+                self.request(SettingsReq::SetAutostart { on }, Pending::AutostartSet(on));
             }
         }
     }
@@ -758,7 +759,7 @@ impl RdmApp {
                 continue;
             }
             self.request(
-                Request::SetCategory(c),
+                QueueReq::SetCategory(c),
                 Pending::Other("Couldn't save the category"),
             );
         }
@@ -867,7 +868,7 @@ impl RdmApp {
             o.setting_up = Some(id.clone());
             o.setup_error = None;
             o.setup = None;
-            self.request(Request::SetupBrowser { id }, Pending::BrowserSetup);
+            self.request(BrowserReq::Setup { id }, Pending::BrowserSetup);
         }
         for (k, v) in save {
             self.set(k, v);

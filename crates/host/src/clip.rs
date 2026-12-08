@@ -16,50 +16,46 @@ use crate::host::Host;
 
 impl Host {
     /// The links in `text` worth offering, or none.
-    pub fn clipboard_offer(&self, text: &str) -> Vec<String> {
-        let on = self
-            .catalog()
-            .setting::<bool>(CLIPBOARD_WATCH_KEY)
-            .ok()
-            .flatten()
-            .unwrap_or(true);
-        if !on || text.len() > 1 << 20 {
+    pub async fn clipboard_offer(&self, text: &str) -> Vec<String> {
+        let on = self.ctx.setting::<bool>(CLIPBOARD_WATCH_KEY).await;
+        if !on.unwrap_or(true) || text.len() > 1 << 20 {
             return Vec::new();
         }
         let links = links_in(text);
         if links.is_empty() {
             return links;
         }
-        let exts: HashSet<String> = self
-            .catalog()
-            .categories()
-            .unwrap_or_default()
-            .into_iter()
-            .flat_map(|c| c.extensions)
-            .map(|e| e.to_ascii_lowercase())
-            .collect();
-        let known: HashSet<String> = self
-            .catalog()
-            .items()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|i| i.url)
-            .collect();
+        let known = self
+            .ctx
+            .call(|c| {
+                let exts: HashSet<String> = c
+                    .categories()?
+                    .into_iter()
+                    .flat_map(|c| c.extensions)
+                    .map(|e| e.to_ascii_lowercase())
+                    .collect();
+                let urls: HashSet<String> = c.items()?.into_iter().map(|i| i.url).collect();
+                Ok((exts, urls))
+            })
+            .await;
+        let Ok((exts, urls)) = known else {
+            return Vec::new();
+        };
         links
             .into_iter()
-            .filter(|l| !known.contains(l))
+            .filter(|l| !urls.contains(l))
             .filter(|l| url_extension(l).is_some_and(|e| exts.contains(&e)))
             .collect()
     }
 
     /// The clipboard changed: open Add URL (one link) or the batch list (several).
-    pub fn clipboard_changed(&self, text: &str) {
-        let offer = self.clipboard_offer(text);
+    pub async fn clipboard_changed(&self, text: &str) {
+        let offer = self.clipboard_offer(text).await;
         if offer.is_empty() {
             return;
         }
         debug!(links = offer.len(), "download links copied");
-        self.emit(Event::ShowUi {
+        self.ctx.emit(Event::ShowUi {
             add_url: Some(offer.join("\n")),
             batch: false,
             quit: false,
@@ -67,13 +63,15 @@ impl Host {
     }
 }
 
-/// Watch the clipboard for the life of the host.
-pub fn watch(host: Arc<Host>) {
+/// Watch the clipboard for the life of the host. The platform calls back on a
+/// thread of its own; the work runs on `rt`.
+pub fn watch(host: Arc<Host>, rt: tokio::runtime::Handle) {
     rdm_platform::clipboard::watch(move |text| {
         if host.is_quitting() {
             return false;
         }
-        host.clipboard_changed(&text);
+        let h = host.clone();
+        rt.spawn(async move { h.clipboard_changed(&text).await });
         true
     });
 }

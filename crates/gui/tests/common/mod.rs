@@ -10,6 +10,7 @@ use rdm_ipc::api::{
     ErrorCode, Event, EventMsg, HostInfo, Incoming, ItemId, ItemStatus, ItemView, Phase, ProbeView,
     ProgressView, QueueId, QueueKind, QueueView, Reply, Request, Snapshot, Span,
 };
+use rdm_ipc::api::{AppReq, BrowserReq, ItemReq, QueueReq, SettingsReq};
 use rdm_model::num;
 use rdm_model::schedule::{Days, Schedule};
 
@@ -57,32 +58,35 @@ impl Fake {
 impl Client for Fake {
     fn send(&self, tag: u64, req: Request) {
         let result = match &req {
-            Request::TakeCaptures => Ok(Reply::Captures(std::mem::take(
+            Request::Browser(BrowserReq::Take) => Ok(Reply::Captures(std::mem::take(
                 &mut self.s.lock().unwrap().captures,
             ))),
-            Request::Browsers => Ok(Reply::Browsers(browsers())),
-            Request::Diagnostics => Ok(Reply::Diagnostics(rdm_ipc::api::DiagnosticsView {
-                version: "0.6.0".into(),
-                os: "linux".into(),
-                arch: "x86_64".into(),
-                uptime_secs: 7_500,
-                resident_bytes: Some(124_000_000),
-                private_bytes: Some(45_000_000),
-                threads: Some(25),
-                buffer_bytes: 12 << 20,
-                buffer_budget_bytes: 256 << 20,
-                running: 2,
-                state_dir: Some("/home/sam/.local/share/rdm".into()),
-                log_file: Some("/home/sam/.local/share/rdm/rdm.log".into()),
-            })),
-            Request::TakeLinkBatches => Ok(Reply::LinkBatches(std::mem::take(
+            Request::Browser(BrowserReq::List) => Ok(Reply::Browsers(browsers())),
+            Request::App(AppReq::Diagnostics) => {
+                Ok(Reply::Diagnostics(rdm_ipc::api::DiagnosticsView {
+                    version: "0.6.0".into(),
+                    os: "linux".into(),
+                    arch: "x86_64".into(),
+                    uptime_secs: 7_500,
+                    resident_bytes: Some(124_000_000),
+                    private_bytes: Some(45_000_000),
+                    threads: Some(25),
+                    buffer_bytes: 12 << 20,
+                    buffer_budget_bytes: 256 << 20,
+                    running: 2,
+                    state_dir: Some("/home/sam/.local/share/rdm".into()),
+                    log_file: Some("/home/sam/.local/share/rdm/rdm.log".into()),
+                }))
+            }
+            Request::Browser(BrowserReq::TakeLinks) => Ok(Reply::LinkBatches(std::mem::take(
                 &mut self.s.lock().unwrap().link_batches,
             ))),
-            Request::CreateQueue { .. } => Ok(Reply::QueueCreated(QueueId(77))),
-            Request::Autostart => Ok(Reply::Value(
-                serde_json::json!({"supported": true, "on": false}),
-            )),
-            Request::SetupBrowser { id } => {
+            Request::Queues(QueueReq::Create { .. }) => Ok(Reply::QueueCreated(QueueId(77))),
+            Request::Settings(SettingsReq::Autostart) => Ok(Reply::Autostart {
+                supported: true,
+                on: false,
+            }),
+            Request::Browser(BrowserReq::Setup { id }) => {
                 let b = browsers().into_iter().find(|b| &b.id == id).unwrap();
                 Ok(Reply::BrowserSetup(BrowserSetup {
                     browser: BrowserView {
@@ -95,14 +99,20 @@ impl Client for Fake {
                     page_opened: true,
                 }))
             }
-            Request::List => Ok(Reply::Snapshot(Box::new((*self.snap).clone()))),
-            Request::GetSetting { .. } => Ok(Reply::Value(serde_json::Value::Null)),
-            Request::FreeSpace { .. } => Ok(Reply::Value(serde_json::json!(1_000_000_000u64))),
-            Request::Probe { url, .. } if url.contains("offline") => Err(ApiError {
-                code: ErrorCode::Network,
-                message: "couldn't connect to the server".into(),
-            }),
-            Request::Probe { url, .. } => Ok(Reply::Probed(ProbeView {
+            Request::App(AppReq::Snapshot) => Ok(Reply::Snapshot(Box::new((*self.snap).clone()))),
+            Request::Settings(SettingsReq::Get { .. }) => {
+                Ok(Reply::Setting(serde_json::Value::Null))
+            }
+            Request::Settings(SettingsReq::FreeSpace { .. }) => {
+                Ok(Reply::FreeSpace(Some(1_000_000_000)))
+            }
+            Request::Items(ItemReq::Probe { url, .. }) if url.contains("offline") => {
+                Err(ApiError {
+                    code: ErrorCode::Network,
+                    message: "couldn't connect to the server".into(),
+                })
+            }
+            Request::Items(ItemReq::Probe { url, .. }) => Ok(Reply::Probed(ProbeView {
                 final_url: url.clone(),
                 file_name: url.rsplit('/').next().unwrap_or("download").to_string(),
                 size: Some(181_000_000),
@@ -116,13 +126,15 @@ impl Client for Fake {
                     .then(|| format!("sha-256:{}", "ab".repeat(32))),
                 checksum_source: url.contains("withsum").then_some(ChecksumSource::Server),
             })),
-            Request::Add(a) if a.url.contains("dup") && a.on_duplicate.is_none() => {
+            Request::Items(ItemReq::Add(a))
+                if a.url.contains("dup") && a.on_duplicate.is_none() =>
+            {
                 Ok(Reply::Added(AddOutcome::Duplicate {
                     existing: None,
                     path_exists: Some("/tmp/dup.bin".into()),
                 }))
             }
-            Request::Add(_) => Ok(Reply::Added(AddOutcome::Added(ItemId(
+            Request::Items(ItemReq::Add(_)) => Ok(Reply::Added(AddOutcome::Added(ItemId(
                 1000 + i64::try_from(self.s.lock().unwrap().sent.len()).unwrap(),
             )))),
             _ => Ok(Reply::Ok),

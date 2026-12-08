@@ -6,12 +6,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
-use rdm_ipc::api::{Event, NoticeLevel, Request};
+use rdm_ipc::api::{AppReq, Event, ItemReq, NoticeLevel, Request};
 use rdm_platform::tray::{Tray, TrayCmd, TrayState};
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
 
-use crate::after;
 use crate::host::Host;
 
 /// What the main thread (which runs GUI sessions) should do next.
@@ -80,13 +79,19 @@ pub async fn relay(host: Arc<Host>, gui_open: Arc<AtomicBool>, tx: mpsc::Sender<
                 }
                 let secs = (c.deadline_unix - jiff::Timestamp::now().as_second()).max(0);
                 notify(
-                    &format!("rdm will {} in {secs} s", after::describe(c.action)),
+                    &format!(
+                        "rdm will {} in {secs} s",
+                        crate::app::after::describe(c.action)
+                    ),
                     &format!("{}. Open rdm to cancel.", c.reason),
                 )
                 .await;
             }
             Event::Finished { id, .. } if !open => {
-                let name = host.item_name(id).unwrap_or_else(|| "A download".into());
+                let name = host
+                    .item_name(id)
+                    .await
+                    .unwrap_or_else(|| "A download".into());
                 notify("Download complete", &name).await;
             }
             Event::Notice { level, text, .. } if !open => match level {
@@ -99,30 +104,22 @@ pub async fn relay(host: Arc<Host>, gui_open: Arc<AtomicBool>, tx: mpsc::Sender<
 }
 
 fn on_tray(host: &Arc<Host>, cmd: TrayCmd) {
+    let show = |add_url: Option<String>, batch: bool, quit: bool| -> Request {
+        AppReq::ShowUi {
+            add_url,
+            batch,
+            quit,
+        }
+        .into()
+    };
     let req = match cmd {
-        TrayCmd::Open => Request::ShowUi {
-            add_url: None,
-            batch: false,
-            quit: false,
-        },
-        TrayCmd::AddUrl => Request::ShowUi {
-            add_url: Some(String::new()),
-            batch: false,
-            quit: false,
-        },
-        TrayCmd::AddMany => Request::ShowUi {
-            add_url: None,
-            batch: true,
-            quit: false,
-        },
-        TrayCmd::PauseAll => Request::PauseAll,
+        TrayCmd::Open => show(None, false, false),
+        TrayCmd::AddUrl => show(Some(String::new()), false, false),
+        TrayCmd::AddMany => show(None, true, false),
+        TrayCmd::PauseAll => ItemReq::PauseAll.into(),
         // Downloads running: the window asks first ("Quit rdm?").
-        TrayCmd::Quit if !host.manager().handles().is_empty() => Request::ShowUi {
-            add_url: None,
-            batch: false,
-            quit: true,
-        },
-        TrayCmd::Quit => Request::Quit,
+        TrayCmd::Quit if !host.manager().handles().is_empty() => show(None, false, true),
+        TrayCmd::Quit => AppReq::Quit.into(),
     };
     let h = host.clone();
     tokio::spawn(async move {

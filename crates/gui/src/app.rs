@@ -9,6 +9,7 @@ use rdm_ipc::api::{
     AddOutcome, AddRequest, ApiError, Client, DuplicateChoice, Event, Incoming, ItemId,
     NoticeLevel, QueueId, Reply, Request,
 };
+use rdm_ipc::api::{AppReq, BrowserReq, ItemReq, QueueReq, SettingsReq};
 use rdm_model::num;
 
 use crate::dialogs::{AddUrl, CompleteWin, Confirm, Duplicate, FileInfo, Properties, WindowMode};
@@ -323,9 +324,9 @@ impl RdmApp {
             columns_dirty: None,
             installed: false,
         };
-        app.request(Request::List, Pending::List);
-        app.request(Request::TakeCaptures, Pending::Captures);
-        app.request(Request::TakeLinkBatches, Pending::LinkBatches);
+        app.request(AppReq::Snapshot, Pending::List);
+        app.request(BrowserReq::Take, Pending::Captures);
+        app.request(BrowserReq::TakeLinks, Pending::LinkBatches);
         for key in [
             THEME_KEY,
             DENSITY_KEY,
@@ -337,10 +338,7 @@ impl RdmApp {
             URL_HISTORY_KEY,
             FONT_KEY,
         ] {
-            app.request(
-                Request::GetSetting { key: key.into() },
-                Pending::Setting(key),
-            );
+            app.request(SettingsReq::Get { key: key.into() }, Pending::Setting(key));
         }
         app.pending_theme = std::env::var("RDM_THEME")
             .ok()
@@ -377,7 +375,7 @@ impl RdmApp {
 
     pub(crate) fn save_value(&mut self, key: &'static str, value: serde_json::Value) {
         self.request(
-            Request::SetSetting {
+            SettingsReq::Set {
                 key: key.into(),
                 value,
             },
@@ -530,11 +528,11 @@ impl RdmApp {
             .any(|i| i.status == rdm_ipc::api::ItemStatus::Completed)
     }
 
-    pub(crate) fn request(&mut self, req: Request, what: Pending) {
+    pub(crate) fn request(&mut self, req: impl Into<Request>, what: Pending) {
         let tag = self.next_tag;
         self.next_tag += 1;
         self.pending.insert(tag, what);
-        self.client.send(tag, req);
+        self.client.send(tag, req.into());
     }
 
     pub(crate) fn notify(&mut self, level: NoticeLevel, text: impl Into<String>) {
@@ -588,8 +586,8 @@ impl RdmApp {
                                     egui::ViewportCommand::Focus,
                                 );
                             }
-                            self.request(Request::TakeCaptures, Pending::Captures);
-                            self.request(Request::TakeLinkBatches, Pending::LinkBatches);
+                            self.request(BrowserReq::Take, Pending::Captures);
+                            self.request(BrowserReq::TakeLinks, Pending::LinkBatches);
                         }
                         Event::Quitting => {
                             self.quit_confirmed = true;
@@ -622,7 +620,7 @@ impl RdmApp {
                         _ => {}
                     }
                     if self.store.apply(&e) {
-                        self.request(Request::List, Pending::List);
+                        self.request(AppReq::Snapshot, Pending::List);
                     }
                 }
                 Incoming::Reply { tag, result } => {
@@ -636,7 +634,7 @@ impl RdmApp {
     #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn on_reply(&mut self, what: Option<Pending>, result: Result<Reply, ApiError>) {
         match (what, result) {
-            (Some(Pending::Setting(key)), Ok(Reply::Value(raw))) => {
+            (Some(Pending::Setting(key)), Ok(Reply::Setting(raw))) => {
                 if key == ZOOM_KEY
                     && let Some(z) = raw.as_f64()
                 {
@@ -700,15 +698,9 @@ impl RdmApp {
                 self.batch_queue_made(Ok(id));
             }
             (Some(Pending::BatchQueue), Err(e)) => self.batch_queue_made(Err(e.message)),
-            (Some(Pending::Autostart), Ok(Reply::Value(v))) => {
+            (Some(Pending::Autostart), Ok(Reply::Autostart { supported, on })) => {
                 if let Some(o) = &mut self.options_win {
-                    let supported =
-                        v.get("supported").and_then(serde_json::Value::as_bool) == Some(true);
-                    o.autostart = supported.then(|| {
-                        v.get("on")
-                            .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(false)
-                    });
+                    o.autostart = supported.then_some(on);
                 }
             }
             (Some(Pending::AutostartSet(on)), Err(e)) => {
@@ -752,7 +744,7 @@ impl RdmApp {
             (Some(Pending::NewAddress(id)), Ok(_)) => {
                 self.new_address = None;
                 self.request(
-                    Request::Start { ids: vec![id] },
+                    ItemReq::Start { ids: vec![id] },
                     Pending::Other("Couldn't resume"),
                 );
             }
@@ -819,7 +811,7 @@ impl RdmApp {
             (Some(Pending::BatchFree(dir)), r) => {
                 if let Some(b) = self.batch.as_mut() {
                     let free = match r {
-                        Ok(Reply::Value(v)) => v.as_u64(),
+                        Ok(Reply::FreeSpace(free)) => free,
                         _ => None,
                     };
                     b.free.insert(dir, free);
@@ -837,7 +829,7 @@ impl RdmApp {
                 }
                 self.duplicate = None;
             }
-            (Some(Pending::OptionValue(key)), Ok(Reply::Value(v))) => {
+            (Some(Pending::OptionValue(key)), Ok(Reply::Setting(v))) => {
                 if let Some(o) = &mut self.options_win {
                     o.loaded(key, &v);
                 }
@@ -862,7 +854,7 @@ impl RdmApp {
                     None => self.notify(NoticeLevel::Error, format!("{what}: {}", e.message)),
                 }
                 // The form showed the change before the host refused it.
-                self.request(Request::List, Pending::List);
+                self.request(AppReq::Snapshot, Pending::List);
             }
             (Some(Pending::Other(what)), Err(e)) => {
                 self.notify(NoticeLevel::Error, format!("{what}: {}", e.message));
@@ -1096,16 +1088,16 @@ impl RdmApp {
                     .map(|(id, _)| id)
                     .collect();
                 if !ids.is_empty() {
-                    self.request(Request::Start { ids }, Pending::Other("Couldn't resume"));
+                    self.request(ItemReq::Start { ids }, Pending::Other("Couldn't resume"));
                 }
             }
             Action::Stop => {
                 let ids: Vec<ItemId> = self.sel.iter().copied().collect();
                 if !ids.is_empty() {
-                    self.request(Request::Pause { ids }, Pending::Other("Couldn't stop"));
+                    self.request(ItemReq::Pause { ids }, Pending::Other("Couldn't stop"));
                 }
             }
-            Action::StopAll => self.request(Request::PauseAll, Pending::Other("Couldn't stop")),
+            Action::StopAll => self.request(ItemReq::PauseAll, Pending::Other("Couldn't stop")),
             Action::Delete => {
                 if !self.sel.is_empty() {
                     let ids: Vec<ItemId> = self.sel.iter().copied().collect();
@@ -1118,15 +1110,15 @@ impl RdmApp {
                 }
             }
             Action::DeleteCompleted => self.request(
-                Request::RemoveCompleted,
+                ItemReq::RemoveCompleted,
                 Pending::Other("Couldn't remove finished downloads"),
             ),
             Action::StartQueue(id) => self.request(
-                Request::StartQueue { id },
+                QueueReq::Start { id },
                 Pending::Other("Couldn't start the queue"),
             ),
             Action::StopQueue(id) => self.request(
-                Request::StopQueue { id },
+                QueueReq::Stop { id },
                 Pending::Other("Couldn't stop the queue"),
             ),
             Action::Open(id) => {
@@ -1160,7 +1152,7 @@ impl RdmApp {
                 let ids: Vec<ItemId> = self.sel.iter().copied().collect();
                 if !ids.is_empty() {
                     self.request(
-                        Request::MoveToQueue { ids, to },
+                        QueueReq::MoveItems { ids, to },
                         Pending::Other("Couldn't move to the queue"),
                     );
                 }
@@ -1187,7 +1179,7 @@ impl RdmApp {
                     return;
                 }
                 self.quit_confirmed = true;
-                self.request(Request::Quit, Pending::Other("Couldn't quit"));
+                self.request(AppReq::Quit, Pending::Other("Couldn't quit"));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -1195,7 +1187,7 @@ impl RdmApp {
     }
 
     pub(crate) fn send_add(&mut self, req: AddRequest) {
-        self.request(Request::Add(req.clone()), Pending::Add(Box::new(req)));
+        self.request(ItemReq::Add(req.clone()), Pending::Add(Box::new(req)));
     }
 
     pub(crate) fn resolve_duplicate(&mut self, choice: Option<DuplicateChoice>) {

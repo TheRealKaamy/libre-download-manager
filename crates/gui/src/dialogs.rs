@@ -13,8 +13,9 @@ use std::sync::mpsc;
 use egui::{Key, RichText, Ui, Vec2, ViewportCommand, ViewportId, vec2};
 use egui_phosphor::regular as icon;
 use rdm_ipc::api::{
-    AddRequest, ChecksumSource, DuplicateChoice, ItemId, ItemPatch, ProbeView, QueueId, Request,
+    AddRequest, ChecksumSource, DuplicateChoice, ItemId, ItemPatch, ProbeView, QueueId,
 };
+use rdm_ipc::api::{AppReq, ItemReq, QueueReq};
 
 use crate::app::{Action, Pending, RdmApp};
 use crate::fmt;
@@ -682,7 +683,7 @@ impl RdmApp {
         let b = a.browser.clone().unwrap_or_default();
         if file_info {
             self.request(
-                Request::Probe {
+                ItemReq::Probe {
                     url,
                     referer,
                     cookies: b.cookies,
@@ -912,7 +913,7 @@ impl RdmApp {
             {
                 c.folder = Some(dir);
                 app.request(
-                    Request::SetCategory(c),
+                    QueueReq::SetCategory(c),
                     Pending::Other("Couldn't save the category folder"),
                 );
             }
@@ -1024,7 +1025,7 @@ impl RdmApp {
             {
                 app.progress_wins.retain(|w| !c.ids.contains(&w.id));
                 app.request(
-                    Request::Remove {
+                    ItemReq::Remove {
                         ids: c.ids,
                         delete_files: false,
                     },
@@ -1146,7 +1147,7 @@ impl RdmApp {
                 n.busy = true;
                 let url = n.url.trim().to_string();
                 app.request(
-                    Request::Update {
+                    ItemReq::Update {
                         id,
                         patch: ItemPatch {
                             url: Some(url),
@@ -1210,11 +1211,11 @@ impl RdmApp {
             match verdict {
                 Some(true) => {
                     app.store.countdown = None;
-                    app.request(Request::RunCountdownNow, Pending::Other("Couldn't do that"));
+                    app.request(AppReq::RunCountdownNow, Pending::Other("Couldn't do that"));
                 }
                 Some(false) => {
                     app.store.countdown = None;
-                    app.request(Request::CancelCountdown, Pending::Other("Couldn't cancel"));
+                    app.request(AppReq::CancelCountdown, Pending::Other("Couldn't cancel"));
                 }
                 None => {}
             }
@@ -1472,7 +1473,7 @@ impl RdmApp {
                 };
                 pr.busy = true;
                 pr.error = None;
-                app.request(Request::Update { id, patch }, Pending::Update);
+                app.request(ItemReq::Update { id, patch }, Pending::Update);
             }
             if open_folder {
                 app.act(Action::OpenFolder(id));

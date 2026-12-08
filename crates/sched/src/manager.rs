@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rdm_catalog::Catalog;
+use rdm_catalog::Db;
 use rdm_catalog::queues::{Item, ItemStatus};
 use rdm_catalog::rules::Context;
 use rdm_core::download::{
@@ -25,7 +25,7 @@ use rdm_core::journal::{Journal, JournalError, RecordState};
 use rdm_core::limit::Limiter;
 use rdm_core::proto::DigestOrigin;
 use rdm_model::{ChecksumSource, ItemId, QueueId};
-use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, watch};
 use tracing::{debug, info, warn};
 use url::Url;
 
@@ -113,7 +113,7 @@ struct Ledger {
 }
 
 pub struct Manager {
-    catalog: Arc<Catalog>,
+    db: Db,
     journal: Arc<dyn Journal>,
     slots: Arc<Semaphore>,
     max_total: Mutex<u32>,
@@ -138,11 +138,14 @@ impl std::fmt::Debug for Manager {
 pub const UNLIMITED: u32 = 1 << 16;
 
 impl Manager {
-    pub fn new(catalog: Arc<Catalog>, max_total: u32) -> Arc<Self> {
+    pub async fn new(db: Db, max_total: u32) -> Arc<Self> {
         let max_total = max_total.clamp(1, UNLIMITED);
-        let journal: Arc<dyn Journal> = catalog.clone();
+        let journal: Arc<dyn Journal> = Arc::new(db.clone());
         // An unreadable window starts empty rather than blocking every queue run.
-        let window = match catalog.setting::<QuotaWindow>(QUOTA_WINDOW_KEY) {
+        let window = match db
+            .call(|c| c.setting::<QuotaWindow>(QUOTA_WINDOW_KEY))
+            .await
+        {
             Ok(w) => w.unwrap_or_default(),
             Err(e) => {
                 warn!(%e, "stored download-limit window is unreadable; starting empty");
@@ -150,7 +153,7 @@ impl Manager {
             }
         };
         Arc::new(Self {
-            catalog,
+            db,
             journal,
             slots: Arc::new(Semaphore::new(max_total as usize)),
             max_total: Mutex::new(max_total),
@@ -165,8 +168,8 @@ impl Manager {
         })
     }
 
-    pub fn catalog(&self) -> &Arc<Catalog> {
-        &self.catalog
+    pub fn db(&self) -> &Db {
+        &self.db
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ManagerEvent> {
@@ -252,15 +255,24 @@ impl Manager {
     }
 
     /// Save the window if it changed since the last save.
-    pub fn quota_persist(&self) -> Result<(), JournalError> {
-        let Ok(mut l) = self.quota.lock() else {
-            return Ok(());
+    pub async fn quota_persist(&self) -> Result<(), JournalError> {
+        let window = match self.quota.lock() {
+            Ok(mut l) if l.dirty => {
+                l.dirty = false;
+                l.window.clone()
+            }
+            _ => return Ok(()),
         };
-        if l.dirty {
-            self.catalog.set_setting(QUOTA_WINDOW_KEY, &l.window)?;
-            l.dirty = false;
+        let r = self
+            .db
+            .call(move |c| c.set_setting(QUOTA_WINDOW_KEY, &window))
+            .await;
+        if r.is_err()
+            && let Ok(mut l) = self.quota.lock()
+        {
+            l.dirty = true;
         }
-        Ok(())
+        r
     }
 
     /// Pause one download (no-op if it isn't running).
@@ -316,7 +328,7 @@ impl Manager {
         let (ptx, prx) = watch::channel(DownloadView::default());
         let (slot_tx, slot_rx) = watch::channel(false);
         let (done_tx, done_rx) = watch::channel(None);
-        let policy = self.policy_for(&it, base);
+        let mut policy = self.policy_for(&it, base);
         let run = self.runs.fetch_add(1, Ordering::Relaxed) + 1;
         let stop_tx = Arc::new(stop_tx);
         let handle = Handle {
@@ -343,12 +355,15 @@ impl Manager {
             if let Some(prev) = prev {
                 prev.finished().await;
             }
-            let done = me.run(it, kind, policy, ptx, stop_rx, slot_tx).await;
+            me.apply_site_rules(&it, &mut policy).await;
+            // The slot stays taken until the end is recorded and announced, so
+            // the next download's start never comes before this one's end.
+            let (done, _slot) = me.run(it, kind, policy, ptx, stop_rx, slot_tx).await;
             // From here on this run counts as over: a start that arrives now gets a
             // new run instead of this one.
             let _ = stop_tx.send(true);
             // Status first, so everyone who hears about the end reads the result.
-            me.record(id, origin, &done, checked.as_deref());
+            me.record(id, origin, &done, checked).await;
             let replaced = match me.running.lock() {
                 Ok(mut m) => {
                     if m.get(&id).is_some_and(|h| h.run == run) {
@@ -380,21 +395,24 @@ impl Manager {
         progress: watch::Sender<DownloadView>,
         mut stop: watch::Receiver<bool>,
         has_slot: watch::Sender<bool>,
-    ) -> Done {
+    ) -> (Done, Option<OwnedSemaphorePermit>) {
+        let paused = || (Done::Finished(ItemOutcome::Paused, None), None);
         if *stop.borrow() {
-            return Done::Finished(ItemOutcome::Paused, None);
+            return paused();
         }
         let permit = tokio::select! {
             p = self.slots.clone().acquire_owned() => match p {
                 Ok(p) => p,
-                Err(_) => return Done::Finished(ItemOutcome::Paused, None),
+                Err(_) => return paused(),
             },
-            _ = stop.wait_for(|s| *s) => return Done::Finished(ItemOutcome::Paused, None),
+            _ = stop.wait_for(|s| *s) => return paused(),
         };
         let _ = has_slot.send(true);
+        let id = it.id;
         if let Err(e) = self
-            .catalog
-            .set_item_status(it.id, ItemStatus::Downloading, None)
+            .db
+            .call(move |c| c.set_item_status(id, ItemStatus::Downloading, None))
+            .await
         {
             warn!(item = %it.id, %e, "could not record download start");
         }
@@ -404,19 +422,18 @@ impl Manager {
             kind,
             policy,
             self.journal.clone(),
-            self.catalog.clone(),
+            self.db.clone(),
             progress,
             stop,
         )
         .await;
-        drop(permit);
-        done
+        (done, Some(permit))
     }
 
     /// The item's status after a run. A queue's item that failed in a way worth
     /// retrying goes back to "queued" (its session decides about retries); the same
     /// failure of a download the user started is shown as failed.
-    fn record(&self, id: ItemId, origin: Origin, done: &Done, checked: Option<&str>) {
+    async fn record(&self, id: ItemId, origin: Origin, done: &Done, checked: Option<String>) {
         let (status, err) = match done {
             Done::Unchanged | Done::Finished(ItemOutcome::Completed, _) => {
                 (ItemStatus::Completed, None)
@@ -427,21 +444,33 @@ impl Manager {
             }
             Done::Finished(_, e) => (ItemStatus::Failed, e.clone()),
         };
-        if let Err(e) = self.catalog.set_item_status(id, status, err.as_deref()) {
+        let r = self
+            .db
+            .call(move |c| c.set_item_status(id, status, err.as_deref()))
+            .await;
+        if let Err(e) = r {
             warn!(item = %id, %e, "could not record download result");
         }
         // The engine checked the file against the checksum it was given; it still
         // counts if the user didn't change it meanwhile.
-        if matches!(done, Done::Finished(ItemOutcome::Completed, _))
-            && let Some(c) = checked
-            && self
-                .catalog
-                .item(id)
-                .ok()
-                .flatten()
-                .is_some_and(|it| it.checksum.as_deref() == Some(c))
-            && let Err(e) = self.catalog.set_item_verified(id, Some(true))
-        {
+        let Some(checked) =
+            checked.filter(|_| matches!(done, Done::Finished(ItemOutcome::Completed, _)))
+        else {
+            return;
+        };
+        let r = self
+            .db
+            .call(move |c| {
+                let same = c
+                    .item(id)?
+                    .is_some_and(|it| it.checksum.as_deref() == Some(checked.as_str()));
+                if same {
+                    c.set_item_verified(id, Some(true))?;
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(e) = r {
             warn!(item = %id, %e, "could not record the checksum result");
         }
     }
@@ -454,7 +483,6 @@ impl Manager {
         }
     }
 
-    /// Base policy refined by pre-probe site rules (host, extension, origin).
     /// The global speed limit, shared by all downloads (`None` = unlimited).
     pub fn set_global_limit(&self, rate: Option<u64>) {
         self.global.set_rate(rate);
@@ -464,31 +492,44 @@ impl Manager {
         self.global.own_rate()
     }
 
+    /// The base policy with this item's own settings. Site rules come later,
+    /// in [`Manager::apply_site_rules`], because they need the catalog.
     fn policy_for(&self, it: &Item, base: &Policy) -> Policy {
         let mut policy = base.clone();
         policy.overwrite |= it.overwrite;
         policy.limiter = Limiter::with_parent(it.speed_limit, &self.global);
-        if let Ok(url) = Url::parse(&it.url) {
-            let name = it
-                .file_name
-                .clone()
-                .or_else(|| rdm_core::proto::filename_from_url(&url))
-                .unwrap_or_default();
-            let cx = Context {
-                host: url.host_str().unwrap_or(""),
-                file_name: &name,
-                ..Context::default()
-            };
-            if let Ok(a) = self.catalog.effective(&cx) {
-                if let Some(n) = a.max_connections {
-                    policy.max_connections = n.clamp(1, 32);
-                }
-                if let Some(ua) = a.user_agent {
-                    policy.user_agent = ua;
-                }
+        policy
+    }
+
+    /// Refine the policy by pre-probe site rules (host, extension).
+    async fn apply_site_rules(&self, it: &Item, policy: &mut Policy) {
+        let Ok(url) = Url::parse(&it.url) else {
+            return;
+        };
+        let name = it
+            .file_name
+            .clone()
+            .or_else(|| rdm_core::proto::filename_from_url(&url))
+            .unwrap_or_default();
+        let host = url.host_str().unwrap_or("").to_string();
+        let rules = self
+            .db
+            .call(move |c| {
+                c.effective(&Context {
+                    host: &host,
+                    file_name: &name,
+                    ..Context::default()
+                })
+            })
+            .await;
+        if let Ok(a) = rules {
+            if let Some(n) = a.max_connections {
+                policy.max_connections = n.clamp(1, 32);
+            }
+            if let Some(ua) = a.user_agent {
+                policy.user_agent = ua;
             }
         }
-        policy
     }
 }
 
@@ -509,7 +550,7 @@ async fn run_item(
     kind: QueueKind,
     mut policy: Policy,
     journal: Arc<dyn Journal>,
-    catalog: Arc<Catalog>,
+    db: Db,
     progress: watch::Sender<DownloadView>,
     stop: watch::Receiver<bool>,
 ) -> Done {
@@ -571,7 +612,10 @@ async fn run_item(
                     _ => ChecksumSource::Server,
                 };
                 let stored = rdm_core::proto::stored_checksum(d.algo, &d.value);
-                if let Err(e) = catalog.set_item_server_checksum(id, &stored, source) {
+                let r = db
+                    .call(move |c| c.set_item_server_checksum(id, &stored, source))
+                    .await;
+                if let Err(e) = r {
                     warn!(item = %id, %e, "could not record the server's checksum");
                 }
             }

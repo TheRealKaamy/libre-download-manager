@@ -13,9 +13,8 @@ use std::time::{Duration, Instant};
 
 use egui::{Key, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{
-    AddRequest, GroupAction, ItemId, LinkBatch, QueueId, QueueKind, Request, split_args,
-};
+use rdm_ipc::api::{AddRequest, GroupAction, ItemId, LinkBatch, QueueId, QueueKind, split_args};
+use rdm_ipc::api::{AppReq, ItemReq, QueueReq, SettingsReq};
 
 use crate::app::{Pending, RdmApp};
 use crate::dialogs::{Spec, close_requested, footer, muted, pick_folder, pressed};
@@ -561,7 +560,7 @@ impl RdmApp {
         // Before the queue starts, so no part finishes without it.
         if let Some((ids, action)) = group {
             self.request(
-                Request::SetGroupAction { ids, action },
+                AppReq::SetGroupAction { ids, action },
                 Pending::Other("Couldn't set the batch action"),
             );
         }
@@ -579,7 +578,7 @@ impl RdmApp {
         }
         if !start_ids.is_empty() {
             self.request(
-                Request::Start { ids: start_ids },
+                ItemReq::Start { ids: start_ids },
                 Pending::Other("Couldn't start the downloads"),
             );
         }
@@ -587,7 +586,7 @@ impl RdmApp {
             && let Some(id) = start_queue
         {
             self.request(
-                Request::StartQueue { id },
+                QueueReq::Start { id },
                 Pending::Other("Couldn't start the queue"),
             );
         }
@@ -608,12 +607,12 @@ impl RdmApp {
         };
         let (urls, dirs) = b.next_lookups();
         let waiting = b.sizing();
-        let probes: Vec<Request> = urls
+        let probes: Vec<ItemReq> = urls
             .iter()
             .map(|url| {
                 // Links behind a login need the browser's cookies to be checked.
                 let (referer, cookies, user_agent) = b.context(url);
-                Request::Probe {
+                ItemReq::Probe {
                     url: url.clone(),
                     referer,
                     cookies,
@@ -626,7 +625,7 @@ impl RdmApp {
         }
         for dir in dirs {
             self.request(
-                Request::FreeSpace { dir: dir.clone() },
+                SettingsReq::FreeSpace { dir: dir.clone() },
                 Pending::BatchFree(dir),
             );
         }
@@ -1043,7 +1042,7 @@ impl RdmApp {
             b.waiting = 1;
             b.error = None;
             self.request(
-                Request::CreateQueue {
+                QueueReq::Create {
                     name: name.trim().to_string(),
                     kind: QueueKind::Download,
                 },
@@ -1081,7 +1080,7 @@ impl RdmApp {
             })
             .collect();
         for (i, req) in reqs.into_iter().enumerate() {
-            self.request(Request::Add(req), Pending::BatchAdd(i));
+            self.request(ItemReq::Add(req), Pending::BatchAdd(i));
         }
     }
 
