@@ -1,40 +1,43 @@
 //! The transfer: runs workers until the file is complete, the user stops it,
 //! or an error ends it.
+//!
+//! The decisions live in [`state::Coordinator`]; this loop only does the I/O:
+//! it starts worker tasks, passes their events on, publishes progress, and runs
+//! the journal commits.
 
-use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use http::{HeaderMap, HeaderValue};
-use rdm_model::num;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio::time::{MissedTickBehavior, interval};
-use tracing::{debug, info, warn};
+use tracing::debug;
 use url::Url;
 
 use self::ramp::Ramp;
+use self::state::{Coordinator, End, Spawn, Start};
 use super::checksum::{Frontier, HashState, hash_algo, hash_frontier};
 use super::journal_io::{
     blocking, commit, host_key, journal_commit, journal_host_cap, remember_host,
 };
 use super::worker::{Active, Fault, Shared, WorkerEnd, until_stopped, worker};
-use super::{ConnView, DownloadError, DownloadView, Phase, Policy, SegmentView};
-use crate::alloc::{Assignment, Estimates, SegSnap, SegmentTable, WorkerId};
+use super::{DownloadError, DownloadView, Phase, Policy};
+use crate::alloc::{Assignment, SegSnap, SegmentTable, WorkerId};
 use crate::journal::{Journal, JournalRecord, RecordState};
-use crate::limit::Limiter;
 use crate::proto::Identity;
 use crate::storage::{self, PartFile};
 use crate::transport::{HttpConn, HttpTransport};
 
 pub(in crate::download) mod ramp;
+mod state;
 
-/// Commit early after this many newly written bytes (bounded fsync bursts).
-const COMMIT_DIRTY: u64 = 512 << 20;
+pub(in crate::download) use state::{Jitter, PROBE_WORKER};
 
-pub(in crate::download) const PROBE_WORKER: WorkerId = 1;
+/// Coordinator tick: progress is published at this rate (5 times a second).
+const PROGRESS_TICK: Duration = Duration::from_millis(200);
 
 pub(in crate::download) struct EngineCtx {
     pub(in crate::download) url: Url,
@@ -80,50 +83,10 @@ pub(in crate::download) enum Ev {
     },
 }
 
-struct WorkerInfo {
-    ep: usize,
-    pub(in crate::download) bytes: Arc<AtomicU64>,
-    last_bytes: u64,
-    pub(in crate::download) rate: f64,
-    first_byte_at: Option<Instant>,
-    bytes_at_first: u64,
-}
-
-struct Endpoint {
-    pub(in crate::download) addr: SocketAddr,
-    pub(in crate::download) live: u32,
-    /// Successful connections so far.
-    pub(in crate::download) ok: u32,
-    pub(in crate::download) fails: u32,
-    quarantined_until: Option<Instant>,
-}
-
-/// Full-jitter random delays (no external RNG needed).
-pub(in crate::download) struct Jitter(pub(in crate::download) u64);
-
-impl Jitter {
-    pub(in crate::download) fn new() -> Self {
-        let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(7, |d| {
-            d.as_secs().rotate_left(32) ^ u64::from(d.subsec_nanos())
-        });
-        Self(seed | 1)
-    }
-
-    pub(in crate::download) fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    pub(in crate::download) fn upto(&mut self, max: Duration) -> Duration {
-        let ms = u64::try_from(max.as_millis().max(1)).unwrap_or(u64::MAX);
-        Duration::from_millis(self.next() % ms)
-    }
-}
+/// A background commit: the segments it saved, once they are on disk.
+type Inflight = JoinHandle<Result<Vec<SegSnap>, DownloadError>>;
 
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines, reason = "split in pass 2 (engine)")]
 pub(in crate::download) async fn engine(
     ctx: EngineCtx,
     table: SegmentTable,
@@ -145,7 +108,113 @@ pub(in crate::download) async fn engine(
             .copied()
             .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0))),
     };
-    let sh = Arc::new(Shared {
+    let sh = Arc::new(shared(
+        &ctx, table, part, policy, transport, stop_rx, primary,
+    ));
+    let host = host_key(&ctx.url);
+    let learned = if ctx.resumable {
+        journal_host_cap(journal, &host).await
+    } else {
+        None
+    };
+    if let Some(l) = learned {
+        debug!(
+            host,
+            learned = l,
+            "starting at the connection count learned for this host"
+        );
+    }
+    let mut co = coordinator(&ctx, policy, primary, learned, &sh.table());
+    // Hash frontier: hash the contiguous prefix while downloading.
+    // Aborted on every exit path (the task holds the part file open and polls).
+    let mut frontier = Frontier(
+        (rec.expected_digest.is_some() || policy.compute_sha256)
+            .then(|| tokio::spawn(hash_frontier(sh.clone(), hash_algo(rec)))),
+    );
+    let (ev_tx, mut ev_rx) = mpsc::channel::<Ev>(256);
+    // The first worker takes over the connection of the first request.
+    match first {
+        FirstConn::Streaming { conn, active } => {
+            let s = co.adopt_probe(true, Instant::now());
+            spawn(s, Some(conn), Some(active), &sh, &ev_tx);
+        }
+        FirstConn::Idle(conn) => spawn(
+            co.adopt_probe(false, Instant::now()),
+            Some(conn),
+            None,
+            &sh,
+            &ev_tx,
+        ),
+        FirstConn::None => {}
+    }
+    progress.send_modify(|v| {
+        v.phase = Phase::Downloading;
+        v.cap = co.cap();
+    });
+
+    let mut tick = interval(PROGRESS_TICK);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut inflight: Option<Inflight> = None;
+    let end = loop {
+        let spawns = co.fill(Instant::now(), &sh.table(), sh.limiter.rate());
+        for s in spawns {
+            spawn(s, None, None, &sh, &ev_tx);
+        }
+        if co.idle() {
+            if let Some(h) = inflight.take() {
+                let snap = h.await.ok().and_then(Result::ok);
+                co.on_commit_settled(snap, &mut sh.table());
+            }
+            if let Some(end) = co.settle(&sh.table()) {
+                break end;
+            }
+        }
+        let stop = tokio::select! {
+            ev = ev_rx.recv() => ev.is_some_and(|ev| on_event(&mut co, ev, &sh)),
+            _ = tick.tick() => {
+                let t = co.on_tick(Instant::now(), &sh.table());
+                if t.commit {
+                    // Periodic commits run in the background: a slow fsync (busy
+                    // disk, lots of dirty pages) must not stall work assignment.
+                    inflight = Some(start_commit(&sh, journal, rec));
+                }
+                progress.send_modify(|v| t.apply(v));
+                false
+            }
+            done = async { match inflight.as_mut() { Some(h) => h.await, None => std::future::pending().await } }, if inflight.is_some() => {
+                inflight = None;
+                let r = done.unwrap_or_else(|e| Err(DownloadError::Io(io::Error::other(e.to_string()))));
+                co.on_commit_done(r, &mut sh.table(), Instant::now())
+            }
+            () = until_stopped(&mut ext_stop), if !co.stopping() => {
+                co.on_stop();
+                true
+            }
+        };
+        if stop {
+            let _ = stop_tx.send(true);
+        }
+    };
+    let saved = Saved {
+        sh: &sh,
+        journal,
+        host: &host,
+        learned,
+    };
+    saved.end(end, &co, rec, &mut frontier).await
+}
+
+/// What a worker task needs, shared by all of them.
+fn shared(
+    ctx: &EngineCtx,
+    table: SegmentTable,
+    part: Arc<PartFile>,
+    policy: &Policy,
+    transport: HttpTransport,
+    stop: watch::Receiver<bool>,
+    primary: SocketAddr,
+) -> Shared {
+    Shared {
         table: Mutex::new(table),
         part,
         url: ctx.url.clone(),
@@ -162,500 +231,80 @@ pub(in crate::download) async fn engine(
         stall: policy.stall_timeout,
         drain_max: policy.drain_max,
         buffer_size: policy.buffer_size.max(64 << 10),
-        stop: stop_rx,
+        stop,
         limiter: policy.limiter.clone(),
         primary,
         written: tokio::sync::Notify::new(),
-    });
-    let mut endpoints: Vec<Endpoint> = ctx
-        .addrs
-        .iter()
-        .map(|a| Endpoint {
-            addr: *a,
-            live: 0,
-            ok: u32::from(*a == primary),
-            fails: 0,
-            quarantined_until: None,
-        })
-        .collect();
-    if !endpoints.iter().any(|e| e.addr == primary) {
-        endpoints.insert(
-            0,
-            Endpoint {
-                addr: primary,
-                live: 0,
-                ok: 1,
-                fails: 0,
-                quarantined_until: None,
-            },
-        );
     }
-    let (ev_tx, mut ev_rx) = mpsc::channel::<Ev>(256);
-    let mut workers: HashMap<WorkerId, WorkerInfo> = HashMap::new();
-    let mut next_w: WorkerId = PROBE_WORKER + 1;
+}
+
+fn coordinator(
+    ctx: &EngineCtx,
+    policy: &Policy,
+    primary: SocketAddr,
+    learned: Option<u32>,
+    table: &SegmentTable,
+) -> Coordinator {
     let now = Instant::now();
-    let host = host_key(&ctx.url);
-    let learned = if ctx.resumable {
-        journal_host_cap(journal, &host).await
+    // A server without ranges gets one connection: nothing else can help.
+    let cap = if ctx.resumable {
+        policy.max_connections
     } else {
-        None
+        1
     };
-    let mut ramp = Ramp::new(
-        if ctx.resumable {
-            policy.max_connections
-        } else {
-            1
-        },
-        learned,
-        policy.adaptive && ctx.resumable,
-        now,
-        sh.table().claimed_bytes(),
-    );
-    if let Some(l) = learned {
-        debug!(
-            host,
-            learned = l,
-            "starting at the connection count learned for this host"
-        );
-    }
-    let mut latency = ctx.latency.max(0.001);
-    let mut backoffs: Vec<Instant> = Vec::new();
-    let mut fault_streak = 0u32;
-    let mut faults_no_progress = 0u32;
-    let mut no_range = 0u32;
-    let mut last_fault = String::new();
-    let mut fatal: Option<DownloadError> = None;
-    let mut stopping = false;
-    let mut jitter = Jitter::new();
-    let mut last_claimed = sh.table().claimed_bytes();
-    let mut speed = Ewma::new(1.0);
-    let mut speed_slow = Ewma::new(5.0);
-    let mut last_tick = Instant::now();
-    let mut last_commit = Instant::now();
-    let mut inflight: Option<tokio::task::JoinHandle<Result<Vec<SegSnap>, DownloadError>>> = None;
-    let mut written_at_commit = sh.table().written_bytes();
-    // Hash frontier: hash the contiguous prefix while downloading.
-    // Aborted on every exit path (the task holds the part file open and polls).
-    let mut frontier = Frontier(
-        (rec.expected_digest.is_some() || policy.compute_sha256)
-            .then(|| tokio::spawn(hash_frontier(sh.clone(), hash_algo(rec)))),
-    );
+    let adaptive = policy.adaptive && ctx.resumable;
+    let ramp = Ramp::new(cap, learned, adaptive, now, table.claimed_bytes());
+    let start = Start {
+        addrs: &ctx.addrs,
+        primary,
+        resumable: ctx.resumable,
+        ramp,
+        latency: ctx.latency,
+        commit_interval: policy.commit_interval,
+    };
+    Coordinator::new(start, table, Jitter::new(), now)
+}
 
-    // Spawn the first worker from the probe/validation connection.
-    let primary_ep = endpoints
-        .iter()
-        .position(|e| e.addr == primary)
-        .unwrap_or(0);
-    match first {
-        FirstConn::Streaming { conn, active } => {
-            spawn_worker(
-                PROBE_WORKER,
-                primary_ep,
-                &mut endpoints,
-                Some(conn),
-                Some(active),
-                &sh,
-                &ev_tx,
-                &mut workers,
-            );
-            if let Some(i) = workers.get_mut(&PROBE_WORKER) {
-                i.first_byte_at = Some(Instant::now());
-            }
+/// Pass a worker's event to the coordinator. Returns true when all workers
+/// must stop.
+fn on_event(co: &mut Coordinator, ev: Ev, sh: &Shared) -> bool {
+    match ev {
+        Ev::Ready { w, after, reply } => {
+            let rate = sh.limiter.rate();
+            let a = co.on_ready(w, after, &mut sh.table(), rate, Instant::now());
+            let _ = reply.send(a);
+            false
         }
-        FirstConn::Idle(conn) => {
-            spawn_worker(
-                PROBE_WORKER,
-                primary_ep,
-                &mut endpoints,
-                Some(conn),
-                None,
-                &sh,
-                &ev_tx,
-                &mut workers,
-            );
+        Ev::Connected { w, secs } => {
+            co.on_connected(w, secs);
+            false
         }
-        FirstConn::None => {}
-    }
-    progress.send_modify(|v| {
-        v.phase = Phase::Downloading;
-        v.cap = ramp.cap;
-    });
-
-    let mut tick = interval(PROGRESS_TICK);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    loop {
-        // Fill free slots.
-        let now = Instant::now();
-        backoffs.retain(|t| *t > now);
-        if !stopping && fatal.is_none() && faults_no_progress < 8 {
-            let est = estimates(&workers, latency);
-            loop {
-                let used = num::usize_to_u32(workers.len() + backoffs.len());
-                if used >= limited_target(ramp.target, &sh.limiter) {
-                    break;
-                }
-                let has_work = {
-                    let t = sh.table();
-                    !t.fully_claimed() && t.has_work_for_new(&est)
-                };
-                if !has_work {
-                    break;
-                }
-                let ep = choose_endpoint(&mut endpoints, now, primary_ep);
-                let w = next_w;
-                next_w += 1;
-                spawn_worker(w, ep, &mut endpoints, None, None, &sh, &ev_tx, &mut workers);
-            }
+        Ev::Fault { w, fault } => co.on_fault(w, &fault, &mut sh.table(), Instant::now()),
+        Ev::Fatal { err } => {
+            co.on_fatal(err);
+            true
         }
-        if workers.is_empty() {
-            if let Some(h) = inflight.take()
-                && let Ok(Ok(snap)) = h.await
-            {
-                let mut t = sh.table();
-                t.mark_durable(&snap);
-                t.compact();
-            }
-            if let Some(e) = fatal.take() {
-                commit(&sh, journal, rec, RecordState::Paused).await?;
-                remember_host(journal, &host, ramp.learned(false, learned)).await;
-                return Err(e);
-            }
-            if stopping {
-                commit(&sh, journal, rec, RecordState::Paused).await?;
-                remember_host(journal, &host, ramp.learned(false, learned)).await;
-                return Ok(EngineEnd::Stopped {
-                    durable: sh.table().durable_bytes(),
-                });
-            }
-            if sh.table().fully_written() {
-                commit(&sh, journal, rec, RecordState::Downloading).await?;
-                remember_host(journal, &host, ramp.learned(true, learned)).await;
-                let hash = match frontier.0.take() {
-                    Some(h) => h.await.ok().flatten(),
-                    None => None,
-                };
-                return Ok(EngineEnd::Complete { hash });
-            }
-            if backoffs.is_empty() && faults_no_progress >= 8 {
-                commit(&sh, journal, rec, RecordState::Paused).await?;
-                return Err(DownloadError::Stalled(last_fault));
-            }
-        }
-
-        tokio::select! {
-            ev = ev_rx.recv() => {
-                let Some(ev) = ev else { continue };
-                match ev {
-                    Ev::Ready { w, after, reply } => {
-                        let a = if stopping || fatal.is_some() || (num::usize_to_u32(workers.len()) > limited_target(ramp.target, &sh.limiter) && after.is_some()) {
-                            sh.table().release(w);
-                            Assignment::Retire
-                        } else {
-                            let est = estimates(&workers, latency);
-                            sh.table().assign(w, &est, after)
-                        };
-                        if after.is_some() {
-                            fault_streak = 0;
-                        }
-                        if let Assignment::Race { from, to, .. } = a {
-                            debug!(w, from, to, "endgame race");
-                        }
-                        let _ = reply.send(a);
-                    }
-                    Ev::Connected { w, secs } => {
-                        latency = 0.7 * latency + 0.3 * secs;
-                        if let Some(i) = workers.get(&w) {
-                            endpoints[i.ep].ok += 1;
-                            endpoints[i.ep].fails = 0;
-                        }
-                    }
-                    Ev::Fault { w, fault } => {
-                        sh.table().release(w);
-                        let ep = workers.get(&w).map(|i| i.ep);
-                        debug!(w, %fault, "worker fault");
-                        last_fault = fault.to_string();
-                        if !sh.resumable {
-                            // The one connection of a download this server can't
-                            // continue is gone. No other connection can pick up
-                            // mid-file, so the attempt ends and `run` downloads the
-                            // file again from the start.
-                            warn!(%fault, "connection lost; this server can't resume, starting over");
-                            if fatal.is_none() {
-                                fatal = Some(DownloadError::ConnectionLost);
-                            }
-                            let _ = stop_tx.send(true);
-                            continue;
-                        }
-                        fault_streak += 1;
-                        faults_no_progress += 1;
-                        // First fault after good progress: reconnect at once (a dropped
-                        // connection is usually a one-off). Repeated faults back off.
-                        let mut delay = if fault_streak <= 1 {
-                            Duration::ZERO
-                        } else {
-                            jitter.upto(Duration::from_secs(60).min(Duration::from_millis(500) * 2u32.pow(fault_streak.min(7))))
-                        };
-                        match &fault {
-                            Fault::Throttled(_, ra) => {
-                                ramp.throttle(num::usize_to_u32(workers.len()), Instant::now());
-                                if let Some(s) = ra {
-                                    delay = delay.max(Duration::from_secs((*s).min(600)));
-                                }
-                            }
-                            Fault::Connect(e) => {
-                                if let Some(ep) = ep {
-                                    let epx = &mut endpoints[ep];
-                                    epx.fails += 1;
-                                    if epx.ok == 0 {
-                                        // Never worked (like an IPv6 address the server doesn't
-                                        // listen on): a dead endpoint, not a throttling host.
-                                        epx.quarantined_until = Some(Instant::now() + Duration::from_secs(300));
-                                        delay = Duration::ZERO;
-                                    } else {
-                                        if epx.fails >= 3 {
-                                            epx.quarantined_until = Some(Instant::now() + Duration::from_secs(300));
-                                        }
-                                        if e.is_refusal() {
-                                            ramp.throttle(num::usize_to_u32(workers.len()), Instant::now());
-                                        }
-                                    }
-                                }
-                            }
-                            Fault::EndpointBad(why) => {
-                                if let Some(ep) = ep {
-                                    warn!(addr = %endpoints[ep].addr, why, "quarantining endpoint");
-                                    endpoints[ep].quarantined_until = Some(Instant::now() + Duration::from_hours(24));
-                                }
-                                delay = Duration::ZERO;
-                            }
-                            Fault::NoRange => {
-                                no_range += 1;
-                                if no_range >= 2 {
-                                    fatal = Some(DownloadError::NotResumable("the server stopped honoring range requests".into()));
-                                    let _ = stop_tx.send(true);
-                                }
-                            }
-                            // Like any bad answer: retried with backoff, and 8 in a row
-                            // without progress end the attempt (`Stalled`).
-                            Fault::Stall | Fault::Transient(_) | Fault::WrongRange(_) => {}
-                        }
-                        backoffs.push(Instant::now() + delay);
-                    }
-                    Ev::Fatal { err } => {
-                        warn!(%err, "fatal download error");
-                        if fatal.is_none() {
-                            fatal = Some(err);
-                        }
-                        let _ = stop_tx.send(true);
-                    }
-                    Ev::Exited { w } => {
-                        if let Some(i) = workers.remove(&w) {
-                            endpoints[i.ep].live = endpoints[i.ep].live.saturating_sub(1);
-                        }
-                    }
-                }
-            }
-            _ = tick.tick() => {
-                let now = Instant::now();
-                let dt = now.duration_since(last_tick).as_secs_f64().max(1e-3);
-                last_tick = now;
-                for i in workers.values_mut() {
-                    let b = i.bytes.load(Ordering::Relaxed);
-                    let d = b.saturating_sub(i.last_bytes);
-                    if d > 0 && i.first_byte_at.is_none() {
-                        // Bytes of this first tick arrived during the previous interval.
-                        i.first_byte_at = now.checked_sub(Duration::from_secs_f64(dt)).or(Some(now));
-                        i.bytes_at_first = i.last_bytes;
-                    }
-                    i.last_bytes = b;
-                    // Plain average for the first 3 s, then a moving average over about
-                    // 3 s. A moving average that starts at 0 makes new connections look
-                    // slow, which skews splits and starts needless endgame races.
-                    match i.first_byte_at.map(|t| now.duration_since(t).as_secs_f64()) {
-                        Some(el) if el < 3.0 => i.rate = b.saturating_sub(i.bytes_at_first) as f64 / el.max(dt),
-                        Some(_) => {
-                            let alpha = 1.0 - (-dt / 3.0f64).exp();
-                            i.rate += alpha * (d as f64 / dt - i.rate);
-                        }
-                        None => {}
-                    }
-                }
-                let (claimed, durable, views, total) = {
-                    let t = sh.table();
-                    let views = t.segments().iter().map(|s| SegmentView {
-                        start: s.start, end: s.end, cursor: s.cursor, durable: s.durable, claimers: s.claimers.clone(),
-                    }).collect::<Vec<_>>();
-                    (t.claimed_bytes(), t.durable_bytes(), views, t.total())
-                };
-                if claimed > last_claimed {
-                    faults_no_progress = 0;
-                }
-                let inst = claimed.saturating_sub(last_claimed) as f64 / dt;
-                last_claimed = claimed;
-                speed.update(inst, dt);
-                speed_slow.update(inst, dt);
-                ramp.tick(now, claimed, num::usize_to_u32(workers.len()), latency);
-                let conns = workers.iter().map(|(id, i)| ConnView {
-                    id: *id,
-                    peer: endpoints[i.ep].addr,
-                    bytes: i.bytes.load(Ordering::Relaxed),
-                    speed: i.rate,
-                }).collect();
-                let eta = (speed_slow.value > 1.0).then(|| Duration::from_secs_f64(total.saturating_sub(claimed) as f64 / speed_slow.value));
-                progress.send_modify(|v| {
-                    v.received = claimed;
-                    v.durable = durable;
-                    v.speed = speed.value;
-                    v.eta = eta;
-                    v.live = num::usize_to_u32(workers.len());
-                    v.target = ramp.target;
-                    v.cap = ramp.cap;
-                    v.segments = views;
-                    v.connections = conns;
-                });
-                // Commit on time, or early after COMMIT_DIRTY bytes so each fsync flushes
-                // a bounded amount (fast links would otherwise build multi-GB bursts).
-                let written_now = sh.table().written_bytes();
-                if inflight.is_none()
-                    && (now.duration_since(last_commit) >= policy.commit_interval
-                        || written_now.saturating_sub(written_at_commit) >= COMMIT_DIRTY)
-                {
-                    written_at_commit = written_now;
-                    // Periodic commits run in the background: a slow fsync (busy disk,
-                    // lots of dirty pages) must not stall work assignment.
-                    let snap = sh.table().snapshot();
-                    let mut r = rec.clone();
-                    r.state = RecordState::Downloading;
-                    r.segments = SegmentTable::coalesce(&snap);
-                    let (part, j) = (sh.part.clone(), journal.clone());
-                    inflight = Some(tokio::spawn(async move {
-                        let permit = storage::io_gate::sync().await;
-                        blocking(move || part.sync_data()).await?;
-                        drop(permit);
-                        journal_commit(&j, &r).await?;
-                        Ok::<_, DownloadError>(snap)
-                    }));
-                }
-            }
-            done = async { match inflight.as_mut() { Some(h) => h.await, None => std::future::pending().await } }, if inflight.is_some() => {
-                inflight = None;
-                last_commit = Instant::now();
-                match done {
-                    Ok(Ok(snap)) => {
-                        let mut t = sh.table();
-                        t.mark_durable(&snap);
-                        t.compact();
-                    }
-                    Ok(Err(e)) => {
-                        fatal.get_or_insert(e);
-                        let _ = stop_tx.send(true);
-                    }
-                    Err(e) => {
-                        fatal.get_or_insert(DownloadError::Io(io::Error::other(e.to_string())));
-                        let _ = stop_tx.send(true);
-                    }
-                }
-            }
-            () = until_stopped(&mut ext_stop), if !stopping => {
-                info!("stop requested; flushing and pausing");
-                stopping = true;
-                let _ = stop_tx.send(true);
-            }
+        Ev::Exited { w } => {
+            co.on_exited(w);
+            false
         }
     }
 }
 
-/// Coordinator tick: progress is published at this rate (5 times a second).
-const PROGRESS_TICK: Duration = Duration::from_millis(200);
-
-/// Bytes per second one connection is worth under a speed limit: more connections
-/// than `limit / this` only add overhead.
-const LIMITED_PER_CONN: u64 = 256 << 10;
-
-/// The connection target, lowered while a speed limit is set.
-fn limited_target(target: u32, limiter: &Limiter) -> u32 {
-    match limiter.rate() {
-        Some(r) => target.min(u32::try_from((r / LIMITED_PER_CONN).max(1)).unwrap_or(u32::MAX)),
-        None => target,
-    }
-}
-
-struct Ewma {
-    tau: f64,
-    pub(in crate::download) value: f64,
-}
-
-impl Ewma {
-    pub(in crate::download) fn new(tau: f64) -> Self {
-        Self { tau, value: 0.0 }
-    }
-
-    fn update(&mut self, x: f64, dt: f64) {
-        let a = 1.0 - (-dt / self.tau).exp();
-        self.value += a * (x - self.value);
-    }
-}
-
-fn estimates(workers: &HashMap<WorkerId, WorkerInfo>, latency: f64) -> Estimates {
-    let now = Instant::now();
-    let rates: HashMap<WorkerId, f64> = workers
-        .iter()
-        .filter(|(_, i)| {
-            i.first_byte_at
-                .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(1))
-                && i.rate > 0.0
-        })
-        .map(|(w, i)| (*w, i.rate))
-        .collect();
-    let mut v: Vec<f64> = rates.values().copied().collect();
-    v.sort_by(f64::total_cmp);
-    let new_rate = (!v.is_empty()).then(|| v[v.len() / 2]);
-    Estimates {
-        rates,
-        new_rate,
-        latency,
-    }
-}
-
-fn choose_endpoint(eps: &mut [Endpoint], now: Instant, primary: usize) -> usize {
-    let healthy = |e: &Endpoint| e.quarantined_until.is_none_or(|t| t <= now);
-    eps.iter()
-        .enumerate()
-        .filter(|(_, e)| healthy(e))
-        .min_by_key(|(i, e)| (e.live, *i))
-        .map_or(primary, |(i, _)| i)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_worker(
-    w: WorkerId,
-    ep: usize,
-    endpoints: &mut [Endpoint],
+/// Start a worker task. It reports a fault or a fatal error, then always
+/// `Exited`.
+fn spawn(
+    s: Spawn,
     conn: Option<HttpConn>,
     active: Option<Active>,
     sh: &Arc<Shared>,
     ev: &mpsc::Sender<Ev>,
-    workers: &mut HashMap<WorkerId, WorkerInfo>,
 ) {
-    let bytes = Arc::new(AtomicU64::new(0));
-    endpoints[ep].live += 1;
-    workers.insert(
-        w,
-        WorkerInfo {
-            ep,
-            bytes: bytes.clone(),
-            last_bytes: 0,
-            rate: 0.0,
-            first_byte_at: None,
-            bytes_at_first: 0,
-        },
-    );
-    let addr = endpoints[ep].addr;
     let sh = sh.clone();
     let ev = ev.clone();
     tokio::spawn(async move {
-        let r = worker(w, addr, conn, active, &sh, &ev, &bytes).await;
-        match r {
+        let w = s.w;
+        match worker(w, s.addr, conn, active, &sh, &ev, &s.bytes).await {
             Ok(()) => {}
             Err(WorkerEnd::Fault(fault)) => {
                 let _ = ev.send(Ev::Fault { w, fault }).await;
@@ -668,15 +317,66 @@ fn spawn_worker(
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// A background commit, in the same order as [`commit`]: snapshot, sync the
+/// part file, write the journal. The table marks the bytes durable when it
+/// is done.
+fn start_commit(sh: &Shared, journal: &Arc<dyn Journal>, rec: &JournalRecord) -> Inflight {
+    let snap = sh.table().snapshot();
+    let mut r = rec.clone();
+    r.state = RecordState::Downloading;
+    r.segments = SegmentTable::coalesce(&snap);
+    let (part, j) = (sh.part.clone(), journal.clone());
+    tokio::spawn(async move {
+        let permit = storage::io_gate::sync().await;
+        blocking(move || part.sync_data()).await?;
+        drop(permit);
+        journal_commit(&j, &r).await?;
+        Ok::<_, DownloadError>(snap)
+    })
+}
 
-    #[test]
-    fn jitter_bounds() {
-        let mut j = Jitter::new();
-        for _ in 0..1000 {
-            assert!(j.upto(Duration::from_millis(100)) < Duration::from_millis(100));
+/// The last save of a transfer, and what it learned about the host.
+struct Saved<'a> {
+    sh: &'a Shared,
+    journal: &'a Arc<dyn Journal>,
+    host: &'a str,
+    learned: Option<u32>,
+}
+
+impl Saved<'_> {
+    async fn end(
+        &self,
+        end: End,
+        co: &Coordinator,
+        rec: &mut JournalRecord,
+        frontier: &mut Frontier,
+    ) -> Result<EngineEnd, DownloadError> {
+        match end {
+            End::Failed(e) => {
+                commit(self.sh, self.journal, rec, RecordState::Paused).await?;
+                remember_host(self.journal, self.host, co.learned(false, self.learned)).await;
+                Err(e)
+            }
+            End::Stopped => {
+                commit(self.sh, self.journal, rec, RecordState::Paused).await?;
+                remember_host(self.journal, self.host, co.learned(false, self.learned)).await;
+                Ok(EngineEnd::Stopped {
+                    durable: self.sh.table().durable_bytes(),
+                })
+            }
+            End::Complete => {
+                commit(self.sh, self.journal, rec, RecordState::Downloading).await?;
+                remember_host(self.journal, self.host, co.learned(true, self.learned)).await;
+                let hash = match frontier.0.take() {
+                    Some(h) => h.await.ok().flatten(),
+                    None => None,
+                };
+                Ok(EngineEnd::Complete { hash })
+            }
+            End::Stalled(last_fault) => {
+                commit(self.sh, self.journal, rec, RecordState::Paused).await?;
+                Err(DownloadError::Stalled(last_fault))
+            }
         }
     }
 }

@@ -269,6 +269,18 @@ pub struct SegmentView {
     pub claimers: Vec<WorkerId>,
 }
 
+impl From<&crate::alloc::Segment> for SegmentView {
+    fn from(s: &crate::alloc::Segment) -> Self {
+        Self {
+            start: s.start,
+            end: s.end,
+            cursor: s.cursor,
+            durable: s.durable,
+            claimers: s.claimers.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnView {
     pub id: WorkerId,
