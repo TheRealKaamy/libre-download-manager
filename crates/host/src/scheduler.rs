@@ -155,12 +155,12 @@ pub async fn run(host: Arc<Host>) {
                 Fire::Sync(id, w) => (id, Some(w)),
             };
             if host.defer_while_offline(id) {
-                info!(queue = id, "scheduled start waits for the network");
+                info!(queue = %id, "scheduled start waits for the network");
                 continue;
             }
-            info!(queue = id, sync = window_start.is_some(), "scheduled start");
+            info!(queue = %id, sync = window_start.is_some(), "scheduled start");
             if let Err(e) = host.start_queue_at(id, window_start) {
-                warn!(queue = id, %e, "scheduled start failed");
+                warn!(queue = %id, %e, "scheduled start failed");
             }
         }
         // Views carry the next start time: refresh them after re-arming.
@@ -196,17 +196,17 @@ mod tests {
             start: Some((time(2, 0, 0, 0), Days::Daily)),
             ..Default::default()
         };
-        let q = vec![(1, json(&s), false)];
+        let q = vec![(QueueId(1), json(&s), false)];
         let mut t = Timers::default();
         let (f, sleep) = check(&mut t, &q, &at(1, 59));
         assert_eq!(f, Vec::<Fire>::new());
         assert_eq!(sleep, Duration::from_secs(30), "capped");
-        assert_eq!(t.next_for(1), Some(&at(2, 0)));
+        assert_eq!(t.next_for(QueueId(1)), Some(&at(2, 0)));
         let (f, _) = check(&mut t, &q, &at(2, 0));
-        assert_eq!(f, vec![Fire::Start(1)]);
+        assert_eq!(f, vec![Fire::Start(QueueId(1))]);
         let (f, _) = check(&mut t, &q, &at(2, 1));
         assert!(f.is_empty(), "re-armed for tomorrow");
-        assert_eq!(t.next_for(1).unwrap().date(), date(2026, 11, 14));
+        assert_eq!(t.next_for(QueueId(1)).unwrap().date(), date(2026, 11, 14));
     }
 
     #[test]
@@ -216,11 +216,14 @@ mod tests {
             stop: Some(time(6, 0, 0, 0)),
             ..Default::default()
         };
-        let q = vec![(1, json(&s), false)];
+        let q = vec![(QueueId(1), json(&s), false)];
         let mut t = Timers::default();
         check(&mut t, &q, &at(1, 0));
         // Woke at 05:00 (suspended over 02:00): still inside the window.
-        assert_eq!(check(&mut t, &q, &at(5, 0)).0, vec![Fire::Start(1)]);
+        assert_eq!(
+            check(&mut t, &q, &at(5, 0)).0,
+            vec![Fire::Start(QueueId(1))]
+        );
         let mut t = Timers::default();
         check(&mut t, &q, &at(1, 0));
         assert!(check(&mut t, &q, &at(7, 0)).0.is_empty(), "window over");
@@ -228,9 +231,9 @@ mod tests {
         s.start = Some((time(3, 0, 0, 0), Days::Daily));
         let mut t = Timers::default();
         check(&mut t, &q, &at(1, 0));
-        let q2 = vec![(1, json(&s), false)];
+        let q2 = vec![(QueueId(1), json(&s), false)];
         assert_eq!(check(&mut t, &q2, &at(2, 30)).0, Vec::<Fire>::new());
-        assert_eq!(t.next_for(1), Some(&at(3, 0)));
+        assert_eq!(t.next_for(QueueId(1)), Some(&at(3, 0)));
     }
 
     #[test]
@@ -240,13 +243,13 @@ mod tests {
             ..Default::default()
         };
         let mut t = Timers::default();
-        check(&mut t, &[(1, json(&s), true)], &at(1, 0));
+        check(&mut t, &[(QueueId(1), json(&s), true)], &at(1, 0));
         assert_eq!(
-            check(&mut t, &[(1, json(&s), true)], &at(2, 0)).0,
+            check(&mut t, &[(QueueId(1), json(&s), true)], &at(2, 0)).0,
             Vec::<Fire>::new()
         );
-        check(&mut t, &[(1, None, false)], &at(2, 1));
-        assert_eq!(t.next_for(1), None);
+        check(&mut t, &[(QueueId(1), None, false)], &at(2, 1));
+        assert_eq!(t.next_for(QueueId(1)), None);
     }
 
     #[test]
@@ -257,18 +260,18 @@ mod tests {
         };
         let mut t = Timers::default();
         t.sync.insert(
-            1,
+            QueueId(1),
             SyncNext {
                 at: at(2, 30),
                 window_start: at(2, 0),
             },
         );
-        let q = vec![(1, json(&s), false)];
+        let q = vec![(QueueId(1), json(&s), false)];
         let (f, sleep) = check(&mut t, &q, &at(2, 29));
         assert_eq!(f, Vec::<Fire>::new());
         assert_eq!(sleep, Duration::from_secs(30));
         let (f, _) = check(&mut t, &q, &at(2, 30));
-        assert_eq!(f, vec![Fire::Sync(1, at(2, 0))]);
+        assert_eq!(f, vec![Fire::Sync(QueueId(1), at(2, 0))]);
         assert!(check(&mut t, &q, &at(2, 31)).0.is_empty(), "fired once");
     }
 }

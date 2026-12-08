@@ -10,8 +10,8 @@ use rdm_core::download::Policy;
 use rdm_core::storage::remove_tree_within;
 use rdm_host::{Host, HostConfig, LocalClient};
 use rdm_ipc::api::{
-    AddOutcome, AddRequest, Client, DuplicateChoice, Event, EventMsg, Incoming, ItemStatus, Phase,
-    Reply, Request,
+    AddOutcome, AddRequest, Client, DuplicateChoice, Event, EventMsg, Incoming, ItemId, ItemStatus,
+    Phase, QueueId, Reply, Request,
 };
 use rdm_testsrv::TestServer;
 use tokio::sync::broadcast;
@@ -83,7 +83,7 @@ async fn call(h: &Arc<Host>, r: Request) -> Reply {
     h.handle(r).await.unwrap()
 }
 
-async fn add(h: &Arc<Host>, url: String, start: bool, queue: Option<i64>) -> i64 {
+async fn add(h: &Arc<Host>, url: String, start: bool, queue: Option<QueueId>) -> ItemId {
     match call(
         h,
         Request::Add(AddRequest {
@@ -100,7 +100,7 @@ async fn add(h: &Arc<Host>, url: String, start: bool, queue: Option<i64>) -> i64
     }
 }
 
-async fn status(h: &Arc<Host>, id: i64) -> ItemStatus {
+async fn status(h: &Arc<Host>, id: ItemId) -> ItemStatus {
     let Reply::Snapshot(s) = call(h, Request::List).await else {
         panic!()
     };
@@ -283,7 +283,7 @@ async fn queue_runs_and_paused_item_stays_paused() {
     .await;
     assert_eq!(status(&h, slow).await, ItemStatus::Paused);
     assert_eq!(status(&h, fast).await, ItemStatus::Completed);
-    assert_eq!(h.manager().running_ids(), [] as [i64; 0]);
+    assert_eq!(h.manager().running_ids(), [] as [ItemId; 0]);
     cleanup(&dir);
 }
 
@@ -573,7 +573,7 @@ async fn stop_time_pauses_a_running_queue() {
         matches!(st, ItemStatus::Paused | ItemStatus::Queued),
         "stopped, not finished: {st:?}"
     );
-    assert_eq!(h.manager().running_ids(), [] as [i64; 0]);
+    assert_eq!(h.manager().running_ids(), [] as [ItemId; 0]);
     cleanup(&dir);
 }
 
@@ -1040,7 +1040,7 @@ async fn only_one_download_or_queue_holds_the_action() {
     call(&h, set(a, Some(WhenDone::Sleep))).await;
     call(&h, set(b, Some(WhenDone::Shutdown))).await;
     let s = snapshot(&h).await;
-    let wd = |id: i64| s.items.iter().find(|i| i.id == id).unwrap().when_done;
+    let wd = |id: ItemId| s.items.iter().find(|i| i.id == id).unwrap().when_done;
     assert_eq!(
         (wd(a), wd(b)),
         (None, Some(WhenDone::Shutdown)),
@@ -1179,7 +1179,9 @@ async fn one_host_per_state_folder_and_requests_over_the_socket() {
             instance::call(&d3, &Request::List, Duration::from_secs(5)),
             instance::call(
                 &d3,
-                &Request::Start { ids: vec![424_242] },
+                &Request::Start {
+                    ids: vec![ItemId(424_242)],
+                },
                 Duration::from_secs(5),
             ),
         )

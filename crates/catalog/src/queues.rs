@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use rdm_core::journal::JournalError;
+use rdm_core::journal::{JournalError, RecordState};
 use rdm_model::num;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -14,37 +14,7 @@ use crate::{Catalog, now_unix, st};
 
 pub type Result<T> = std::result::Result<T, JournalError>;
 
-/// User-visible lifecycle of an item (engine state lives in the journal).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ItemStatus {
-    Queued,
-    Downloading,
-    Paused,
-    Completed,
-    Failed,
-}
-
-impl ItemStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Queued => "queued",
-            Self::Downloading => "downloading",
-            Self::Paused => "paused",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-        }
-    }
-
-    pub fn parse(s: &str) -> Self {
-        match s {
-            "downloading" => Self::Downloading,
-            "paused" => Self::Paused,
-            "completed" => Self::Completed,
-            "failed" => Self::Failed,
-            _ => Self::Queued,
-        }
-    }
-}
+pub use rdm_model::{ChecksumSource, ItemId, ItemStatus, QueueId, QueueKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewItem {
@@ -60,7 +30,7 @@ pub struct NewItem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
-    pub id: i64,
+    pub id: ItemId,
     /// Journal key of the download.
     pub key: String,
     pub url: String,
@@ -81,16 +51,15 @@ pub struct Item {
     pub checksum: Option<String>,
     /// Whether the finished file matched `checksum`; `None`: not checked.
     pub verified: Option<bool>,
-    /// Where `checksum` came from: `None` for the user, else "server" or "checksum-file".
-    pub checksum_source: Option<String>,
+    /// Where `checksum` came from: `None` for the user.
+    pub checksum_source: Option<ChecksumSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueRow {
-    pub id: i64,
+    pub id: QueueId,
     pub name: String,
-    /// "download" or "sync".
-    pub kind: String,
+    pub kind: QueueKind,
     pub builtin: bool,
     pub max_parallel: u32,
     pub retry_cap: Option<u32>,
@@ -116,8 +85,8 @@ pub struct ItemFacts {
     /// Final destination path (known after the probe).
     pub dest_path: Option<PathBuf>,
     pub resumable: bool,
-    /// Journal record state (`downloading`, `paused`, `completed`, ...).
-    pub state: Option<String>,
+    /// Journal record state.
+    pub state: Option<RecordState>,
     pub updated_unix: Option<i64>,
 }
 
@@ -185,7 +154,7 @@ fn queue_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
 pub struct Batch {
     pub id: i64,
     /// Item ids in order; the first is the first file.
-    pub items: Vec<i64>,
+    pub items: Vec<ItemId>,
     pub action_json: String,
 }
 
@@ -196,7 +165,7 @@ impl Catalog {
     // -- items ---------------------------------------------------------------
 
     /// Add an item with the given journal key. Returns its id.
-    pub fn add_item(&self, it: &NewItem, key: &str) -> Result<i64> {
+    pub fn add_item(&self, it: &NewItem, key: &str) -> Result<ItemId> {
         let conn = self.lock()?;
         let hj = serde_json::to_string(&it.headers).map_err(st)?;
         conn.query_row(
@@ -219,7 +188,7 @@ impl Catalog {
     }
 
     /// Set or clear (`None`) an item's speed limit.
-    pub fn set_item_speed_limit(&self, id: i64, limit: Option<u64>) -> Result<()> {
+    pub fn set_item_speed_limit(&self, id: ItemId, limit: Option<u64>) -> Result<()> {
         let conn = self.lock()?;
         conn.execute(
             "UPDATE items SET speed_limit = ?2 WHERE id = ?1",
@@ -231,7 +200,7 @@ impl Catalog {
 
     /// Set or clear an item's checksum ("algo:hex") as the user's; it is no
     /// longer verified.
-    pub fn set_item_checksum(&self, id: i64, checksum: Option<&str>) -> Result<()> {
+    pub fn set_item_checksum(&self, id: ItemId, checksum: Option<&str>) -> Result<()> {
         let conn = self.lock()?;
         conn.execute(
             "UPDATE items SET checksum = ?2, verified = NULL, checksum_source = NULL WHERE id = ?1",
@@ -244,7 +213,12 @@ impl Catalog {
     /// Record a checksum the server offered ("algo:hex", `source` "server" or
     /// "checksum-file") that the finished file matched. A checksum the user set
     /// meanwhile wins: then nothing changes.
-    pub fn set_item_server_checksum(&self, id: i64, checksum: &str, source: &str) -> Result<()> {
+    pub fn set_item_server_checksum(
+        &self,
+        id: ItemId,
+        checksum: &str,
+        source: ChecksumSource,
+    ) -> Result<()> {
         let conn = self.lock()?;
         conn.execute(
             "UPDATE items SET checksum = ?2, checksum_source = ?3, verified = 1 \
@@ -256,7 +230,7 @@ impl Catalog {
     }
 
     /// Record whether the finished file matched the checksum.
-    pub fn set_item_verified(&self, id: i64, verified: Option<bool>) -> Result<()> {
+    pub fn set_item_verified(&self, id: ItemId, verified: Option<bool>) -> Result<()> {
         let conn = self.lock()?;
         conn.execute(
             "UPDATE items SET verified = ?2 WHERE id = ?1",
@@ -266,7 +240,7 @@ impl Catalog {
         Ok(())
     }
 
-    pub fn item(&self, id: i64) -> Result<Option<Item>> {
+    pub fn item(&self, id: ItemId) -> Result<Option<Item>> {
         let conn = self.lock()?;
         let row = conn
             .query_row(
@@ -302,7 +276,12 @@ impl Catalog {
     }
 
     /// Update status; `Downloading` also stamps `last_try`. `error` is kept as given.
-    pub fn set_item_status(&self, id: i64, status: ItemStatus, error: Option<&str>) -> Result<()> {
+    pub fn set_item_status(
+        &self,
+        id: ItemId,
+        status: ItemStatus,
+        error: Option<&str>,
+    ) -> Result<()> {
         let conn = self.lock()?;
         if status == ItemStatus::Downloading {
             conn.execute(
@@ -321,7 +300,7 @@ impl Catalog {
 
     /// Remove an item row (and its queue and batch membership; a batch left
     /// without items goes too). Downloaded files are untouched.
-    pub fn remove_item(&self, id: i64) -> Result<()> {
+    pub fn remove_item(&self, id: ItemId) -> Result<()> {
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(st)?;
         tx.execute("DELETE FROM items WHERE id = ?1", params![id])
@@ -338,7 +317,7 @@ impl Catalog {
 
     /// Save a batch action over `items` (in order; the first is the first file).
     /// Ids that are not in the list are skipped; `None` when none are.
-    pub fn add_batch(&self, items: &[i64], action_json: &str) -> Result<Option<i64>> {
+    pub fn add_batch(&self, items: &[ItemId], action_json: &str) -> Result<Option<i64>> {
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(st)?;
         let id: i64 = tx
@@ -380,7 +359,7 @@ impl Catalog {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
+                    r.get::<_, ItemId>(2)?,
                 ))
             })
             .map_err(st)?;
@@ -410,7 +389,7 @@ impl Catalog {
     }
 
     /// Journal facts for every item that has a journal record, by item id.
-    pub fn item_facts(&self) -> Result<HashMap<i64, ItemFacts>> {
+    pub fn item_facts(&self) -> Result<HashMap<ItemId, ItemFacts>> {
         let conn = self.lock()?;
         let mut q = conn
             .prepare(
@@ -421,13 +400,16 @@ impl Catalog {
         let rows = q
             .query_map([], |r| {
                 Ok((
-                    r.get::<_, i64>(0)?,
+                    r.get::<_, ItemId>(0)?,
                     ItemFacts {
                         total: r.get::<_, Option<i64>>(1)?.map(num::i64_to_u64),
                         durable: num::i64_to_u64(r.get::<_, i64>(2)?),
                         dest_path: r.get::<_, Option<String>>(3)?.map(PathBuf::from),
                         resumable: r.get(4)?,
-                        state: r.get(5)?,
+                        state: r
+                            .get::<_, Option<String>>(5)?
+                            .as_deref()
+                            .and_then(RecordState::parse),
                         updated_unix: r.get(6)?,
                     },
                 ))
@@ -437,19 +419,21 @@ impl Catalog {
     }
 
     /// The queue each queued item belongs to.
-    pub fn item_queues(&self) -> Result<HashMap<i64, i64>> {
+    pub fn item_queues(&self) -> Result<HashMap<ItemId, QueueId>> {
         let conn = self.lock()?;
         let mut q = conn
             .prepare("SELECT item_id, queue_id FROM queue_items")
             .map_err(st)?;
         let rows = q
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .query_map([], |r| {
+                Ok((r.get::<_, ItemId>(0)?, r.get::<_, QueueId>(1)?))
+            })
             .map_err(st)?;
         rows.map(|r| r.map_err(st)).collect()
     }
 
     /// Items with exactly this URL (to find duplicates).
-    pub fn items_by_url(&self, url: &str) -> Result<Vec<i64>> {
+    pub fn items_by_url(&self, url: &str) -> Result<Vec<ItemId>> {
         let conn = self.lock()?;
         let mut q = conn
             .prepare("SELECT id FROM items WHERE url = ?1 ORDER BY id")
@@ -459,7 +443,7 @@ impl Catalog {
     }
 
     /// Change editable fields of an item.
-    pub fn edit_item(&self, id: i64, e: &ItemEdit) -> Result<()> {
+    pub fn edit_item(&self, id: ItemId, e: &ItemEdit) -> Result<()> {
         let conn = self.lock()?;
         if let Some(u) = &e.url {
             conn.execute("UPDATE items SET url = ?2 WHERE id = ?1", params![id, u])
@@ -521,12 +505,7 @@ impl Catalog {
         .map_err(st)
     }
 
-    pub fn create_queue(&self, name: &str, kind: &str) -> Result<i64> {
-        if !matches!(kind, "download" | "sync") {
-            return Err(JournalError::Storage(format!(
-                "unknown queue kind {kind:?}"
-            )));
-        }
+    pub fn create_queue(&self, name: &str, kind: QueueKind) -> Result<QueueId> {
         let conn = self.lock()?;
         conn.query_row(
             "INSERT INTO queues (name, kind) VALUES (?1, ?2) RETURNING id",
@@ -555,7 +534,7 @@ impl Catalog {
     }
 
     /// Rename a custom queue (built-in names are fixed).
-    pub fn rename_queue(&self, id: i64, name: &str) -> Result<()> {
+    pub fn rename_queue(&self, id: QueueId, name: &str) -> Result<()> {
         let conn = self.lock()?;
         conn.execute(
             "UPDATE queues SET name = ?2 WHERE id = ?1 AND builtin = 0",
@@ -566,7 +545,7 @@ impl Catalog {
     }
 
     /// Delete a custom queue (built-in ones are kept). Items stay in the list.
-    pub fn delete_queue(&self, id: i64) -> Result<()> {
+    pub fn delete_queue(&self, id: QueueId) -> Result<()> {
         let conn = self.lock()?;
         conn.execute(
             "DELETE FROM queues WHERE id = ?1 AND builtin = 0",
@@ -577,7 +556,7 @@ impl Catalog {
     }
 
     /// Item ids of a queue, in order.
-    pub fn queue_items(&self, queue_id: i64) -> Result<Vec<i64>> {
+    pub fn queue_items(&self, queue_id: QueueId) -> Result<Vec<ItemId>> {
         let conn = self.lock()?;
         let mut q = conn
             .prepare(
@@ -589,7 +568,7 @@ impl Catalog {
     }
 
     /// Put an item at the end of a queue. An item is in at most one queue.
-    pub fn enqueue(&self, queue_id: i64, item_id: i64) -> Result<()> {
+    pub fn enqueue(&self, queue_id: QueueId, item_id: ItemId) -> Result<()> {
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(st)?;
         tx.execute(
@@ -606,7 +585,7 @@ impl Catalog {
         tx.commit().map_err(st)
     }
 
-    pub fn dequeue(&self, item_id: i64) -> Result<()> {
+    pub fn dequeue(&self, item_id: ItemId) -> Result<()> {
         let conn = self.lock()?;
         conn.execute(
             "DELETE FROM queue_items WHERE item_id = ?1",
@@ -617,7 +596,7 @@ impl Catalog {
     }
 
     /// Rewrite a queue's order (ids not in the queue are ignored).
-    pub fn set_queue_order(&self, queue_id: i64, order: &[i64]) -> Result<()> {
+    pub fn set_queue_order(&self, queue_id: QueueId, order: &[ItemId]) -> Result<()> {
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(st)?;
         for (pos, id) in order.iter().enumerate() {
@@ -739,10 +718,10 @@ mod tests {
         let c = Catalog::open_in_memory().unwrap();
         let a = c.add_item(&new_item(1), "ka").unwrap();
         let b = c.add_item(&new_item(2), "kb").unwrap();
-        assert_eq!(c.add_batch(&[9999], "{}").unwrap(), None);
+        assert_eq!(c.add_batch(&[ItemId(9999)], "{}").unwrap(), None);
         assert_eq!(c.batches().unwrap(), Vec::<Batch>::new());
         let id = c
-            .add_batch(&[b, 9999, a, b], r#""open_folder""#)
+            .add_batch(&[b, ItemId(9999), a, b], r#""open_folder""#)
             .unwrap()
             .unwrap();
         let got = c.batches().unwrap();
@@ -842,8 +821,8 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                ("main".into(), "download".into(), true),
-                ("sync".into(), "sync".into(), true)
+                ("main".into(), QueueKind::Download, true),
+                ("sync".into(), QueueKind::Sync, true)
             ]
         );
         assert!(
@@ -858,7 +837,7 @@ mod tests {
     fn items_queues_order_and_status() {
         let c = Catalog::open_in_memory().unwrap();
         let main = c.queue_by_name("main").unwrap().unwrap();
-        let ids: Vec<i64> = (0..3)
+        let ids: Vec<ItemId> = (0..3)
             .map(|n| c.add_item(&new_item(n), &format!("k{n}")).unwrap())
             .collect();
         for id in &ids {
@@ -871,7 +850,7 @@ mod tests {
             c.queue_items(main.id).unwrap(),
             vec![ids[2], ids[0], ids[1]]
         );
-        let q2 = c.create_queue("night", "download").unwrap();
+        let q2 = c.create_queue("night", QueueKind::Download).unwrap();
         c.enqueue(q2, ids[0]).unwrap();
         assert_eq!(
             c.queue_items(main.id).unwrap(),

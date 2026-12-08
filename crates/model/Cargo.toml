@@ -12,3 +12,11 @@ workspace = true
 
 [dependencies]
 serde.workspace = true
+# Only for the catalog: ids go into and come out of SQLite as they are.
+rusqlite = { workspace = true, optional = true }
+
+[features]
+sqlite = ["dep:rusqlite"]
+
+[dev-dependencies]
+serde_json.workspace = true

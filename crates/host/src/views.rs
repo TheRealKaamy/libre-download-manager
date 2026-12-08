@@ -6,8 +6,8 @@ use rdm_catalog::queues::{Category, Item, ItemFacts, ItemStatus as CatStatus, Qu
 use rdm_core::download::{DownloadView, Phase as EnginePhase};
 use rdm_core::journal::{JournalRecord, RecordState};
 use rdm_ipc::api::{
-    CategoryView, ConnectionView, DetailView, ItemStatus, ItemView, Phase, ProgressView, QueueKind,
-    QueueView, Span,
+    CategoryView, ConnectionView, DetailView, ItemId, ItemStatus, ItemView, Phase, ProgressView,
+    QueueId, QueueView, Span,
 };
 
 /// Spans per item in list updates.
@@ -51,7 +51,7 @@ pub fn referer(headers: &[(String, String)]) -> Option<String> {
         .map(|(_, v)| v.clone())
 }
 
-pub fn item_view(it: &Item, facts: Option<&ItemFacts>, queue: Option<i64>) -> ItemView {
+pub fn item_view(it: &Item, facts: Option<&ItemFacts>, queue: Option<QueueId>) -> ItemView {
     let status = status(it.status);
     let total = facts.and_then(|f| f.total);
     let mut done = facts.map_or(0, |f| f.durable);
@@ -81,7 +81,7 @@ pub fn item_view(it: &Item, facts: Option<&ItemFacts>, queue: Option<i64>) -> It
         when_done: None,
         checksum: it.checksum.clone(),
         verified: it.verified,
-        checksum_source: it.checksum_source.clone(),
+        checksum_source: it.checksum_source,
     }
 }
 
@@ -97,17 +97,13 @@ pub fn queue_display_name(name: &str) -> &str {
 pub fn queue_view(
     q: &QueueRow,
     running: bool,
-    items: Vec<i64>,
+    items: Vec<ItemId>,
     next_start_unix: Option<i64>,
 ) -> QueueView {
     QueueView {
         id: q.id,
         name: q.name.clone(),
-        kind: if q.kind == "sync" {
-            QueueKind::Sync
-        } else {
-            QueueKind::Download
-        },
+        kind: q.kind,
         builtin: q.builtin,
         max_parallel: q.max_parallel,
         retry_cap: q.retry_cap,
@@ -143,7 +139,12 @@ fn phase(p: EnginePhase) -> Phase {
 }
 
 /// Live view of a running download; spans coalesced to at most `max_spans`.
-pub fn progress_view(id: i64, v: &DownloadView, has_slot: bool, max_spans: usize) -> ProgressView {
+pub fn progress_view(
+    id: ItemId,
+    v: &DownloadView,
+    has_slot: bool,
+    max_spans: usize,
+) -> ProgressView {
     let spans: Vec<Span> = v
         .segments
         .iter()
@@ -180,7 +181,7 @@ pub fn progress_view(id: i64, v: &DownloadView, has_slot: bool, max_spans: usize
 }
 
 /// Detail of a stopped download from its journal record: what is on disk.
-pub fn stored_detail(id: i64, rec: &JournalRecord, total: Option<u64>) -> DetailView {
+pub fn stored_detail(id: ItemId, rec: &JournalRecord, total: Option<u64>) -> DetailView {
     let spans: Vec<Span> = rec
         .segments
         .iter()

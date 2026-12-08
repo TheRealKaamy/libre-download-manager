@@ -542,6 +542,10 @@ pub(crate) mod tests {
     use super::*;
     use rdm_ipc::api::QueueKind;
 
+    pub fn ids(n: &[i64]) -> Vec<ItemId> {
+        n.iter().copied().map(ItemId).collect()
+    }
+
     pub fn item(id: ItemId, name: &str, status: ItemStatus, added: i64) -> ItemView {
         ItemView {
             id,
@@ -582,7 +586,7 @@ pub(crate) mod tests {
             },
             items,
             queues: vec![QueueView {
-                id: 1,
+                id: QueueId(1),
                 name: "main".into(),
                 kind: QueueKind::Download,
                 builtin: true,
@@ -606,55 +610,55 @@ pub(crate) mod tests {
     fn views_filters_and_sorting() {
         let mut s = Store::new();
         s.apply_snapshot(snapshot(vec![
-            item(1, "b.iso", ItemStatus::Completed, 10),
-            item(2, "a.zip", ItemStatus::Paused, 20),
-            item(3, "c.mp4", ItemStatus::Queued, 30),
+            item(ItemId(1), "b.iso", ItemStatus::Completed, 10),
+            item(ItemId(2), "a.zip", ItemStatus::Paused, 20),
+            item(ItemId(3), "c.mp4", ItemStatus::Queued, 30),
         ]));
-        assert_eq!(s.index(), &[3, 2, 1], "newest first");
+        assert_eq!(s.index(), ids(&[3, 2, 1]), "newest first");
         s.sort_by(Col::Name);
-        assert_eq!(s.index(), &[2, 1, 3]);
+        assert_eq!(s.index(), ids(&[2, 1, 3]));
         s.sort_by(Col::Name);
-        assert_eq!(s.index(), &[3, 1, 2]);
+        assert_eq!(s.index(), ids(&[3, 1, 2]));
         s.set_view(View::Unfinished);
-        assert_eq!(s.index(), &[3, 2]);
+        assert_eq!(s.index(), ids(&[3, 2]));
         s.set_filter("ZIP", false);
-        assert_eq!(s.index(), &[2]);
+        assert_eq!(s.index(), ids(&[2]));
         s.set_view(View::Finished);
         s.set_filter("zip", true);
-        assert_eq!(s.index(), &[2], "F3 searches everything");
+        assert_eq!(s.index(), ids(&[2]), "F3 searches everything");
     }
 
     #[test]
     fn downloading_and_failed_views() {
         let mut s = Store::new();
         s.apply_snapshot(snapshot(vec![
-            item(1, "a", ItemStatus::Downloading, 10),
-            item(2, "b", ItemStatus::Failed, 20),
-            item(3, "c", ItemStatus::Paused, 30),
+            item(ItemId(1), "a", ItemStatus::Downloading, 10),
+            item(ItemId(2), "b", ItemStatus::Failed, 20),
+            item(ItemId(3), "c", ItemStatus::Paused, 30),
         ]));
         s.set_view(View::Downloading);
-        assert_eq!(s.index(), &[1]);
+        assert_eq!(s.index(), ids(&[1]));
         s.set_view(View::Failed);
-        assert_eq!(s.index(), &[2]);
+        assert_eq!(s.index(), ids(&[2]));
         assert_eq!(s.count(&View::Failed), 1);
     }
 
     #[test]
     fn events_after_snapshot_apply_older_ones_dont() {
         let mut s = Store::new();
-        s.apply_snapshot(snapshot(vec![item(1, "a", ItemStatus::Paused, 1)]));
+        s.apply_snapshot(snapshot(vec![item(ItemId(1), "a", ItemStatus::Paused, 1)]));
         let old = EventMsg {
             seq: 9,
-            event: Event::ItemRemoved(1),
+            event: Event::ItemRemoved(ItemId(1)),
         };
         assert!(!s.apply(&old));
-        assert!(s.items.contains_key(&1));
+        assert!(s.items.contains_key(&ItemId(1)));
         let new = EventMsg {
             seq: 11,
-            event: Event::ItemChanged(item(1, "a", ItemStatus::Completed, 1)),
+            event: Event::ItemChanged(item(ItemId(1), "a", ItemStatus::Completed, 1)),
         };
         s.apply(&new);
-        assert_eq!(s.items[&1].status, ItemStatus::Completed);
+        assert_eq!(s.items[&ItemId(1)].status, ItemStatus::Completed);
         assert!(s.apply(&EventMsg {
             seq: 0,
             event: Event::Resync
@@ -664,7 +668,7 @@ pub(crate) mod tests {
     #[test]
     fn index_rebuilds_only_on_change() {
         let mut s = Store::new();
-        s.apply_snapshot(snapshot(vec![item(1, "a", ItemStatus::Paused, 1)]));
+        s.apply_snapshot(snapshot(vec![item(ItemId(1), "a", ItemStatus::Paused, 1)]));
         s.index();
         let g = s.generation;
         s.index();
@@ -673,7 +677,7 @@ pub(crate) mod tests {
         s.apply(&EventMsg {
             seq: 12,
             event: Event::Progress(vec![ProgressView {
-                id: 1,
+                id: ItemId(1),
                 phase: Phase::Downloading,
                 name: None,
                 total: Some(1000),

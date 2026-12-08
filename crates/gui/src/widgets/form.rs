@@ -9,6 +9,7 @@ use egui::{
     Align, Color32, CornerRadius, Id, Key, Layout, Rect, Response, Sense, Stroke, Ui, UiBuilder,
     WidgetInfo, WidgetType, pos2, vec2,
 };
+use rdm_ipc::api::ChecksumSource;
 use rdm_model::num;
 
 use crate::list::galley;
@@ -483,8 +484,8 @@ pub fn field_info_row(
 
 /// The info text for a checksum field that holds a checksum the server offered
 /// (`source` "server" or "checksum-file").
-pub fn server_checksum_info(source: &str) -> &'static str {
-    if source == "checksum-file" {
+pub fn server_checksum_info(source: ChecksumSource) -> &'static str {
+    if source == ChecksumSource::ChecksumFile {
         "rdm found this checksum in a checksum file next to the download on the \
          server. When the download finishes, rdm checks the file with it.\n\n\
          If the website shows a different checksum, paste that one here instead."
@@ -499,9 +500,9 @@ pub fn server_checksum_info(source: &str) -> &'static str {
 pub fn checksum_state(it: &rdm_ipc::api::ItemView) -> Option<String> {
     let c = it.checksum.as_deref()?;
     let kind = rdm_ipc::text::checksum_kind(c).unwrap_or("Checksum");
-    let kind = match it.checksum_source.as_deref() {
-        Some("checksum-file") => format!("{kind} from a checksum file"),
-        Some(_) => format!("{kind} from the server"),
+    let kind = match it.checksum_source {
+        Some(ChecksumSource::ChecksumFile) => format!("{kind} from a checksum file"),
+        Some(ChecksumSource::Server) => format!("{kind} from the server"),
         None => kind.to_string(),
     };
     Some(match it.verified {

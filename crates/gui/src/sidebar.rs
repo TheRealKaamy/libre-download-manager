@@ -3,6 +3,7 @@
 
 use egui::{CornerRadius, FontId, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
+use rdm_ipc::api::QueueId;
 
 use crate::app::{Action, RdmApp};
 use crate::list::galley;
@@ -102,7 +103,7 @@ impl RdmApp {
             None,
         );
         section(ui, pal, "Queues");
-        let queues: Vec<(i64, String, bool, bool, bool)> = self
+        let queues: Vec<(QueueId, String, bool, bool, bool)> = self
             .store
             .queues
             .iter()

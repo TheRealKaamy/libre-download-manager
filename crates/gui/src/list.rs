@@ -8,7 +8,7 @@ use egui::{
     Color32, CornerRadius, CursorIcon, FontId, Galley, Painter, Rect, Sense, Stroke, Ui, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{ItemStatus, ItemView, ProgressView};
+use rdm_ipc::api::{ItemId, ItemStatus, ItemView, ProgressView, QueueId};
 
 use crate::app::{Action, Density, RdmApp, default_width};
 use crate::fmt;
@@ -529,7 +529,7 @@ impl RdmApp {
 
     fn rows(&mut self, ui: &mut Ui, cols: &[(Col, f32, f32)], pal: &Palette) {
         let row_h = self.row_h();
-        let ids: Vec<i64> = self.store.index().to_vec();
+        let ids: Vec<ItemId> = self.store.index().to_vec();
         if ids.is_empty() {
             self.empty_state(ui, pal);
             return;
@@ -847,7 +847,7 @@ impl RdmApp {
             .show(|ui| self.row_menu(ui, id, finished, active));
     }
 
-    fn row_menu(&mut self, ui: &mut Ui, id: i64, finished: bool, active: bool) {
+    fn row_menu(&mut self, ui: &mut Ui, id: ItemId, finished: bool, active: bool) {
         if finished
             && menu::item(
                 ui,
@@ -896,7 +896,7 @@ impl RdmApp {
         if menu::item(ui, Lead::Icon(icon::COPY), "Copy address", None, true).clicked() {
             self.act(Action::CopyUrl(id));
         }
-        let queues: Vec<(i64, String)> = self
+        let queues: Vec<(QueueId, String)> = self
             .store
             .queues
             .iter()

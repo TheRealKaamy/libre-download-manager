@@ -3523,6 +3523,7 @@ name = "rdm-ipc"
 version = "0.8.0"
 dependencies = [
  "interprocess",
+ "rdm-model",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3532,7 +3533,9 @@ dependencies = [
 name = "rdm-model"
 version = "0.8.0"
 dependencies = [
+ "rusqlite",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

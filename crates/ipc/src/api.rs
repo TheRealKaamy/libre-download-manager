@@ -8,25 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub type ItemId = i64;
-pub type QueueId = i64;
-
-/// User-visible lifecycle of an item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ItemStatus {
-    Queued,
-    Downloading,
-    Paused,
-    Completed,
-    Failed,
-}
-
-impl ItemStatus {
-    pub fn is_finished(self) -> bool {
-        self == Self::Completed
-    }
-}
+pub use rdm_model::{ChecksumSource, ItemId, ItemStatus, QueueId, QueueKind};
 
 /// What a running download is doing right now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,10 +43,9 @@ pub struct ItemView {
     /// Whether the finished file matched `checksum`; `None`: not checked (yet).
     #[serde(default)]
     pub verified: Option<bool>,
-    /// Where `checksum` came from: `None` = the user; "server" (the server's
-    /// headers) or "checksum-file" (a file next to the download).
+    /// Where `checksum` came from: `None` when the user typed it.
     #[serde(default)]
-    pub checksum_source: Option<String>,
+    pub checksum_source: Option<ChecksumSource>,
     #[serde(default)]
     pub category: Option<String>,
     #[serde(default)]
@@ -171,13 +152,6 @@ pub struct ProgressView {
     pub attempt: u32,
     #[serde(default)]
     pub spans: Vec<Span>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum QueueKind {
-    Download,
-    Sync,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -295,7 +269,7 @@ pub struct ProbeView {
     #[serde(default)]
     pub checksum: Option<String>,
     #[serde(default)]
-    pub checksum_source: Option<String>,
+    pub checksum_source: Option<ChecksumSource>,
 }
 
 /// What to do when an added download matches an existing one.
@@ -927,7 +901,10 @@ mod tests {
 
     #[test]
     fn request_is_jsonrpc_method_params() {
-        let v = serde_json::to_value(Request::Start { ids: vec![3] }).unwrap();
+        let v = serde_json::to_value(Request::Start {
+            ids: vec![ItemId(3)],
+        })
+        .unwrap();
         assert_eq!(
             v,
             serde_json::json!({"method": "items.start", "params": {"ids": [3]}})
@@ -955,7 +932,7 @@ mod tests {
         let e = EventMsg {
             seq: 9,
             event: Event::Finished {
-                id: 2,
+                id: ItemId(2),
                 by_queue: true,
             },
         };

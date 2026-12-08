@@ -24,6 +24,7 @@ use rdm_core::download::{
 use rdm_core::journal::{Journal, JournalError, RecordState};
 use rdm_core::limit::Limiter;
 use rdm_core::proto::DigestOrigin;
+use rdm_model::{ChecksumSource, ItemId, QueueId};
 use tokio::sync::{Semaphore, broadcast, watch};
 use tracing::{debug, info, warn};
 use url::Url;
@@ -88,20 +89,20 @@ impl Handle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManagerEvent {
     /// A run was created (it may still wait for a slot).
-    Started { id: i64, origin: Origin },
+    Started { id: ItemId, origin: Origin },
     /// It got a slot and is transferring.
-    Active { id: i64 },
+    Active { id: ItemId },
     /// The run ended; the item's status is already recorded. `replaced`: a new run
     /// of the same item is already waiting behind it.
     Finished {
-        id: i64,
+        id: ItemId,
         done: Done,
         origin: Origin,
         replaced: bool,
     },
     /// A queue session changed the item or its queue in the catalog (dequeued a
     /// finished item, reordered, marked it failed).
-    Changed { id: i64, queue: Option<i64> },
+    Changed { id: ItemId, queue: Option<QueueId> },
 }
 
 /// The shared download-limit window and whether it has unsaved changes.
@@ -116,7 +117,7 @@ pub struct Manager {
     journal: Arc<dyn Journal>,
     slots: Arc<Semaphore>,
     max_total: Mutex<u32>,
-    running: Mutex<HashMap<i64, Handle>>,
+    running: Mutex<HashMap<ItemId, Handle>>,
     runs: AtomicU64,
     quota: Mutex<Ledger>,
     events: broadcast::Sender<ManagerEvent>,
@@ -196,37 +197,37 @@ impl Manager {
         *cur = n;
     }
 
-    pub fn running_ids(&self) -> Vec<i64> {
+    pub fn running_ids(&self) -> Vec<ItemId> {
         self.running
             .lock()
             .map(|m| m.keys().copied().collect())
             .unwrap_or_default()
     }
 
-    pub fn handle(&self, id: i64) -> Option<Handle> {
+    pub fn handle(&self, id: ItemId) -> Option<Handle> {
         self.running.lock().ok().and_then(|m| m.get(&id).cloned())
     }
 
-    pub fn handles(&self) -> Vec<(i64, Handle)> {
+    pub fn handles(&self) -> Vec<(ItemId, Handle)> {
         self.running
             .lock()
             .map(|m| m.iter().map(|(k, v)| (*k, v.clone())).collect())
             .unwrap_or_default()
     }
 
-    pub fn is_running(&self, id: i64) -> bool {
+    pub fn is_running(&self, id: ItemId) -> bool {
         self.handle(id).is_some()
     }
 
     /// Whether `run` is the item's current run (not ended, not replaced).
-    pub fn is_current(&self, id: i64, run: u64) -> bool {
+    pub fn is_current(&self, id: ItemId, run: u64) -> bool {
         self.running
             .lock()
             .is_ok_and(|m| m.get(&id).is_some_and(|h| h.run == run))
     }
 
     /// Tell listeners that a queue session changed `id` (or its queue) in the catalog.
-    pub fn touch(&self, id: i64, queue: Option<i64>) {
+    pub fn touch(&self, id: ItemId, queue: Option<QueueId>) {
         let _ = self.events.send(ManagerEvent::Changed { id, queue });
     }
 
@@ -263,7 +264,7 @@ impl Manager {
     }
 
     /// Pause one download (no-op if it isn't running).
-    pub fn stop(&self, id: i64) -> bool {
+    pub fn stop(&self, id: ItemId) -> bool {
         match self.handle(id) {
             Some(h) => {
                 h.stop();
@@ -395,7 +396,7 @@ impl Manager {
             .catalog
             .set_item_status(it.id, ItemStatus::Downloading, None)
         {
-            warn!(item = it.id, %e, "could not record download start");
+            warn!(item = %it.id, %e, "could not record download start");
         }
         let _ = self.events.send(ManagerEvent::Active { id: it.id });
         let done = run_item(
@@ -415,7 +416,7 @@ impl Manager {
     /// The item's status after a run. A queue's item that failed in a way worth
     /// retrying goes back to "queued" (its session decides about retries); the same
     /// failure of a download the user started is shown as failed.
-    fn record(&self, id: i64, origin: Origin, done: &Done, checked: Option<&str>) {
+    fn record(&self, id: ItemId, origin: Origin, done: &Done, checked: Option<&str>) {
         let (status, err) = match done {
             Done::Unchanged | Done::Finished(ItemOutcome::Completed, _) => {
                 (ItemStatus::Completed, None)
@@ -427,7 +428,7 @@ impl Manager {
             Done::Finished(_, e) => (ItemStatus::Failed, e.clone()),
         };
         if let Err(e) = self.catalog.set_item_status(id, status, err.as_deref()) {
-            warn!(item = id, %e, "could not record download result");
+            warn!(item = %id, %e, "could not record download result");
         }
         // The engine checked the file against the checksum it was given; it still
         // counts if the user didn't change it meanwhile.
@@ -441,13 +442,13 @@ impl Manager {
                 .is_some_and(|it| it.checksum.as_deref() == Some(c))
             && let Err(e) = self.catalog.set_item_verified(id, Some(true))
         {
-            warn!(item = id, %e, "could not record the checksum result");
+            warn!(item = %id, %e, "could not record the checksum result");
         }
     }
 
     /// Change a running download's speed limit (`None` = unlimited). The caller
     /// stores it too; downloads that aren't running pick it up when they start.
-    pub fn set_speed_limit(&self, id: i64, limit: Option<u64>) {
+    pub fn set_speed_limit(&self, id: ItemId, limit: Option<u64>) {
         if let Some(h) = self.handle(id) {
             h.limiter.set_rate(limit);
         }
@@ -533,7 +534,7 @@ async fn run_item(
             match check_remote(&url, &it.headers, &rec.identity, &policy).await {
                 Ok(RemoteState::Unchanged) => return Done::Unchanged,
                 Ok(RemoteState::Changed(why)) => {
-                    info!(item = it.id, why, "remote changed; re-downloading");
+                    info!(item = %it.id, why, "remote changed; re-downloading");
                     // Replace the file this item produced (and only that file).
                     file_name = rec
                         .dest_path
@@ -566,19 +567,19 @@ async fn run_item(
             // The file matched a checksum the server offered: keep it on record.
             if let Some(d) = c.digest.filter(|d| d.origin.is_server()) {
                 let source = match d.origin {
-                    DigestOrigin::Sidecar => "checksum-file",
-                    _ => "server",
+                    DigestOrigin::Sidecar => ChecksumSource::ChecksumFile,
+                    _ => ChecksumSource::Server,
                 };
                 let stored = rdm_core::proto::stored_checksum(d.algo, &d.value);
                 if let Err(e) = catalog.set_item_server_checksum(id, &stored, source) {
-                    warn!(item = id, %e, "could not record the server's checksum");
+                    warn!(item = %id, %e, "could not record the server's checksum");
                 }
             }
             Done::Finished(ItemOutcome::Completed, None)
         }
         Ok(Outcome::Paused { .. }) => Done::Finished(ItemOutcome::Paused, None),
         Err(e) => {
-            debug!(item = it.id, %e, "download failed");
+            debug!(item = %it.id, %e, "download failed");
             Done::Finished(classify(&e), Some(e.to_string()))
         }
     }

@@ -966,7 +966,7 @@ mod tests {
 
     fn pv(received: u64, speed: f64) -> ProgressView {
         ProgressView {
-            id: 1,
+            id: ItemId(1),
             phase: rdm_ipc::api::Phase::Downloading,
             name: None,
             total: Some(10_000_000),

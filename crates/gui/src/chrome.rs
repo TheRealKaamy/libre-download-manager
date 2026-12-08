@@ -4,7 +4,7 @@
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Align, Color32, CornerRadius, Layout, Painter, Pos2, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::NoticeLevel;
+use rdm_ipc::api::{NoticeLevel, QueueId};
 use rdm_model::num;
 
 use crate::app::{Action, Density, RdmApp};
@@ -350,7 +350,7 @@ impl RdmApp {
                 self.act(Action::Queues(self.focused_queue()));
             }
             menu::separator(ui);
-            let queues: Vec<(i64, String, bool)> = self
+            let queues: Vec<(QueueId, String, bool)> = self
                 .store
                 .queues
                 .iter()

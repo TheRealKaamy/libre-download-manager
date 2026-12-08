@@ -26,7 +26,7 @@ use rdm_core::download::{self, DownloadRequest, DownloadView, Outcome, Phase, Po
 use rdm_core::journal::Journal;
 use rdm_core::proto;
 use rdm_core::transport::TlsRoots;
-use rdm_model::num;
+use rdm_model::{ItemId, QueueKind, num};
 use rustls::pki_types::CertificateDer;
 use tokio::sync::watch;
 use url::Url;
@@ -572,7 +572,7 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
                 out!(
                     "[{}] {} queue, {} at once{}",
                     row.name,
-                    row.kind,
+                    row.kind.as_str(),
                     row.max_parallel,
                     row.schedule_json
                         .as_ref()
@@ -594,7 +594,12 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
         }
         QueueCmd::Create { name, sync, state } => {
             let c = open_catalog(&state)?;
-            c.create_queue(&name, if sync { "sync" } else { "download" })?;
+            let kind = if sync {
+                QueueKind::Sync
+            } else {
+                QueueKind::Download
+            };
+            c.create_queue(&name, kind)?;
             Ok(ExitCode::SUCCESS)
         }
         QueueCmd::Set {
@@ -643,7 +648,7 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
         }
         QueueCmd::Remove { id, state } => {
             let c = open_catalog(&state)?;
-            c.remove_item(id)?;
+            c.remove_item(ItemId(id))?;
             Ok(ExitCode::SUCCESS)
         }
         QueueCmd::Move {
@@ -655,7 +660,7 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
             let c = open_catalog(&state)?;
             let row = queue_row(&c, &queue)?;
             let mut order = c.queue_items(row.id)?;
-            let Some(i) = order.iter().position(|x| *x == id) else {
+            let Some(i) = order.iter().position(|x| *x == ItemId(id)) else {
                 bail!("item {id} is not in queue {queue}")
             };
             let v = order.remove(i);

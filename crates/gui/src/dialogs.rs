@@ -12,7 +12,9 @@ use std::sync::mpsc;
 
 use egui::{Key, RichText, Ui, Vec2, ViewportCommand, ViewportId, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{AddRequest, DuplicateChoice, ItemId, ItemPatch, ProbeView, QueueId, Request};
+use rdm_ipc::api::{
+    AddRequest, ChecksumSource, DuplicateChoice, ItemId, ItemPatch, ProbeView, QueueId, Request,
+};
 
 use crate::app::{Action, Pending, RdmApp};
 use crate::fmt;
@@ -90,7 +92,7 @@ pub struct FileInfo {
     pub checksum: String,
     /// The checksum the server offered (hex) and from where, filled into
     /// `checksum`; left unchanged, the engine finds it again itself.
-    pub server_checksum: Option<(String, String)>,
+    pub server_checksum: Option<(String, ChecksumSource)>,
     pub remember_folder: bool,
     pub queue: Option<QueueId>,
     pub browser: Option<BrowserContext>,
@@ -126,7 +128,7 @@ impl FileInfo {
             let c = p.checksum.as_deref()?;
             Some((
                 form::checksum_hex(c).to_string(),
-                p.checksum_source.clone().unwrap_or_else(|| "server".into()),
+                p.checksum_source.unwrap_or(ChecksumSource::Server),
             ))
         });
         Self {
@@ -237,13 +239,25 @@ pub struct Properties {
 }
 
 /// "New address" for a download whose link expired or broke.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct NewAddress {
     pub id: ItemId,
     pub url: String,
     pub error: Option<String>,
     pub busy: bool,
     pub focused: bool,
+}
+
+impl NewAddress {
+    pub fn new(id: ItemId) -> Self {
+        Self {
+            id,
+            url: String::new(),
+            error: None,
+            busy: false,
+            focused: false,
+        }
+    }
 }
 
 /// What a dialog window asks for.
@@ -838,7 +852,7 @@ impl RdmApp {
                 .as_ref()
                 .filter(|_| f.is_server_checksum())
                 .map_or(form::CHECKSUM_INFO, |(_, src)| {
-                    form::server_checksum_info(src)
+                    form::server_checksum_info(*src)
                 });
             form::field_info_row(
                 ui,
@@ -1369,7 +1383,6 @@ impl RdmApp {
             );
             let pr_info = it
                 .checksum_source
-                .as_deref()
                 .filter(|_| {
                     it.checksum
                         .as_deref()

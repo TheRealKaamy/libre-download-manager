@@ -6,12 +6,12 @@ mod common;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use common::{Fake, item, snapshot};
+use common::{Fake, ids, item, snapshot};
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use rdm_gui::RdmApp;
-use rdm_ipc::api::{ItemStatus, Phase, ProgressView, Request, Snapshot};
+use rdm_ipc::api::{ItemId, ItemStatus, Phase, ProgressView, QueueId, Request, Snapshot};
 
 fn three() -> Snapshot {
     // Newest first: c (downloading), b (completed), a (paused).
@@ -22,7 +22,7 @@ fn three() -> Snapshot {
             item(3, "c.mp4", ItemStatus::Downloading, 30),
         ],
         vec![ProgressView {
-            id: 3,
+            id: ItemId(3),
             phase: Phase::Downloading,
             name: None,
             total: Some(1000),
@@ -86,7 +86,7 @@ fn toolbar_follows_selection_and_space_resumes() {
     h.run();
     assert_eq!(
         h.state().selection().iter().copied().collect::<Vec<_>>(),
-        vec![1]
+        ids(&[1])
     );
     assert!(!disabled(&h, "Resume"));
     assert!(disabled(&h, "Stop"), "a paused item can't be stopped");
@@ -94,7 +94,9 @@ fn toolbar_follows_selection_and_space_resumes() {
 
     h.key_press(Key::Space);
     h.run();
-    assert!(sent(&f).contains(&Request::Start { ids: vec![1] }));
+    assert!(sent(&f).contains(&Request::Start {
+        ids: vec![ItemId(1)]
+    }));
 }
 
 #[test]
@@ -104,13 +106,13 @@ fn keyboard_selection_and_delete_flow() {
     h.run();
     assert_eq!(
         h.state().selection().iter().copied().collect::<Vec<_>>(),
-        vec![3]
+        ids(&[3])
     );
     h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
     h.run();
     assert_eq!(
         h.state().selection().iter().copied().collect::<Vec<_>>(),
-        vec![2, 3]
+        ids(&[2, 3])
     );
 
     h.key_press(Key::Delete);
@@ -119,7 +121,7 @@ fn keyboard_selection_and_delete_flow() {
     h.key_press(Key::Enter);
     h.run();
     assert!(sent(&f).contains(&Request::Remove {
-        ids: vec![2, 3],
+        ids: vec![ItemId(2), ItemId(3)],
         delete_files: false
     }));
     assert!(
@@ -341,7 +343,7 @@ fn selected_links_from_the_browser_go_into_a_new_queue() {
     assert_eq!(adds.len(), 3, "the unchecked link stays out");
     for (i, a) in &adds {
         assert!(*i > made, "added before the queue existed");
-        assert_eq!(a.queue, Some(77));
+        assert_eq!(a.queue, Some(QueueId(77)));
         assert_eq!(
             a.referer.as_deref(),
             Some("https://www.example.org/downloads")
@@ -515,12 +517,14 @@ fn enter_on_an_unfinished_download_opens_its_progress_window() {
     h.run();
     h.key_press(Key::Enter);
     h.run();
-    assert_eq!(h.state().progress_windows(), vec![3]);
+    assert_eq!(h.state().progress_windows(), ids(&[3]));
     // The counter moves on between samples (1 MB/s in the fixture), so only the row.
     h.get_by_label_contains("Downloaded:");
     h.get_by_label_contains("File size: 1.00 kB");
     assert!(
-        sent(&f).contains(&Request::WatchDetail { id: Some(3) }),
+        sent(&f).contains(&Request::WatchDetail {
+            id: Some(ItemId(3))
+        }),
         "details are open by default and ask the host for connections"
     );
     h.get_by_label_contains("Hide details").click();
@@ -529,8 +533,10 @@ fn enter_on_an_unfinished_download_opens_its_progress_window() {
     h.run();
     h.get_by_label("Cancel").click();
     h.run();
-    assert!(sent(&f).contains(&Request::Pause { ids: vec![3] }));
-    assert_eq!(h.state().progress_windows(), [] as [i64; 0]);
+    assert!(sent(&f).contains(&Request::Pause {
+        ids: vec![ItemId(3)]
+    }));
+    assert_eq!(h.state().progress_windows(), [] as [ItemId; 0]);
     assert!(sent(&f).contains(&Request::WatchDetail { id: None }));
 }
 
@@ -539,7 +545,7 @@ fn finished_download_shows_the_complete_window_unless_switched_off() {
     use rdm_ipc::api::Event;
     let (mut h, f) = harness(three());
     f.push_event(Event::Finished {
-        id: 2,
+        id: ItemId(2),
         by_queue: false,
     });
     h.run();
@@ -555,7 +561,7 @@ fn finished_download_shows_the_complete_window_unless_switched_off() {
         if key == "downloads.show_complete" && value == &serde_json::json!(false)))
     );
     f.push_event(Event::Finished {
-        id: 1,
+        id: ItemId(1),
         by_queue: false,
     });
     h.run();
@@ -567,7 +573,7 @@ fn queue_runs_get_no_complete_window() {
     use rdm_ipc::api::Event;
     let (mut h, f) = harness(three());
     f.push_event(Event::Finished {
-        id: 2,
+        id: ItemId(2),
         by_queue: true,
     });
     h.run();
@@ -593,7 +599,10 @@ fn properties_save_only_what_changed() {
     h.get_by_label("Save").click();
     h.run();
     let patch = sent(&f).into_iter().find_map(|r| match r {
-        Request::Update { id: 1, patch } => Some(patch),
+        Request::Update {
+            id: ItemId(1),
+            patch,
+        } => Some(patch),
         _ => None,
     });
     let patch = patch.expect("an Update request");
@@ -625,7 +634,10 @@ fn a_checksum_pasted_in_properties_is_sent_and_its_state_shown() {
     let patch = sent(&f)
         .into_iter()
         .find_map(|r| match r {
-            Request::Update { id: 1, patch } => Some(patch),
+            Request::Update {
+                id: ItemId(1),
+                patch,
+            } => Some(patch),
             _ => None,
         })
         .expect("an Update request");
@@ -661,7 +673,7 @@ fn unreachable_address_can_be_added_anyway() {
     let add = add.expect("an Add request");
     assert_eq!(add.file_name.as_deref(), Some("notes.pdf"));
     assert!(!add.start);
-    assert_eq!(add.queue, Some(1), "later = the main queue");
+    assert_eq!(add.queue, Some(QueueId(1)), "later = the main queue");
 }
 
 #[test]
@@ -752,11 +764,11 @@ fn when_done_choice_opens_the_folder_instead_of_the_complete_window() {
     h.get_by_label("Do nothing").click();
     h.run();
     f.push_event(Event::Finished {
-        id: 3,
+        id: ItemId(3),
         by_queue: false,
     });
     h.run();
-    assert_eq!(h.state().progress_windows(), [] as [i64; 0]);
+    assert_eq!(h.state().progress_windows(), [] as [ItemId; 0]);
     assert!(
         h.query_by_label("Don't show this window again").is_none(),
         "the window's choice wins over the setting"
@@ -786,7 +798,7 @@ fn batch_pattern_adds_each_checked_address_to_the_queue() {
         .collect();
     assert_eq!(adds.len(), 9);
     assert_eq!(adds[0].url, "http://h/f.part1.rar");
-    assert!(adds.iter().all(|a| a.queue == Some(1) && !a.start));
+    assert!(adds.iter().all(|a| a.queue == Some(QueueId(1)) && !a.start));
     assert!(!adds.iter().any(|a| a.url.ends_with("part2.rar")));
     assert_eq!(adds[8].url, "http://h/f.part10.rar");
 }
@@ -880,7 +892,7 @@ fn shutdown_after_this_download_is_sent_to_the_host() {
     h.get_by_label("Shut down").click();
     h.run();
     assert!(f.sent().contains(&Request::SetWhenDone {
-        id: 3,
+        id: ItemId(3),
         action: Some(WhenDone::Shutdown),
     }));
 }
@@ -891,7 +903,7 @@ fn setting_when_done_on_a_queue_moves_it_off_the_download() {
     use rdm_ipc::api::WhenDone;
     let (mut h, f) = harness(three());
     h.state_mut().act(rdm_gui::Action::SetWhenDone(
-        Holder::Item(3),
+        Holder::Item(ItemId(3)),
         Some(WhenDone::Sleep),
     ));
     h.run();
@@ -899,7 +911,7 @@ fn setting_when_done_on_a_queue_moves_it_off_the_download() {
     let armed = h.state().store().armed().unwrap();
     assert_eq!(
         (armed.holder, armed.action),
-        (Holder::Item(3), WhenDone::Sleep)
+        (Holder::Item(ItemId(3)), WhenDone::Sleep)
     );
     // The chip in the status strip names where it is set.
     h.get(egui_kittest::kittest::by().predicate(|n| {
@@ -907,21 +919,21 @@ fn setting_when_done_on_a_queue_moves_it_off_the_download() {
         has(n.value()) || has(n.label())
     }));
     h.state_mut().act(rdm_gui::Action::SetWhenDone(
-        Holder::Queue(1),
+        Holder::Queue(QueueId(1)),
         Some(WhenDone::Shutdown),
     ));
     h.run();
     let armed = h.state().store().armed().unwrap();
-    assert_eq!(armed.holder, Holder::Queue(1));
+    assert_eq!(armed.holder, Holder::Queue(QueueId(1)));
     assert_eq!(
-        h.state().store().items[&3].when_done,
+        h.state().store().items[&ItemId(3)].when_done,
         None,
         "moved, not doubled"
     );
     assert!(
         f.sent()
             .iter()
-            .any(|r| matches!(r, Request::UpdateQueue { id: 1, .. }))
+            .any(|r| matches!(r, Request::UpdateQueue { id: QueueId(1), .. }))
     );
 }
 
@@ -972,7 +984,7 @@ fn queue_snapshot() -> Snapshot {
         rdm_ipc::api::QueueKind::Download,
         false,
     ));
-    s.queues[0].items = vec![1, 3];
+    s.queues[0].items = vec![ItemId(1), ItemId(3)];
     s
 }
 
@@ -986,7 +998,10 @@ fn schedule_edits_are_saved_at_once() {
     h.get_by_label("Start the queue by itself").click();
     h.run();
     let sched = sent(&f).into_iter().rev().find_map(|r| match r {
-        Request::UpdateQueue { id: 7, patch } => patch.schedule,
+        Request::UpdateQueue {
+            id: QueueId(7),
+            patch,
+        } => patch.schedule,
         _ => None,
     });
     assert_eq!(
@@ -1000,7 +1015,10 @@ fn schedule_edits_are_saved_at_once() {
     h.get_by_label("Sat").click();
     h.run();
     let last = sent(&f).into_iter().rev().find_map(|r| match r {
-        Request::UpdateQueue { id: 7, patch } => patch.schedule,
+        Request::UpdateQueue {
+            id: QueueId(7),
+            patch,
+        } => patch.schedule,
         _ => None,
     });
     // Mon-Fri preset plus Saturday.
@@ -1013,7 +1031,7 @@ fn schedule_edits_are_saved_at_once() {
     h.get_by_label("Start the queue by itself").click();
     h.run();
     assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::UpdateQueue { id: 7, patch } if patch.schedule == Some(None))));
+        Request::UpdateQueue { id: QueueId(7), patch } if patch.schedule == Some(None))));
 }
 
 #[test]
@@ -1029,13 +1047,13 @@ fn queue_files_reorder_and_settings_change() {
     h.get_by_label_contains("Move up").click();
     h.run();
     assert!(sent(&f).contains(&Request::SetQueueOrder {
-        id: 1,
-        ids: vec![3, 1]
+        id: QueueId(1),
+        ids: vec![ItemId(3), ItemId(1)]
     }));
     h.get_by_label("Remove from queue").click();
     h.run();
     assert!(sent(&f).contains(&Request::MoveToQueue {
-        ids: vec![3],
+        ids: vec![ItemId(3)],
         to: None
     }));
     h.get_by_label("Settings").click();
@@ -1044,7 +1062,7 @@ fn queue_files_reorder_and_settings_change() {
     h.query_all_by_label("Increase").next().unwrap().click();
     h.run();
     assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::UpdateQueue { id: 1, patch } if patch.max_parallel == Some(5))));
+        Request::UpdateQueue { id: QueueId(1), patch } if patch.max_parallel == Some(5))));
 }
 
 #[test]
@@ -1058,10 +1076,10 @@ fn custom_queues_can_be_deleted_after_confirming() {
     h.run();
     h.get_by_label("Delete queue...").click();
     h.run();
-    assert!(!sent(&f).contains(&Request::DeleteQueue { id: 7 }));
+    assert!(!sent(&f).contains(&Request::DeleteQueue { id: QueueId(7) }));
     h.get_by_label("Delete queue").click();
     h.run();
-    assert!(sent(&f).contains(&Request::DeleteQueue { id: 7 }));
+    assert!(sent(&f).contains(&Request::DeleteQueue { id: QueueId(7) }));
 }
 
 #[test]
@@ -1121,19 +1139,22 @@ fn speed_limit_from_the_download_window() {
     h.get_by_label("1 MB/s").click();
     h.run();
     assert!(sent(&f).contains(&Request::SetSpeedLimit {
-        id: 3,
+        id: ItemId(3),
         limit: Some(1_000_000)
     }));
     h.get_by_label("Limit this download to").click();
     h.run();
-    assert!(sent(&f).contains(&Request::SetSpeedLimit { id: 3, limit: None }));
+    assert!(sent(&f).contains(&Request::SetSpeedLimit {
+        id: ItemId(3),
+        limit: None
+    }));
 }
 
 #[test]
 fn new_address_replaces_the_link_and_resumes() {
     use rdm_ipc::api::ItemPatch;
     let (mut h, f) = harness(three());
-    h.state_mut().act(rdm_gui::Action::NewAddress(2));
+    h.state_mut().act(rdm_gui::Action::NewAddress(ItemId(2)));
     h.run();
     h.step();
     h.get_by_label("New address")
@@ -1144,13 +1165,18 @@ fn new_address_replaces_the_link_and_resumes() {
     h.run();
     let sent = f.sent();
     assert!(sent.contains(&Request::Update {
-        id: 2,
+        id: ItemId(2),
         patch: ItemPatch {
             url: Some("https://mirror.example.org/file.iso".into()),
             ..ItemPatch::default()
         },
     }));
-    assert!(sent.contains(&Request::Start { ids: vec![2] }), "{sent:?}");
+    assert!(
+        sent.contains(&Request::Start {
+            ids: vec![ItemId(2)]
+        }),
+        "{sent:?}"
+    );
 }
 
 #[test]

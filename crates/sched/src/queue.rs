@@ -12,18 +12,10 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-pub type ItemId = u64;
+pub use rdm_model::{ItemId, QueueKind};
 
 /// Minimum delay before re-trying a lone failing item.
 pub const LONE_RETRY: Duration = Duration::from_secs(30);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueueKind {
-    /// Completed items leave the queue.
-    Download,
-    /// Completed items stay; they are re-checked on each sync pass.
-    Sync,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueConfig {
@@ -283,13 +275,17 @@ impl QueueRunner {
 mod tests {
     use super::*;
 
-    fn runner(n: u64, par: u32) -> QueueRunner {
+    fn ids(n: &[i64]) -> Vec<ItemId> {
+        n.iter().copied().map(ItemId).collect()
+    }
+
+    fn runner(n: i64, par: u32) -> QueueRunner {
         let mut r = QueueRunner::new(QueueConfig {
             max_parallel: par,
             ..QueueConfig::default()
         });
         for i in 1..=n {
-            r.push(i);
+            r.push(ItemId(i));
         }
         r
     }
@@ -298,12 +294,19 @@ mod tests {
     fn respects_parallelism_and_order() {
         let t = Instant::now();
         let mut r = runner(5, 2);
-        assert_eq!(r.start(t), vec![Command::Start(1), Command::Start(2)]);
         assert_eq!(
-            r.on_finished(1, ItemOutcome::Completed, t),
-            vec![Command::Start(3)]
+            r.start(t),
+            vec![Command::Start(ItemId(1)), Command::Start(ItemId(2))]
         );
-        assert_eq!(r.state(1), None, "completed items leave a download queue");
+        assert_eq!(
+            r.on_finished(ItemId(1), ItemOutcome::Completed, t),
+            vec![Command::Start(ItemId(3))]
+        );
+        assert_eq!(
+            r.state(ItemId(1)),
+            None,
+            "completed items leave a download queue"
+        );
     }
 
     #[test]
@@ -312,10 +315,10 @@ mod tests {
         let mut r = runner(3, 1);
         r.start(t);
         assert_eq!(
-            r.on_finished(1, ItemOutcome::Transient, t),
-            vec![Command::Start(2)]
+            r.on_finished(ItemId(1), ItemOutcome::Transient, t),
+            vec![Command::Start(ItemId(2))]
         );
-        assert_eq!(r.order().collect::<Vec<_>>(), vec![2, 3, 1]);
+        assert_eq!(r.order().collect::<Vec<_>>(), ids(&[2, 3, 1]));
     }
 
     #[test]
@@ -324,12 +327,12 @@ mod tests {
         let mut r = runner(1, 1);
         r.start(t);
         assert_eq!(
-            r.on_finished(1, ItemOutcome::Transient, t),
+            r.on_finished(ItemId(1), ItemOutcome::Transient, t),
             Vec::<Command>::new()
         );
         assert_eq!(r.next_wakeup(), Some(t + LONE_RETRY));
         assert_eq!(r.tick(t + Duration::from_secs(29)), Vec::<Command>::new());
-        assert_eq!(r.tick(t + LONE_RETRY), vec![Command::Start(1)]);
+        assert_eq!(r.tick(t + LONE_RETRY), vec![Command::Start(ItemId(1))]);
     }
 
     #[test]
@@ -340,13 +343,13 @@ mod tests {
             retry_cap: Some(2),
             ..QueueConfig::default()
         });
-        r.push(1);
+        r.push(ItemId(1));
         r.start(t);
-        r.on_finished(1, ItemOutcome::Transient, t);
+        r.on_finished(ItemId(1), ItemOutcome::Transient, t);
         let cmds = r.tick(t + LONE_RETRY);
-        assert_eq!(cmds, vec![Command::Start(1)]);
-        let cmds = r.on_finished(1, ItemOutcome::Transient, t + LONE_RETRY);
-        assert_eq!(r.state(1), Some(ItemState::Failed));
+        assert_eq!(cmds, vec![Command::Start(ItemId(1))]);
+        let cmds = r.on_finished(ItemId(1), ItemOutcome::Transient, t + LONE_RETRY);
+        assert_eq!(r.state(ItemId(1)), Some(ItemState::Failed));
         assert_eq!(cmds, vec![Command::Finished { run_actions: true }]);
     }
 
@@ -356,11 +359,14 @@ mod tests {
         let mut r = runner(3, 2);
         r.start(t);
         let cmds = r.stop(StopReason::Manual);
-        assert_eq!(cmds, vec![Command::Pause(1), Command::Pause(2)]);
+        assert_eq!(
+            cmds,
+            vec![Command::Pause(ItemId(1)), Command::Pause(ItemId(2))]
+        );
         assert!(!r.is_running());
         // Late completion events after a stop don't start anything or finish the queue.
         assert_eq!(
-            r.on_finished(1, ItemOutcome::Paused, t),
+            r.on_finished(ItemId(1), ItemOutcome::Paused, t),
             Vec::<Command>::new()
         );
         assert_eq!(r.tick(t), Vec::<Command>::new());
@@ -372,11 +378,11 @@ mod tests {
         let mut r = runner(2, 2);
         r.start(t);
         assert_eq!(
-            r.on_finished(1, ItemOutcome::Completed, t),
+            r.on_finished(ItemId(1), ItemOutcome::Completed, t),
             Vec::<Command>::new()
         );
         assert_eq!(
-            r.on_finished(2, ItemOutcome::Completed, t),
+            r.on_finished(ItemId(2), ItemOutcome::Completed, t),
             vec![Command::Finished { run_actions: true }]
         );
         assert!(r.tick(t).is_empty(), "finished queues stay stopped");
@@ -388,22 +394,22 @@ mod tests {
         let mut r = runner(2, 1);
         r.start(t);
         assert_eq!(
-            r.on_finished(1, ItemOutcome::Permanent, t),
-            vec![Command::Start(2)]
+            r.on_finished(ItemId(1), ItemOutcome::Permanent, t),
+            vec![Command::Start(ItemId(2))]
         );
-        assert_eq!(r.state(1), Some(ItemState::Failed));
-        r.reset(1);
-        assert_eq!(r.state(1), Some(ItemState::Pending));
+        assert_eq!(r.state(ItemId(1)), Some(ItemState::Failed));
+        r.reset(ItemId(1));
+        assert_eq!(r.state(ItemId(1)), Some(ItemState::Pending));
     }
 
     #[test]
     fn reorder_and_remove() {
         let t = Instant::now();
         let mut r = runner(4, 1);
-        r.move_to(4, 0);
-        assert_eq!(r.order().collect::<Vec<_>>(), vec![4, 1, 2, 3]);
-        assert_eq!(r.start(t), vec![Command::Start(4)]);
-        assert_eq!(r.remove(4), vec![Command::Pause(4)]);
+        r.move_to(ItemId(4), 0);
+        assert_eq!(r.order().collect::<Vec<_>>(), ids(&[4, 1, 2, 3]));
+        assert_eq!(r.start(t), vec![Command::Start(ItemId(4))]);
+        assert_eq!(r.remove(ItemId(4)), vec![Command::Pause(ItemId(4))]);
     }
 
     #[test]
@@ -414,16 +420,16 @@ mod tests {
             max_parallel: 2,
             retry_cap: None,
         });
-        r.push(1);
-        r.push(2);
+        r.push(ItemId(1));
+        r.push(ItemId(2));
         r.start(t);
-        r.on_finished(1, ItemOutcome::Completed, t);
-        let c = r.on_finished(2, ItemOutcome::Completed, t);
+        r.on_finished(ItemId(1), ItemOutcome::Completed, t);
+        let c = r.on_finished(ItemId(2), ItemOutcome::Completed, t);
         assert_eq!(c, vec![Command::Finished { run_actions: true }]);
-        assert_eq!(r.state(1), Some(ItemState::Completed));
+        assert_eq!(r.state(ItemId(1)), Some(ItemState::Completed));
         assert_eq!(
             r.begin_sync_pass(t),
-            vec![Command::Start(1), Command::Start(2)]
+            vec![Command::Start(ItemId(1)), Command::Start(ItemId(2))]
         );
     }
 }

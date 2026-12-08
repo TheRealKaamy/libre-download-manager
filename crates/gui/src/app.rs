@@ -1091,10 +1091,7 @@ impl RdmApp {
                 self.focus_dialog("properties");
             }
             Action::NewAddress(id) => {
-                self.new_address = Some(crate::dialogs::NewAddress {
-                    id,
-                    ..Default::default()
-                });
+                self.new_address = Some(crate::dialogs::NewAddress::new(id));
                 self.focus_dialog("new-address");
             }
             Action::Resume => {

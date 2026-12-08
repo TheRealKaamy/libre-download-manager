@@ -8,11 +8,6 @@
 //!   the queue resumes when the sliding window frees up.
 //! - A scheduled stop or a manual stop pauses everything; completion actions are
 //!   returned only for a natural finish.
-#![expect(
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap,
-    reason = "item ids are i64 in the catalog and u64 in the runner; one id type fixes this"
-)]
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -74,9 +69,9 @@ impl Default for RunOptions {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunSummary {
-    pub completed: Vec<i64>,
-    pub unchanged: Vec<i64>,
-    pub failed: Vec<(i64, String)>,
+    pub completed: Vec<ItemId>,
+    pub unchanged: Vec<ItemId>,
+    pub failed: Vec<(ItemId, String)>,
     /// True only when the queue drained by itself.
     pub finished_naturally: bool,
     /// Why the run ended otherwise.
@@ -99,11 +94,11 @@ fn unix_now() -> i64 {
 pub enum SessionCmd {
     /// Take the item out of this run (the user paused it or moved it away); a
     /// running download is paused. Queue membership in the catalog is unchanged.
-    Hold(i64),
+    Hold(ItemId),
     /// The item was added to the queue (or the user resumed the queue): run it.
-    Add(i64),
+    Add(ItemId),
     /// New order (ids not in the session are ignored).
-    Reorder(Vec<i64>),
+    Reorder(Vec<ItemId>),
 }
 
 /// [`run_queue_with`] without live edits.
@@ -130,11 +125,7 @@ pub async fn run_queue_with(
     let row = catalog
         .queue_by_name(queue_name)?
         .ok_or_else(|| ServiceError::NoQueue(queue_name.into()))?;
-    let kind = if row.kind == "sync" {
-        QueueKind::Sync
-    } else {
-        QueueKind::Download
-    };
+    let kind = row.kind;
     let actions: Vec<CompletionAction> =
         serde_json::from_str(&row.actions_json).map_err(|e| ServiceError::Config(e.to_string()))?;
     let mut runner = QueueRunner::new(QueueConfig {
@@ -150,8 +141,8 @@ pub async fn run_queue_with(
         if kind == QueueKind::Download && it.status == ItemStatus::Completed {
             continue;
         }
-        runner.push(id as ItemId);
-        items.insert(id as ItemId, it);
+        runner.push(id);
+        items.insert(id, it);
     }
     // `quota off` stores null. Re-read while running: the limit can be changed or
     // turned off at any time, also while it holds this queue back.
@@ -236,7 +227,7 @@ pub async fn run_queue_with(
                     continue;
                 }
                 active.remove(&id);
-                let item_id = id as i64;
+                let item_id = id;
                 // The manager has already recorded the item's status.
                 let outcome = match done {
                     Done::Unchanged => {
@@ -260,7 +251,7 @@ pub async fn run_queue_with(
                 if kind == QueueKind::Download && outcome == ItemOutcome::Completed {
                     catalog.dequeue(item_id)?;
                 }
-                let order: Vec<i64> = runner.order().map(|x| x as i64).collect();
+                let order: Vec<ItemId> = runner.order().collect();
                 catalog.set_queue_order(row.id, &order)?;
                 if runner.state(id) == Some(crate::queue::ItemState::Failed) && outcome == ItemOutcome::Transient {
                     catalog.set_item_status(item_id, ItemStatus::Failed, Some("retry limit reached"))?;
@@ -294,7 +285,7 @@ pub async fn run_queue_with(
                 match (quota_until, blocked) {
                     (None, Some(until)) => {
                         info!(until, "download limit reached; pausing the queue");
-                        if opts.max_quota_wait.is_some_and(|w| until - now > w.as_secs() as i64) {
+                        if opts.max_quota_wait.is_some_and(|w| until - now > rdm_model::num::u64_to_i64(w.as_secs())) {
                             summary.stopped = Some(format!("download limit reached until unix time {until}"));
                             stopping = Some(StopReason::Condition);
                         }
@@ -337,15 +328,15 @@ pub async fn run_queue_with(
                         // run can end. Such an end isn't a natural drain (the item is
                         // still in the queue), so completion actions don't run.
                         held = true;
-                        cmds.extend(runner.remove(id as ItemId));
+                        cmds.extend(runner.remove(id));
                         cmds.extend(runner.tick(Instant::now()));
                     }
                     SessionCmd::Add(id) => {
                         if let Some(it) = catalog.item(id)? {
                             let done_download = kind == QueueKind::Download && it.status == ItemStatus::Completed;
                             if !done_download {
-                                runner.reset(id as ItemId);
-                                items.insert(id as ItemId, it);
+                                runner.reset(id);
+                                items.insert(id, it);
                                 if stopping.is_none() && quota_until.is_none() {
                                     cmds.extend(runner.tick(Instant::now()));
                                 }
@@ -354,7 +345,7 @@ pub async fn run_queue_with(
                     }
                     SessionCmd::Reorder(order) => {
                         for (i, id) in order.iter().enumerate() {
-                            runner.move_to(*id as ItemId, i);
+                            runner.move_to(*id, i);
                         }
                     }
                 }

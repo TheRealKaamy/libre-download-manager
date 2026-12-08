@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use rdm_catalog::Catalog;
 use rdm_catalog::queues::{ItemStatus, NewItem};
 use rdm_core::storage::remove_tree_within;
+use rdm_model::{ChecksumSource, ItemId};
 use rdm_sched::actions::CompletionAction;
 use rdm_sched::quota::Quota;
 use rdm_sched::service::{QUOTA_KEY, RunOptions, RunSummary, run_queue};
@@ -58,7 +59,7 @@ impl Drop for TmpDir {
     }
 }
 
-fn add(c: &Catalog, queue: &str, url: String, dir: &std::path::Path) -> i64 {
+fn add(c: &Catalog, queue: &str, url: String, dir: &std::path::Path) -> ItemId {
     let key = format!("test|{url}");
     let id = c
         .add_item(
@@ -103,7 +104,7 @@ async fn run(
     .unwrap()
 }
 
-fn status(c: &Catalog, id: i64) -> ItemStatus {
+fn status(c: &Catalog, id: ItemId) -> ItemStatus {
     c.item(id).unwrap().unwrap().status
 }
 
@@ -230,7 +231,7 @@ async fn quota_pauses_the_queue() {
     let mut q = c.queue_by_name("main").unwrap().unwrap();
     q.max_parallel = 1;
     c.update_queue(&q).unwrap();
-    let ids: Vec<i64> = (0..4)
+    let ids: Vec<ItemId> = (0..4)
         .map(|i| {
             add(
                 &c,
@@ -314,7 +315,7 @@ async fn turning_the_limit_off_releases_a_blocked_queue() {
     let mut q = c.queue_by_name("main").unwrap().unwrap();
     q.max_parallel = 1;
     c.update_queue(&q).unwrap();
-    let ids: Vec<i64> = (0..3)
+    let ids: Vec<ItemId> = (0..3)
         .map(|i| {
             add(
                 &c,
@@ -410,7 +411,7 @@ async fn a_servers_checksum_is_recorded_and_a_changed_file_is_checked_against_th
         &rdm_testsrv::content::sha256(512 << 10, 4, 0),
     );
     assert_eq!(it.checksum.as_deref(), Some(v0.as_str()));
-    assert_eq!(it.checksum_source.as_deref(), Some("server"));
+    assert_eq!(it.checksum_source, Some(ChecksumSource::Server));
     assert_eq!(it.verified, Some(true));
 
     srv.bump("ss.bin");
@@ -430,7 +431,8 @@ async fn a_servers_checksum_is_recorded_and_a_changed_file_is_checked_against_th
 
     // A checksum the user sets is theirs: a later server checksum doesn't replace it.
     c.set_item_checksum(id, Some(&v1)).unwrap();
-    c.set_item_server_checksum(id, &v0, "server").unwrap();
+    c.set_item_server_checksum(id, &v0, ChecksumSource::Server)
+        .unwrap();
     let it = c.item(id).unwrap().unwrap();
     assert_eq!(it.checksum.as_deref(), Some(v1.as_str()));
     assert_eq!(it.checksum_source, None);

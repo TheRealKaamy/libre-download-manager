@@ -8,6 +8,7 @@ use rdm_catalog::Catalog;
 use rdm_catalog::queues::{Item, ItemStatus, NewItem};
 use rdm_core::download::Policy;
 use rdm_core::storage::remove_tree_within;
+use rdm_model::ItemId;
 use rdm_sched::manager::{Done, Manager, Origin};
 use rdm_sched::queue::{ItemOutcome, QueueKind};
 use rdm_sched::service::{RunOptions, run_queue};
@@ -120,7 +121,7 @@ async fn global_cap_holds_back_the_second_download() {
     );
     assert_eq!(c.item(a.id).unwrap().unwrap().status, ItemStatus::Completed);
     assert_eq!(c.item(b.id).unwrap().unwrap().status, ItemStatus::Completed);
-    assert_eq!(m.running_ids(), [] as [i64; 0]);
+    assert_eq!(m.running_ids(), [] as [ItemId; 0]);
     remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();
 }
 
@@ -185,7 +186,7 @@ async fn queue_respects_shared_cap() {
     let mut q = main.clone();
     q.max_parallel = 3;
     c.update_queue(&q).unwrap();
-    let ids: Vec<i64> = (0..3)
+    let ids: Vec<ItemId> = (0..3)
         .map(|n| {
             let it = item(
                 &c,
@@ -258,7 +259,7 @@ async fn start_while_pausing_runs_again_afterwards() {
         Done::Finished(ItemOutcome::Completed, None)
     );
     assert_eq!(c.item(a.id).unwrap().unwrap().status, ItemStatus::Completed);
-    assert_eq!(m.running_ids(), [] as [i64; 0]);
+    assert_eq!(m.running_ids(), [] as [ItemId; 0]);
     let files: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
     assert_eq!(files.len(), 1, "one file, no numbered copy");
     remove_tree_within(&dir, &std::env::temp_dir(), "rdm-mgr-").unwrap();

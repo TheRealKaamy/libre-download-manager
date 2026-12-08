@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rdm_ipc::api::{
-    AddOutcome, ApiError, BrowserSetup, BrowserView, Capture, CategoryView, Client, ErrorCode,
-    Event, EventMsg, HostInfo, Incoming, ItemStatus, ItemView, Phase, ProbeView, ProgressView,
-    QueueKind, QueueView, Reply, Request, Snapshot, Span,
+    AddOutcome, ApiError, BrowserSetup, BrowserView, Capture, CategoryView, ChecksumSource, Client,
+    ErrorCode, Event, EventMsg, HostInfo, Incoming, ItemId, ItemStatus, ItemView, Phase, ProbeView,
+    ProgressView, QueueId, QueueKind, QueueView, Reply, Request, Snapshot, Span,
 };
 use rdm_model::num;
 
@@ -76,7 +76,7 @@ impl Client for Fake {
             Request::TakeLinkBatches => Ok(Reply::LinkBatches(std::mem::take(
                 &mut self.s.lock().unwrap().link_batches,
             ))),
-            Request::CreateQueue { .. } => Ok(Reply::QueueCreated(77)),
+            Request::CreateQueue { .. } => Ok(Reply::QueueCreated(QueueId(77))),
             Request::Autostart => Ok(Reply::Value(
                 serde_json::json!({"supported": true, "on": false}),
             )),
@@ -112,7 +112,7 @@ impl Client for Fake {
                 checksum: url
                     .contains("withsum")
                     .then(|| format!("sha-256:{}", "ab".repeat(32))),
-                checksum_source: url.contains("withsum").then(|| "server".into()),
+                checksum_source: url.contains("withsum").then_some(ChecksumSource::Server),
             })),
             Request::Add(a) if a.url.contains("dup") && a.on_duplicate.is_none() => {
                 Ok(Reply::Added(AddOutcome::Duplicate {
@@ -120,9 +120,9 @@ impl Client for Fake {
                     path_exists: Some("/tmp/dup.bin".into()),
                 }))
             }
-            Request::Add(_) => Ok(Reply::Added(AddOutcome::Added(
+            Request::Add(_) => Ok(Reply::Added(AddOutcome::Added(ItemId(
                 1000 + i64::try_from(self.s.lock().unwrap().sent.len()).unwrap(),
-            ))),
+            )))),
             _ => Ok(Reply::Ok),
         };
         let mut s = self.s.lock().unwrap();
@@ -161,9 +161,14 @@ pub fn browsers() -> Vec<BrowserView> {
     ]
 }
 
+/// Item ids from plain numbers.
+pub fn ids(n: &[i64]) -> Vec<ItemId> {
+    n.iter().copied().map(ItemId).collect()
+}
+
 pub fn item(id: i64, name: &str, status: ItemStatus, added: i64) -> ItemView {
     ItemView {
-        id,
+        id: ItemId(id),
         url: format!("http://example.invalid/{name}"),
         name: name.into(),
         dest_dir: "/tmp".into(),
@@ -181,7 +186,7 @@ pub fn item(id: i64, name: &str, status: ItemStatus, added: i64) -> ItemView {
         added_unix: added,
         last_try_unix: None,
         last_error: None,
-        queue: Some(1),
+        queue: Some(QueueId(1)),
         referer: None,
         speed_limit: None,
         when_done: None,
@@ -193,7 +198,7 @@ pub fn item(id: i64, name: &str, status: ItemStatus, added: i64) -> ItemView {
 
 pub fn queue(id: i64, name: &str, kind: QueueKind, builtin: bool) -> QueueView {
     QueueView {
-        id,
+        id: QueueId(id),
         name: name.into(),
         kind,
         builtin,
@@ -244,7 +249,7 @@ pub fn progress(id: i64, total: u64, frac: f64, n: u64, speed: f64) -> ProgressV
         .collect();
     let received = spans.iter().map(|s| s.cursor - s.start).sum();
     ProgressView {
-        id,
+        id: ItemId(id),
         phase: Phase::Downloading,
         name: None,
         total: Some(total),
@@ -378,7 +383,7 @@ pub fn demo() -> Snapshot {
     items[7].last_error = Some("HTTP 410 Gone".into());
     items[6].checksum =
         Some("sha-256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into());
-    items[1].queue = Some(3);
+    items[1].queue = Some(QueueId(3));
     let progress = vec![
         progress(3, 210 * MB, 0.24, 16, 892e3),
         progress(4, 181 * MB, 0.37, 16, 1.75e6),
@@ -395,13 +400,13 @@ pub fn demo() -> Snapshot {
     }));
     nightly.max_parallel = 2;
     nightly.retry_cap = Some(5);
-    nightly.items = vec![2];
+    nightly.items = vec![ItemId(2)];
     nightly.next_start_unix = Some(now + 3 * 3600);
     s.queues.push(nightly);
     s.queues[0].items = s
         .items
         .iter()
-        .filter(|i| i.queue == Some(1) && i.status != ItemStatus::Completed)
+        .filter(|i| i.queue == Some(QueueId(1)) && i.status != ItemStatus::Completed)
         .map(|i| i.id)
         .collect();
     s.categories = ["Compressed", "Documents", "Music", "Video", "Programs"]

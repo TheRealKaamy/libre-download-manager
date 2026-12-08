@@ -241,7 +241,7 @@ impl Host {
             q.actions_json = without_exclusive(&q.actions_json);
             match self.catalog().update_queue(&q) {
                 Ok(()) => self.emit_queue(q.id),
-                Err(e) => warn!(queue = q.id, %e, "could not clear the queue's action"),
+                Err(e) => warn!(queue = %q.id, %e, "could not clear the queue's action"),
             }
         }
     }

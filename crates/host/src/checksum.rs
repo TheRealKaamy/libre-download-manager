@@ -79,7 +79,7 @@ impl Host {
             let got = match got {
                 Ok(Ok(g)) => g,
                 Ok(Err(e)) => {
-                    warn!(item = id, %e, "could not read the file to check it");
+                    warn!(item = %id, %e, "could not read the file to check it");
                     me.emit(Event::Notice {
                         level: NoticeLevel::Error,
                         text: format!("Couldn't check {}: {e}", view.name),
@@ -102,13 +102,13 @@ impl Host {
             }
             let ok = got == want;
             info!(
-                item = id,
+                item = %id,
                 ok,
                 algo = algo.name(),
                 "checked the finished file"
             );
             if let Err(e) = me.catalog().set_item_verified(id, Some(ok)) {
-                warn!(item = id, %e, "could not record the checksum result");
+                warn!(item = %id, %e, "could not record the checksum result");
             }
             me.emit_item(id);
             me.emit(Event::Notice {

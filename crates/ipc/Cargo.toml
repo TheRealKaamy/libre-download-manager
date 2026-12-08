@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rdm-model.workspace = true
 interprocess = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

@@ -13,9 +13,9 @@ use rdm_catalog::rules::Context;
 use rdm_core::download::Policy;
 use rdm_core::journal::{Journal, RecordState};
 use rdm_ipc::api::{
-    AddOutcome, AddRequest, ApiError, DetailView, DuplicateChoice, ErrorCode, Event, EventMsg,
-    HostInfo, ItemId, ItemPatch, ItemView, NoticeLevel, ProbeView, ProgressView, QueueId,
-    QueueKind, QueuePatch, QueueView, Reply, Request, Snapshot,
+    AddOutcome, AddRequest, ApiError, ChecksumSource, DetailView, DuplicateChoice, ErrorCode,
+    Event, EventMsg, HostInfo, ItemId, ItemPatch, ItemView, NoticeLevel, ProbeView, ProgressView,
+    QueueId, QueueKind, QueuePatch, QueueView, Reply, Request, Snapshot,
 };
 use rdm_sched::manager::{Done, Manager, ManagerEvent, Origin};
 use rdm_sched::queue::{ItemOutcome, QueueKind as SchedKind};
@@ -158,7 +158,7 @@ pub(crate) fn internal(e: impl std::fmt::Display) -> ApiError {
     err(ErrorCode::Internal, e.to_string())
 }
 
-fn not_found(what: &str, id: i64) -> ApiError {
+fn not_found(what: &str, id: impl std::fmt::Display) -> ApiError {
     err(ErrorCode::NotFound, format!("no {what} with id {id}"))
 }
 
@@ -192,7 +192,7 @@ impl Host {
                         file_name: None,
                     };
                     if let Err(e) = catalog.edit_item(it.id, &edit) {
-                        warn!(item = it.id, %e, "could not normalize the stored address");
+                        warn!(item = %it.id, %e, "could not normalize the stored address");
                     }
                 }
             }
@@ -400,7 +400,7 @@ impl Host {
         match self.item_view(id) {
             Ok(Some(v)) => self.emit(Event::ItemChanged(v)),
             Ok(None) => {}
-            Err(e) => warn!(item = id, %e, "item view"),
+            Err(e) => warn!(item = %id, %e, "item view"),
         }
     }
 
@@ -504,7 +504,7 @@ impl Host {
         match self.queue_view(id) {
             Ok(Some(v)) => self.emit(Event::QueueChanged(v)),
             Ok(None) => self.emit(Event::QueueRemoved(id)),
-            Err(e) => warn!(queue = id, %e, "queue view"),
+            Err(e) => warn!(queue = %id, %e, "queue view"),
         }
     }
 
@@ -710,10 +710,6 @@ impl Host {
                 if name.is_empty() {
                     return Err(err(ErrorCode::InvalidRequest, "a queue needs a name"));
                 }
-                let kind = match kind {
-                    QueueKind::Download => "download",
-                    QueueKind::Sync => "sync",
-                };
                 if self
                     .catalog
                     .queue_by_name(name)
@@ -893,12 +889,9 @@ impl Host {
             resumable: p.resumable,
             content_type: p.content_type,
             category: rules.category,
-            checksum_source: p.digest.as_ref().map(|d| {
-                match d.origin {
-                    rdm_core::proto::DigestOrigin::Sidecar => "checksum-file",
-                    _ => "server",
-                }
-                .to_string()
+            checksum_source: p.digest.as_ref().map(|d| match d.origin {
+                rdm_core::proto::DigestOrigin::Sidecar => ChecksumSource::ChecksumFile,
+                _ => ChecksumSource::Server,
             }),
             checksum: p
                 .digest
@@ -1019,7 +1012,7 @@ impl Host {
         if r.start {
             self.start_item(id)?;
         }
-        info!(item = id, url = %url, "added");
+        info!(item = %id, url = %url, "added");
         Ok(AddOutcome::Added(id))
     }
 
@@ -1237,7 +1230,7 @@ impl Host {
         };
         let me = self.clone();
         let name = row.name.clone();
-        let sync = row.kind == "sync";
+        let sync = row.kind == QueueKind::Sync;
         if let Ok(mut t) = self.timers.lock() {
             t.sync.remove(&id);
         }

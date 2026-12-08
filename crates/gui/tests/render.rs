@@ -12,7 +12,7 @@ use egui::{Key, Modifiers, Theme};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use rdm_gui::RdmApp;
-use rdm_ipc::api::Snapshot;
+use rdm_ipc::api::{ItemId, Snapshot};
 
 fn out_dir() -> PathBuf {
     let d = std::env::var_os("RDM_RENDER_DIR").map_or_else(
@@ -179,7 +179,7 @@ fn scenes() -> Vec<(&'static str, Scene)> {
         ("context-queue-when-done", |h| {
             // A download holds "shut down"; the queue's menu offers to move it.
             h.state_mut().act(rdm_gui::Action::SetWhenDone(
-                rdm_gui::store::Holder::Item(3),
+                rdm_gui::store::Holder::Item(ItemId(3)),
                 Some(rdm_ipc::api::WhenDone::Shutdown),
             ));
             h.run();
@@ -351,7 +351,7 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
                     (t, v)
                 })
                 .collect();
-            h.state_mut().inject_speed_history(4, &samples);
+            h.state_mut().inject_speed_history(ItemId(4), &samples);
             h.get_by_label("Speed").click();
             h.run();
         }),
@@ -565,7 +565,7 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
         }),
         ("dlg-complete", |h| {
             push(rdm_ipc::api::Event::Finished {
-                id: 6,
+                id: ItemId(6),
                 by_queue: false,
             });
             h.run();
