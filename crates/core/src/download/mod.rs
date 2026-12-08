@@ -1,0 +1,518 @@
+//! One download, from the first request to the finished file.
+//!
+//! [`run`] drives a download until it is complete or cleanly paused, and tries
+//! again when an attempt fails. Each step has its own module:
+//!
+//! - `probe`: the first request (name, size, identity)
+//! - `fresh` and `resume`: start from nothing, or check the saved state first
+//! - `engine`: the transfer over many connections; `worker`: one connection
+//! - `checksum` and `finish`: check the finished file and give it its name
+//! - `journal_io`: save progress in a crash safe order
+
+use std::io;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::watch;
+use tokio::time::sleep;
+use tracing::{debug, info, warn};
+use url::Url;
+
+use crate::alloc::{AllocConfig, WorkerId};
+use crate::journal::{Journal, JournalError, JournalRecord, RecordState};
+use crate::limit::Limiter;
+use crate::proto::{DigestAlgo, ExpectedDigest};
+use crate::storage;
+use crate::transport::{HttpConfig, HttpConn, HttpTransport, ResponseHead, TransportError};
+use engine::Jitter;
+use fresh::fresh;
+use journal_io::{journal_commit, journal_load, journal_remove};
+use resume::{is_fully_durable, resume};
+use worker::until_stopped;
+
+mod checksum;
+mod engine;
+mod finish;
+mod fresh;
+mod journal_io;
+mod probe;
+mod resume;
+mod worker;
+
+pub use probe::{ProbeInfo, RemoteState, check_remote, probe};
+
+/// Size of the sample of saved bytes that a resume asks for again, to check
+/// the file is still the same.
+pub const SAMPLE_BYTES: u64 = 64 << 10;
+
+/// What to download.
+#[derive(Debug, Clone)]
+pub struct DownloadRequest {
+    /// Stable journal key (the host uses its download id; the CLI derives one).
+    pub key: String,
+    pub url: Url,
+    pub dest_dir: PathBuf,
+    /// Overrides the server-suggested name.
+    pub file_name: Option<String>,
+    /// Extra headers sent with every request (Referer, Cookie and so on).
+    pub headers: Vec<(String, String)>,
+    /// A checksum supplied by the user (any [`DigestAlgo`]); checked before the
+    /// file gets its final name.
+    pub expected_digest: Option<(DigestAlgo, Vec<u8>)>,
+}
+
+/// Settings for one download.
+#[derive(Debug, Clone)]
+pub struct Policy {
+    /// Cap on connections (the user setting).
+    pub max_connections: u32,
+    /// Adjust the connection count as the download goes (default), or keep it
+    /// fixed at the cap.
+    pub adaptive: bool,
+    pub alloc: AllocConfig,
+    pub drain_max: u64,
+    pub commit_interval: Duration,
+    pub stall_timeout: Duration,
+    pub ignore_mtime: bool,
+    pub max_redirects: u32,
+    /// Download-level attempts before giving up on transient failures.
+    pub max_attempts: u32,
+    /// Explicit consent to restart from zero when the file changed on the server
+    /// (the partial data might still be wanted, for example to refresh the address).
+    /// Without it, a changed file stops with `FileChanged`. A download whose server
+    /// can't resume at all starts over without asking: its partial data can never
+    /// be used.
+    pub restart_if_changed: bool,
+    /// Resume when validators changed but the overlap sample matches.
+    pub trust_sample: bool,
+    /// Replace an existing destination instead of numbering.
+    pub overwrite: bool,
+    pub user_agent: String,
+    pub buffer_size: usize,
+    /// Compute SHA-256 even without an expected digest (costs a full read on huge
+    /// files unless the hash frontier keeps up during the download).
+    pub compute_sha256: bool,
+    /// When the server's headers carry no checksum, look for a checksum file next
+    /// to the download (`name.sha256`, `name.sha512`, `name.md5`, `SHA256SUMS`,
+    /// `SHA512SUMS`): a few small extra requests, so off by default.
+    pub checksum_files: bool,
+    pub http: HttpConfig,
+    /// Speed limit shared by this download's connections. It can change while
+    /// the download runs. Default: unlimited.
+    pub limiter: Limiter,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            max_connections: 16,
+            adaptive: true,
+            alloc: AllocConfig::default(),
+            drain_max: 256 << 10,
+            commit_interval: Duration::from_secs(3),
+            stall_timeout: Duration::from_secs(20),
+            ignore_mtime: false,
+            max_redirects: 10,
+            max_attempts: 5,
+            restart_if_changed: false,
+            trust_sample: false,
+            overwrite: false,
+            user_agent: concat!("rdm/", env!("CARGO_PKG_VERSION")).to_string(),
+            buffer_size: 1 << 20,
+            checksum_files: false,
+            limiter: Limiter::default(),
+            compute_sha256: false,
+            http: HttpConfig::default(),
+        }
+    }
+}
+
+/// How a run ended without error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Completed(Completed),
+    /// Stopped on request; resumable from the journal.
+    Paused {
+        durable: u64,
+        total: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completed {
+    pub path: PathBuf,
+    pub bytes: u64,
+    /// Computed only when a digest was expected or `Policy::compute_sha256` is set.
+    pub sha256: Option<[u8; 32]>,
+    /// An expected digest existed and matched.
+    pub verified: bool,
+    /// This run resumed earlier progress.
+    pub resumed: bool,
+    /// The checksum the file was checked against (and matched), with its origin.
+    pub digest: Option<ExpectedDigest>,
+}
+
+/// Why a download stopped. `Display` is user-facing.
+#[derive(Debug, thiserror::Error)]
+pub enum DownloadError {
+    #[error(
+        "the file on the server has changed ({0}); restart the download or refresh its address"
+    )]
+    FileChanged(String),
+    #[error("the server can't resume this download ({0}); restart it explicitly")]
+    NotResumable(String),
+    #[error("the link is gone or has expired (HTTP {0}); refresh the download address")]
+    Gone(u16),
+    #[error("the server requires authentication (HTTP {0})")]
+    Auth(u16),
+    #[error("the server answered HTTP {0}")]
+    Http(u16),
+    #[error("protocol error: {0}")]
+    Protocol(String),
+    #[error("too many redirects")]
+    Redirects,
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+    #[error("disk error: {0}")]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Journal(#[from] JournalError),
+    #[error("the file doesn't match the checksum ({algo} expected {expected}, got {actual})")]
+    Integrity {
+        algo: &'static str,
+        expected: String,
+        actual: String,
+    },
+    #[error("no progress: {0}")]
+    Stalled(String),
+    /// The connection broke and the server can't continue a download from the
+    /// middle: `run` downloads it again from the start.
+    #[error("the connection broke, and this server can't continue a download from the middle")]
+    ConnectionLost,
+    /// The server sent a different part of the file than asked for (a broken proxy
+    /// or cache). Nothing from it is written; `run` tries again.
+    #[error("the server sent the wrong part of the file ({0})")]
+    WrongRange(String),
+    #[error("giving up after {attempts} attempts: {last}")]
+    RetriesExhausted { attempts: u32, last: String },
+    /// The disk filled up mid-download; `run` waits for space and resumes.
+    #[error("the disk is full: {0}")]
+    DiskFull(String),
+    /// Not enough free space to start (or the volume would be left nearly full).
+    #[error("{0}")]
+    NotEnoughSpace(String),
+    #[error(
+        "the destination filesystem can't hold a file this large (FAT32, for example, is limited to 4 GiB): {0}"
+    )]
+    FileTooLarge(String),
+    /// The folder is read-only or the user may not write there.
+    #[error(
+        "can't save in {dir}: the folder is read-only or you don't have permission to write there; choose another folder"
+    )]
+    NotWritable { dir: String },
+}
+
+impl DownloadError {
+    /// Worth retrying the whole download.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Transport(_) | Self::Stalled(_) | Self::ConnectionLost | Self::WrongRange(_) => {
+                true
+            }
+            Self::Http(code) => *code == 429 || *code >= 500,
+            _ => false,
+        }
+    }
+}
+
+/// Lifecycle phase shown to the UI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Probing,
+    Downloading,
+    Finalizing,
+    Completed,
+    Paused,
+    Retrying,
+    /// Disk full: waiting for free space, then resuming automatically.
+    WaitingForSpace,
+}
+
+/// Progress for the UI. Sent at most 5 times a second, and only while running.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DownloadView {
+    pub phase: Phase,
+    pub file_name: Option<String>,
+    pub total: Option<u64>,
+    pub received: u64,
+    pub durable: u64,
+    pub speed: f64,
+    pub eta: Option<Duration>,
+    pub resumable: bool,
+    pub live: u32,
+    pub target: u32,
+    pub cap: u32,
+    pub attempt: u32,
+    pub segments: Vec<SegmentView>,
+    pub connections: Vec<ConnView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentView {
+    pub start: u64,
+    pub end: u64,
+    pub cursor: u64,
+    pub durable: u64,
+    pub claimers: Vec<WorkerId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConnView {
+    pub id: WorkerId,
+    pub peer: SocketAddr,
+    pub bytes: u64,
+    pub speed: f64,
+}
+
+/// Run a download until it completes, pauses (`stop` set to `true`), or fails.
+pub async fn run(
+    req: DownloadRequest,
+    policy: Policy,
+    journal: Arc<dyn Journal>,
+    progress: watch::Sender<DownloadView>,
+    stop: watch::Receiver<bool>,
+) -> Result<Outcome, DownloadError> {
+    let transport = HttpTransport::new(policy.http.clone())?.with_limiter(policy.limiter.clone());
+    let mut attempt = 0u32;
+    let mut rng = Jitter::new();
+    // Re-resolving is allowed again whenever the previous attempt made durable progress.
+    let mut resolved_at_durable: Option<u64> = None;
+    let mut re_resolves = 0u32;
+    loop {
+        attempt += 1;
+        progress.send_modify(|v| v.attempt = attempt);
+        let r = attempt_once(&req, &policy, &journal, &transport, &progress, stop.clone()).await;
+        match r {
+            // A signed redirect target may expire mid-download: resume re-resolves the
+            // ORIGINAL URL, so try that once before reporting the link as gone.
+            Err(DownloadError::Gone(code)) if !*stop.borrow() && re_resolves < 20 => {
+                let durable = journal_load(&journal, &req.key)
+                    .await?
+                    .map_or(0, |r| r.durable_bytes());
+                if resolved_at_durable.is_some_and(|d| durable <= d) {
+                    return Err(DownloadError::Gone(code));
+                }
+                resolved_at_durable = Some(durable);
+                re_resolves += 1;
+                attempt = attempt.saturating_sub(1);
+                info!(
+                    code,
+                    durable, "link refused mid-download; re-resolving from the original URL"
+                );
+            }
+            Err(e) if e.is_transient() && attempt < policy.max_attempts && !*stop.borrow() => {
+                let cap = Duration::from_secs(600)
+                    .min(Duration::from_secs(5) * 2u32.pow(attempt.min(10)));
+                let delay = rng.upto(cap);
+                warn!(%e, attempt, ?delay, "download attempt failed; retrying");
+                progress.send_modify(|v| v.phase = Phase::Retrying);
+                let mut s = stop.clone();
+                tokio::select! {
+                    () = sleep(delay) => {}
+                    () = until_stopped(&mut s) => {}
+                }
+                if *stop.borrow() {
+                    let rec = journal_load(&journal, &req.key).await?;
+                    return Ok(Outcome::Paused {
+                        durable: rec.as_ref().map_or(0, JournalRecord::durable_bytes),
+                        total: rec.and_then(|r| r.identity.total),
+                    });
+                }
+            }
+            // The file changed on the server mid-download and the user agreed to
+            // start over: the next attempt's resume check sees the change and
+            // restarts from zero (as it does for a change found on resume).
+            Err(DownloadError::FileChanged(why))
+                if policy.restart_if_changed
+                    && attempt < policy.max_attempts
+                    && !*stop.borrow() =>
+            {
+                info!(why, "the file changed while downloading; starting over");
+            }
+            Err(DownloadError::DiskFull(why)) if !*stop.borrow() => {
+                // A full disk pauses, then resumes when space returns.
+                attempt = attempt.saturating_sub(1);
+                warn!(why, "disk full; waiting for free space");
+                progress.send_modify(|v| v.phase = Phase::WaitingForSpace);
+                if !wait_for_space(&journal, &req, stop.clone()).await? {
+                    let rec = journal_load(&journal, &req.key).await?;
+                    return Ok(Outcome::Paused {
+                        durable: rec.as_ref().map_or(0, JournalRecord::durable_bytes),
+                        total: rec.and_then(|r| r.identity.total),
+                    });
+                }
+            }
+            // The user asked to stop while the attempt was failing (a connect that
+            // timed out, a full disk): that's a pause, not a failed download.
+            Err(e)
+                if *stop.borrow()
+                    && (e.is_transient() || matches!(e, DownloadError::DiskFull(_))) =>
+            {
+                debug!(%e, "attempt failed while stopping; pausing");
+                let rec = journal_load(&journal, &req.key).await?;
+                return Ok(Outcome::Paused {
+                    durable: rec.as_ref().map_or(0, JournalRecord::durable_bytes),
+                    total: rec.and_then(|r| r.identity.total),
+                });
+            }
+            Err(e) if e.is_transient() => {
+                return Err(DownloadError::RetriesExhausted {
+                    attempts: attempt,
+                    last: e.to_string(),
+                });
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Poll free space until the rest of the download fits (true) or a stop is requested
+/// (false). Polling is a single statvfs every 15 s, only while waiting.
+async fn wait_for_space(
+    journal: &Arc<dyn Journal>,
+    req: &DownloadRequest,
+    mut stop: watch::Receiver<bool>,
+) -> Result<bool, DownloadError> {
+    loop {
+        let rec = journal_load(journal, &req.key).await?;
+        let (dir, need) = match &rec {
+            Some(r) => (
+                r.part_path
+                    .parent()
+                    .map_or_else(|| req.dest_dir.clone(), Path::to_path_buf),
+                r.identity
+                    .total
+                    .map_or(0, |t| t.saturating_sub(r.durable_bytes())),
+            ),
+            None => (req.dest_dir.clone(), 0),
+        };
+        // Wait first: a write can fail with "no space" while statvfs still reports
+        // room (quotas, btrfs metadata), and an immediate retry would spin.
+        tokio::select! {
+            () = sleep(Duration::from_secs(15)) => {}
+            () = until_stopped(&mut stop) => return Ok(false),
+        }
+        if storage::check_space(&dir, need).is_ok() {
+            return Ok(true);
+        }
+    }
+}
+
+fn map_create_error(e: io::Error, dir: &Path) -> DownloadError {
+    match e.kind() {
+        io::ErrorKind::StorageFull => DownloadError::NotEnoughSpace(e.to_string()),
+        io::ErrorKind::FileTooLarge => DownloadError::FileTooLarge(e.to_string()),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            DownloadError::NotWritable {
+                dir: dir.display().to_string(),
+            }
+        }
+        _ => DownloadError::Io(e),
+    }
+}
+
+async fn attempt_once(
+    req: &DownloadRequest,
+    policy: &Policy,
+    journal: &Arc<dyn Journal>,
+    transport: &HttpTransport,
+    progress: &watch::Sender<DownloadView>,
+    stop: watch::Receiver<bool>,
+) -> Result<Outcome, DownloadError> {
+    if let Some(rec) = journal_load(journal, &req.key).await? {
+        match rec.state {
+            RecordState::Completed if rec.dest_path.exists() => {
+                let sha = rec
+                    .actual_sha256
+                    .as_deref()
+                    .and_then(|s| <[u8; 32]>::try_from(s).ok());
+                return Ok(Outcome::Completed(Completed {
+                    path: rec.dest_path.clone(),
+                    bytes: rec.identity.total.unwrap_or(0),
+                    sha256: sha,
+                    verified: rec.expected_digest.is_some(),
+                    resumed: true,
+                    digest: rec.expected_digest.clone(),
+                }));
+            }
+            RecordState::Finalizing if !rec.part_path.exists() && rec.dest_path.exists() => {
+                let mut rec = rec;
+                rec.state = RecordState::Completed;
+                journal_commit(journal, &rec).await?;
+                return Box::pin(attempt_once(
+                    req, policy, journal, transport, progress, stop,
+                ))
+                .await;
+            }
+            RecordState::Completed => {
+                // The finished file was removed: start over.
+                journal_remove(journal, &req.key).await?;
+            }
+            _ if rec.part_path.exists()
+                && rec.state != RecordState::Finalizing
+                && !rec.resumable
+                && !is_fully_durable(&rec) =>
+            {
+                // The server can't continue this download from the middle (or nothing
+                // was kept yet): the partial data can't be used, so start over instead
+                // of failing.
+                info!(
+                    durable = rec.durable_bytes(),
+                    "this server can't resume; downloading the file again from the start"
+                );
+                storage::remove_owned_file(&rec.part_path).map_err(DownloadError::Io)?;
+                journal_remove(journal, &req.key).await?;
+            }
+            _ if rec.part_path.exists() => {
+                match resume(req, policy, journal, transport, progress, stop.clone(), rec).await {
+                    Err(e @ (DownloadError::FileChanged(_) | DownloadError::NotResumable(_)))
+                        if policy.restart_if_changed =>
+                    {
+                        info!(%e, "restarting from zero with the user's consent");
+                        if let Some(rec) = journal_load(journal, &req.key).await? {
+                            storage::remove_owned_file(&rec.part_path)
+                                .map_err(DownloadError::Io)?;
+                        }
+                        journal_remove(journal, &req.key).await?;
+                    }
+                    other => return other,
+                }
+            }
+            _ => {
+                // Journal without a part file: nothing to resume.
+                journal_remove(journal, &req.key).await?;
+            }
+        }
+    }
+    fresh(req, policy, journal, transport, progress, stop).await
+}
+
+// ---------------------------------------------------------------------------
+// probe
+
+struct Opened {
+    conn: HttpConn,
+    head: ResponseHead,
+    final_url: Url,
+    addrs: Vec<SocketAddr>,
+    latency: f64,
+}
+
+/// A stable key for CLI downloads: destination directory + URL (+ explicit name).
+pub fn cli_key(dest_dir: &Path, url: &Url, file_name: Option<&str>) -> String {
+    let dir = std::fs::canonicalize(dest_dir).unwrap_or_else(|_| dest_dir.to_path_buf());
+    format!("cli|{}|{}|{}", dir.display(), url, file_name.unwrap_or(""))
+}
