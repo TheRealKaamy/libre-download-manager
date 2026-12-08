@@ -131,7 +131,7 @@ pub struct RdmApp {
     pub(crate) font: crate::theme::UiFont,
     pending_font: Option<crate::theme::UiFont>,
     /// The GPU the window draws with; `None` in tests and offscreen renders.
-    pub(crate) graphics: Option<crate::about::GraphicsInfo>,
+    pub(crate) graphics: Option<crate::win::GraphicsInfo>,
     pub(crate) actions: Vec<Action>,
     pub(crate) now: jiff::Zoned,
     pub(crate) pending_theme: Option<egui::ThemePreference>,
@@ -262,7 +262,7 @@ impl RdmApp {
     }
 
     /// The GPU the window draws with (the About page in Options).
-    pub fn set_graphics(&mut self, g: Option<crate::about::GraphicsInfo>) {
+    pub fn set_graphics(&mut self, g: Option<crate::win::GraphicsInfo>) {
         self.graphics = g;
     }
 

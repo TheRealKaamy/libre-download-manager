@@ -5,25 +5,20 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
-mod about;
 mod app;
-mod batch;
 pub mod chrome;
 pub mod fmt;
 mod list;
-mod options_win;
-mod progress_win;
-mod queues_win;
 mod sidebar;
 pub mod store;
 pub mod theme;
 pub mod widgets;
 mod win;
 
-pub use about::GraphicsInfo;
 pub use app::{Action, Density, RdmApp};
 pub use chrome::TitleStyle;
 use rdm_ipc::api::Client;
+pub use win::GraphicsInfo;
 
 struct Shell {
     app: RdmApp,

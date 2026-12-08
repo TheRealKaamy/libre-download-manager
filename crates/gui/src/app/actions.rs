@@ -6,10 +6,10 @@ use rdm_ipc::api::{AppReq, ItemId, ItemReq, NoticeLevel, QueueId, QueueReq};
 use rdm_model::num;
 
 use super::{Action, RdmApp};
-use crate::batch::{Batch, Source};
-use crate::options_win::OptionsWin;
-use crate::queues_win::QueuesWin;
 use crate::store::View;
+use crate::win::batch::{Batch, Source};
+use crate::win::options::OptionsWin;
+use crate::win::queues::QueuesWin;
 use crate::win::{AddUrl, Delete, NewAddress, Properties, Quit, Win};
 
 impl RdmApp {
@@ -45,7 +45,7 @@ impl RdmApp {
 
     fn run_action(&mut self, a: Action, ctx: &egui::Context) {
         match a {
-            Action::AddUrl(Some(t)) if crate::batch::links_in(&t).len() > 1 => {
+            Action::AddUrl(Some(t)) if crate::win::batch::links_in(&t).len() > 1 => {
                 self.open_batch(Some(&t));
             }
             Action::Batch(links) => self.open_batch(links.as_deref()),

@@ -14,7 +14,7 @@
 //! complete) or Download later.
 
 mod add_url;
-mod batch;
+pub(crate) mod batch;
 mod complete;
 mod confirm;
 mod countdown;
@@ -22,8 +22,12 @@ mod duplicate;
 mod file_info;
 pub(crate) mod frame;
 mod new_address;
+pub(crate) mod options;
+pub(crate) mod progress;
 mod properties;
+pub(crate) mod queues;
 
+pub use options::GraphicsInfo;
 use std::time::Duration;
 
 use egui::{Ui, ViewportId};
@@ -42,12 +46,12 @@ pub(crate) use new_address::NewAddress;
 pub(crate) use properties::Properties;
 
 use crate::app::{Action, Density, Flow};
-use crate::batch::Batch;
-use crate::options_win::OptionsWin;
-use crate::progress_win::ProgressWin;
-use crate::queues_win::QueuesWin;
 use crate::store::Store;
 use crate::theme::UiFont;
+use crate::win::batch::Batch;
+use crate::win::options::OptionsWin;
+use crate::win::progress::ProgressWin;
+use crate::win::queues::QueuesWin;
 pub(crate) use frame::close_requested;
 
 /// A window other than the main one.
@@ -72,7 +76,7 @@ pub(crate) struct Shared<'a> {
     pub now: &'a jiff::Zoned,
     pub density: Density,
     pub font: UiFont,
-    pub graphics: Option<&'a crate::about::GraphicsInfo>,
+    pub graphics: Option<&'a crate::win::GraphicsInfo>,
 }
 
 impl Shared<'_> {
@@ -242,8 +246,8 @@ impl Win {
             Win::Quit(_) => confirm::QUIT_KEY,
             Win::Properties(_) => properties::KEY,
             Win::NewAddress(_) => new_address::KEY,
-            Win::Queues(_) => crate::queues_win::KEY,
-            Win::Options(_) => crate::options_win::KEY,
+            Win::Queues(_) => crate::win::queues::KEY,
+            Win::Options(_) => crate::win::options::KEY,
             Win::Countdown(_) => countdown::KEY,
             Win::Progress(_) | Win::Complete(_) => "",
         }

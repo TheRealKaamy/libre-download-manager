@@ -5,15 +5,13 @@ use std::fmt::Write as _;
 
 use egui::{RichText, Ui};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::AppReq;
-use rdm_ipc::api::{DiagnosticsView, NoticeLevel};
+use rdm_ipc::api::{AppReq, DiagnosticsView, NoticeLevel};
 
-use crate::fmt;
-use crate::options_win::OptionsWin;
-use crate::theme;
+use super::OptionsWin;
 use crate::widgets::controls::{self, Kind};
 use crate::widgets::form;
 use crate::win::{Act, Shared};
+use crate::{fmt, theme};
 
 /// The GPU the window draws with (from wgpu when the window opened).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -80,7 +78,7 @@ const LOG_INFO: &str = "rdm writes notes about what it does to this file. If \
 
 impl OptionsWin {
     #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
-    pub(crate) fn about_page(&mut self, ui: &mut Ui, sh: &Shared, acts: &mut Vec<Act>) {
+    pub(super) fn about_page(&mut self, ui: &mut Ui, sh: &Shared, acts: &mut Vec<Act>) {
         let pal = theme::palette(ui.ctx());
         let d = self.diagnostics.clone();
         let gfx = sh.graphics.cloned();

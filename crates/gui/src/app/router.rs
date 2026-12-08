@@ -13,8 +13,8 @@ use rdm_ipc::api::{
 use rdm_model::actions::{when_done_of, with_when_done};
 
 use super::{Action, Flow, RdmApp};
-use crate::progress_win::{OnDone, ProgressWin};
 use crate::store::Holder;
+use crate::win::progress::{OnDone, ProgressWin};
 use crate::win::{Act, Complete, Countdown, Open, Shared, Win, failure_message};
 
 /// Who sent a request: its answer goes back there.
@@ -318,7 +318,7 @@ impl RdmApp {
             && let Some(b) = self.link_batches.pop_front()
         {
             let queue = self.default_batch_queue();
-            let w = Win::Batch(Box::new(crate::batch::Batch::from_browser(b, queue)));
+            let w = Win::Batch(Box::new(crate::win::batch::Batch::from_browser(b, queue)));
             self.focus(w.viewport());
             self.open(w);
         }

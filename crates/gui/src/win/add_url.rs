@@ -224,7 +224,7 @@ impl Window for AddUrl {
             self.error = None;
         }
         // Several links pasted at once: they go to the batch list.
-        let several = r.changed() && crate::batch::links_in(&self.url).len() > 1;
+        let several = r.changed() && crate::win::batch::links_in(&self.url).len() > 1;
         if let Some(u) = c.pick.take() {
             self.url = u;
             self.error = None;
