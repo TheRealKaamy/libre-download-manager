@@ -512,9 +512,6 @@ async fn attempt_once(
     fresh(req, policy, journal, transport, progress, stop).await
 }
 
-// ---------------------------------------------------------------------------
-// probe
-
 struct Opened {
     conn: HttpConn,
     head: ResponseHead,

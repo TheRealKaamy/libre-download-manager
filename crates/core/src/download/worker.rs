@@ -241,7 +241,6 @@ async fn flush(sh: &Shared, buf: &mut Buffer) -> Result<(), WorkerEnd> {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "split in pass 2 (engine)")]
 pub(super) async fn worker(
     w: WorkerId,
     addr: SocketAddr,
@@ -263,94 +262,12 @@ pub(super) async fn worker(
         let active = if let Some(a) = current.take() {
             a
         } else {
-            // Connect before asking for work: splits happen at connect time.
-            let t0 = Instant::now();
-            let mut fresh = false;
-            if !conn.as_ref().is_some_and(HttpConn::is_reusable) {
-                drop(conn.take());
-                let c = tokio::select! {
-                    r = sh.transport.connect(&sh.url, addr) => r.map_err(|e| WorkerEnd::Fault(Fault::Connect(e)))?,
-                    () = until_stopped(&mut stop) => return Ok(()),
-                };
-                conn = Some(c);
-                fresh = true;
-            }
-            let (tx, rx) = oneshot::channel();
-            if ev
-                .send(Ev::Ready {
-                    w,
-                    after: after.take(),
-                    reply: tx,
-                })
-                .await
-                .is_err()
-            {
+            let next = next_range(w, addr, &mut conn, after.take(), sh, ev, &mut stop);
+            let Some(a) = next.await? else {
                 return Ok(());
-            }
-            let Ok(a) = rx.await else { return Ok(()) };
-            let (seg, from, to) = match a {
-                Assignment::Retire => return Ok(()),
-                Assignment::Continue { seg, from, to } | Assignment::Race { seg, from, to } => {
-                    (seg, from, to)
-                }
             };
-            let headers = sh.range_headers(from, to);
-            let mut attempt = 0;
-            let head = loop {
-                let Some(c) = conn.as_mut() else {
-                    return Err(WorkerEnd::Fault(Fault::Transient("no connection".into())));
-                };
-                let r = tokio::select! {
-                    r = c.get(&sh.url, &headers) => r,
-                    () = until_stopped(&mut stop) => { sh.table().release(w); return Ok(()) }
-                };
-                match r {
-                    Ok(h) => break h,
-                    // A kept-alive connection may have been closed by the server: reconnect once.
-                    Err(_) if !fresh && attempt == 0 => {
-                        attempt += 1;
-                        let c = tokio::select! {
-                            r = sh.transport.connect(&sh.url, addr) => r,
-                            () = until_stopped(&mut stop) => { sh.table().release(w); return Ok(()) }
-                        };
-                        let c = c.map_err(|e| {
-                            sh.table().release(w);
-                            WorkerEnd::Fault(Fault::Connect(e))
-                        })?;
-                        conn = Some(c);
-                        fresh = true;
-                    }
-                    Err(e) => {
-                        sh.table().release(w);
-                        return Err(WorkerEnd::Fault(Fault::Transient(e.to_string())));
-                    }
-                }
-            };
-            if fresh {
-                let _ = ev
-                    .send(Ev::Connected {
-                        w,
-                        secs: t0.elapsed().as_secs_f64(),
-                    })
-                    .await;
-            }
-            let req_end = match sh.validate(&head, from, addr) {
-                Ok(e) => e,
-                Err(e) => {
-                    if let Some(c) = conn.as_mut() {
-                        c.abandon();
-                    }
-                    sh.table().release(w);
-                    return Err(e);
-                }
-            };
-            Active {
-                seg,
-                pos: from,
-                req_end,
-            }
+            a
         };
-
         let Some(c) = conn.as_mut() else {
             return Err(WorkerEnd::Fault(Fault::Transient("no connection".into())));
         };
@@ -359,24 +276,8 @@ pub(super) async fn worker(
         flush(sh, &mut buf).await?;
         match res {
             Ok(StreamEnd::RangeDone { pos }) => {
-                let surplus = active.req_end.saturating_sub(pos);
-                if surplus > sh.drain_max {
-                    c.abandon();
-                } else {
-                    // Drain the rest of this response so the connection can be reused.
-                    loop {
-                        match timeout(sh.stall, c.chunk()).await {
-                            Ok(Ok(Some(d))) => sh.limiter.consume(d.len() as u64),
-                            Ok(Ok(None)) => break,
-                            _ => {
-                                c.abandon();
-                                break;
-                            }
-                        }
-                    }
-                }
-                let seg_end = sh.table().segment(active.seg).map(|s| s.end);
-                after = seg_end;
+                finish_response(c, sh, active.req_end.saturating_sub(pos)).await;
+                after = sh.table().segment(active.seg).map(|s| s.end);
             }
             Ok(StreamEnd::Stopped) => {
                 c.abandon();
@@ -386,6 +287,138 @@ pub(super) async fn worker(
                 c.abandon();
                 sh.table().release(w);
                 return Err(e);
+            }
+        }
+    }
+}
+
+/// Get the next range from the coordinator and send its request. `None`: the
+/// worker is done (retired, stopped, or the transfer ended).
+async fn next_range(
+    w: WorkerId,
+    addr: SocketAddr,
+    conn: &mut Option<HttpConn>,
+    after: Option<u64>,
+    sh: &Shared,
+    ev: &mpsc::Sender<Ev>,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<Option<Active>, WorkerEnd> {
+    // Connect before asking for work: splits happen at connect time.
+    let t0 = Instant::now();
+    let mut fresh = false;
+    if !conn.as_ref().is_some_and(HttpConn::is_reusable) {
+        drop(conn.take());
+        let c = tokio::select! {
+            r = sh.transport.connect(&sh.url, addr) => r.map_err(|e| WorkerEnd::Fault(Fault::Connect(e)))?,
+            () = until_stopped(stop) => return Ok(None),
+        };
+        *conn = Some(c);
+        fresh = true;
+    }
+    let (tx, rx) = oneshot::channel();
+    if ev
+        .send(Ev::Ready {
+            w,
+            after,
+            reply: tx,
+        })
+        .await
+        .is_err()
+    {
+        return Ok(None);
+    }
+    let Ok(a) = rx.await else { return Ok(None) };
+    let (seg, from, to) = match a {
+        Assignment::Retire => return Ok(None),
+        Assignment::Continue { seg, from, to } | Assignment::Race { seg, from, to } => {
+            (seg, from, to)
+        }
+    };
+    let head = match request(
+        addr,
+        conn,
+        &mut fresh,
+        sh,
+        &sh.range_headers(from, to),
+        stop,
+    )
+    .await
+    {
+        Ok(Some(h)) => h,
+        r => {
+            sh.table().release(w);
+            return r.map(|_| None);
+        }
+    };
+    if fresh {
+        let secs = t0.elapsed().as_secs_f64();
+        let _ = ev.send(Ev::Connected { w, secs }).await;
+    }
+    match sh.validate(&head, from, addr) {
+        Ok(req_end) => Ok(Some(Active {
+            seg,
+            pos: from,
+            req_end,
+        })),
+        Err(e) => {
+            if let Some(c) = conn.as_mut() {
+                c.abandon();
+            }
+            sh.table().release(w);
+            Err(e)
+        }
+    }
+}
+
+/// Send a range request. A kept-alive connection may have been closed by the
+/// server, so a failure on a reused one reconnects once. `None`: stopped.
+async fn request(
+    addr: SocketAddr,
+    conn: &mut Option<HttpConn>,
+    fresh: &mut bool,
+    sh: &Shared,
+    headers: &HeaderMap,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<Option<ResponseHead>, WorkerEnd> {
+    let mut retried = false;
+    loop {
+        let Some(c) = conn.as_mut() else {
+            return Err(WorkerEnd::Fault(Fault::Transient("no connection".into())));
+        };
+        let r = tokio::select! {
+            r = c.get(&sh.url, headers) => r,
+            () = until_stopped(stop) => return Ok(None),
+        };
+        match r {
+            Ok(h) => return Ok(Some(h)),
+            Err(_) if !*fresh && !retried => {
+                retried = true;
+                let c = tokio::select! {
+                    r = sh.transport.connect(&sh.url, addr) => r,
+                    () = until_stopped(stop) => return Ok(None),
+                };
+                *conn = Some(c.map_err(|e| WorkerEnd::Fault(Fault::Connect(e)))?);
+                *fresh = true;
+            }
+            Err(e) => return Err(WorkerEnd::Fault(Fault::Transient(e.to_string()))),
+        }
+    }
+}
+
+/// After a range is done: drain the rest of the response so the connection can
+/// be reused, unless more than `drain_max` bytes are left.
+async fn finish_response(c: &mut HttpConn, sh: &Shared, surplus: u64) {
+    if surplus > sh.drain_max {
+        c.abandon();
+        return;
+    }
+    loop {
+        match timeout(sh.stall, c.chunk()).await {
+            Ok(Ok(Some(d))) => sh.limiter.consume(d.len() as u64),
+            Ok(Ok(None)) => break,
+            _ => {
+                c.abandon();
+                break;
             }
         }
     }

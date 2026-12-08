@@ -100,30 +100,12 @@ pub(in crate::download) async fn engine(
 ) -> Result<EngineEnd, DownloadError> {
     let transport = HttpTransport::new(policy.http.clone())?.with_limiter(policy.limiter.clone());
     let (stop_tx, stop_rx) = watch::channel(false);
-    let primary = match &first {
-        FirstConn::Streaming { conn, .. } | FirstConn::Idle(conn) => conn.peer(),
-        FirstConn::None => ctx
-            .addrs
-            .first()
-            .copied()
-            .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0))),
-    };
+    let primary = primary_addr(&first, &ctx);
     let sh = Arc::new(shared(
         &ctx, table, part, policy, transport, stop_rx, primary,
     ));
     let host = host_key(&ctx.url);
-    let learned = if ctx.resumable {
-        journal_host_cap(journal, &host).await
-    } else {
-        None
-    };
-    if let Some(l) = learned {
-        debug!(
-            host,
-            learned = l,
-            "starting at the connection count learned for this host"
-        );
-    }
+    let learned = learned_cap(&ctx, journal, &host).await;
     let mut co = coordinator(&ctx, policy, primary, learned, &sh.table());
     // Hash frontier: hash the contiguous prefix while downloading.
     // Aborted on every exit path (the task holds the part file open and polls).
@@ -132,21 +114,7 @@ pub(in crate::download) async fn engine(
             .then(|| tokio::spawn(hash_frontier(sh.clone(), hash_algo(rec)))),
     );
     let (ev_tx, mut ev_rx) = mpsc::channel::<Ev>(256);
-    // The first worker takes over the connection of the first request.
-    match first {
-        FirstConn::Streaming { conn, active } => {
-            let s = co.adopt_probe(true, Instant::now());
-            spawn(s, Some(conn), Some(active), &sh, &ev_tx);
-        }
-        FirstConn::Idle(conn) => spawn(
-            co.adopt_probe(false, Instant::now()),
-            Some(conn),
-            None,
-            &sh,
-            &ev_tx,
-        ),
-        FirstConn::None => {}
-    }
+    adopt_first(first, &mut co, &sh, &ev_tx);
     progress.send_modify(|v| {
         v.phase = Phase::Downloading;
         v.cap = co.cap();
@@ -202,6 +170,49 @@ pub(in crate::download) async fn engine(
         learned,
     };
     saved.end(end, &co, rec, &mut frontier).await
+}
+
+/// The address of the first connection, or the first resolved one.
+fn primary_addr(first: &FirstConn, ctx: &EngineCtx) -> SocketAddr {
+    match first {
+        FirstConn::Streaming { conn, .. } | FirstConn::Idle(conn) => conn.peer(),
+        FirstConn::None => ctx
+            .addrs
+            .first()
+            .copied()
+            .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0))),
+    }
+}
+
+/// The connection count that worked for this host last time, if any.
+async fn learned_cap(ctx: &EngineCtx, journal: &Arc<dyn Journal>, host: &str) -> Option<u32> {
+    if !ctx.resumable {
+        return None;
+    }
+    let learned = journal_host_cap(journal, host).await;
+    if let Some(l) = learned {
+        debug!(
+            host,
+            learned = l,
+            "starting at the connection count learned for this host"
+        );
+    }
+    learned
+}
+
+/// The first worker takes over the connection of the first request.
+fn adopt_first(first: FirstConn, co: &mut Coordinator, sh: &Arc<Shared>, ev: &mpsc::Sender<Ev>) {
+    match first {
+        FirstConn::Streaming { conn, active } => {
+            let s = co.adopt_probe(true, Instant::now());
+            spawn(s, Some(conn), Some(active), sh, ev);
+        }
+        FirstConn::Idle(conn) => {
+            let s = co.adopt_probe(false, Instant::now());
+            spawn(s, Some(conn), None, sh, ev);
+        }
+        FirstConn::None => {}
+    }
 }
 
 /// What a worker task needs, shared by all of them.

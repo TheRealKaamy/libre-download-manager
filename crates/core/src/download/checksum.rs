@@ -126,9 +126,6 @@ async fn fetch_text(transport: &HttpTransport, url: &Url, headers: &HeaderMap) -
     Some(String::from_utf8_lossy(&body).into_owned())
 }
 
-// ---------------------------------------------------------------------------
-// fresh start
-
 /// Running SHA-256 over the contiguous prefix `[0, n)`.
 pub(super) type HashState = (Hasher, u64);
 

@@ -37,9 +37,6 @@ pub(super) async fn commit(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// blocking helpers
-
 /// Lower each segment's durable mark to what a part file `len` bytes long can
 /// hold; returns the bytes no longer counted as downloaded.
 pub(super) fn clamp_to_file(segs: &mut [crate::alloc::SegSnap], len: u64) -> u64 {

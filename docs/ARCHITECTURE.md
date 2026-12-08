@@ -132,6 +132,17 @@ bytes) before using it.
   on when it comes back.
 - When the disk is full, the download pauses and goes on once there is space.
 
+### 8. Who decides what
+
+The transfer has two halves. `core/src/download/engine/state.rs` holds every
+decision: when to open another connection, what to do after each kind of
+fault, when to save progress, and how the transfer ends. It is plain code with
+no tasks, sockets or clock: it gets each event with the current time and
+answers with what to do. `engine/mod.rs` is the loop that does the work: it
+starts connections, waits for events and carries out the answers. So the rules
+are tested in `state/tests.rs` with simulated time, thousands of transfers in
+a second, and the loop is tested against testsrv.
+
 ## The window
 
 The GUI uses egui (through eframe and wgpu). There is one set of shared widgets
