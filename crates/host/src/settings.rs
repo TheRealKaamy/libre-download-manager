@@ -1,31 +1,23 @@
-//! The settings service: stored settings, and the system settings Options
+//! The settings service: the user's settings, and the system settings Options
 //! shows next to them (starting at sign-in, free space).
 
 use std::path::PathBuf;
 
-use rdm_ipc::api::{ErrorCode, Event, GLOBAL_LIMIT_KEY, GlobalLimit, Reply, SettingsReq};
+use rdm_catalog::Catalog;
+use rdm_ipc::api::{ErrorCode, Event, Reply, Settings, SettingsPatch, SettingsReq};
 use tracing::info;
 
-use crate::ctx::{ApiResult, MAX_CONNECTIONS_KEY, err, internal};
+use crate::ctx::{ApiResult, err, internal};
 use crate::host::Host;
-
-/// Settings key: how many downloads may run at once (default 4).
-pub const MAX_TOTAL_KEY: &str = "downloads.max_total";
-pub const DEFAULT_MAX_TOTAL: u32 = 4;
 
 impl Host {
     pub(crate) async fn handle_settings(&self, r: SettingsReq) -> ApiResult<Reply> {
         match r {
-            SettingsReq::Get { key } => {
-                let v = self
-                    .ctx
-                    .call(move |c| c.setting::<serde_json::Value>(&key))
-                    .await?;
-                Ok(Reply::Setting(v.unwrap_or(serde_json::Value::Null)))
+            SettingsReq::Get => {
+                let s = self.ctx.call(Catalog::settings).await?;
+                Ok(Reply::Settings(Box::new(s)))
             }
-            SettingsReq::Set { key, value } => {
-                self.set_setting(key, value).await.map(|()| Reply::Ok)
-            }
+            SettingsReq::Update(p) => self.update_settings(*p).await.map(|()| Reply::Ok),
             SettingsReq::Autostart => {
                 let on = tokio::task::spawn_blocking(rdm_platform::autostart::enabled)
                     .await
@@ -63,30 +55,32 @@ impl Host {
         }
     }
 
-    async fn set_setting(&self, key: String, value: serde_json::Value) -> ApiResult<()> {
-        if key == MAX_CONNECTIONS_KEY && !value.as_u64().is_some_and(|n| (1..=32).contains(&n)) {
-            return Err(err(ErrorCode::InvalidRequest, "expected 1 to 32"));
+    /// Check the settings with the patch applied, store the patch, then act on
+    /// what changed.
+    async fn update_settings(&self, p: SettingsPatch) -> ApiResult<()> {
+        if p.is_empty() {
+            return Ok(());
         }
-        if key == GLOBAL_LIMIT_KEY {
-            let g: GlobalLimit = serde_json::from_value(value.clone())
-                .map_err(|e| err(ErrorCode::InvalidRequest, e.to_string()))?;
-            if g.on && g.rate < rdm_core::limit::MIN_RATE {
-                return Err(err(ErrorCode::InvalidRequest, "the limit is too low"));
-            }
+        let (old, new) = self
+            .ctx
+            .call(move |c| {
+                let old = c.settings()?;
+                let mut new = old.clone();
+                new.apply(p.clone());
+                if let Err(why) = new.check() {
+                    return Ok(Err(why));
+                }
+                c.update_settings(&p)?;
+                Ok(Ok((old, new)))
+            })
+            .await?
+            .map_err(|why| err(ErrorCode::InvalidRequest, why))?;
+        if new.max_total != old.max_total {
+            self.ctx.manager.set_max_total(new.max_total);
         }
-        if key == MAX_TOTAL_KEY {
-            let n = value
-                .as_u64()
-                .filter(|n| (1..=64).contains(n))
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or_else(|| err(ErrorCode::InvalidRequest, "expected 1 to 64"))?;
-            self.ctx.manager.set_max_total(n);
-        }
-        let (k, v) = (key.clone(), value.clone());
-        self.ctx.call(move |c| c.set_setting(&k, &v)).await?;
-        let global = key == GLOBAL_LIMIT_KEY;
-        self.ctx.emit(Event::SettingChanged { key, value });
-        if global {
+        let limit_changed = new.global_limit != old.global_limit;
+        self.ctx.emit(Event::SettingsChanged(Box::new(new)));
+        if limit_changed {
             self.apply_global_limit().await;
         }
         Ok(())
@@ -94,7 +88,7 @@ impl Host {
 
     /// Set the global speed limit from the setting and the clock.
     pub async fn apply_global_limit(&self) {
-        let g: GlobalLimit = self.ctx.setting(GLOBAL_LIMIT_KEY).await.unwrap_or_default();
+        let g = self.ctx.settings().await.global_limit;
         let now = jiff::Zoned::now();
         let minute =
             u16::try_from(i32::from(now.hour()) * 60 + i32::from(now.minute())).unwrap_or(0);
@@ -106,11 +100,8 @@ impl Host {
         }
     }
 
-    /// A stored setting (`None` when unset). For the program around the host.
-    pub async fn setting<T>(&self, key: &'static str) -> Option<T>
-    where
-        T: serde::de::DeserializeOwned + Send + 'static,
-    {
-        self.ctx.setting(key).await
+    /// The user's settings. For the program around the host.
+    pub async fn settings(&self) -> Settings {
+        self.ctx.settings().await
     }
 }

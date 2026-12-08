@@ -5,9 +5,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use rdm_ipc::api::{
-    AddOutcome, AddRequest, BROWSER_CAPTURE_KEY, BROWSER_SKIP_SITES_KEY, BROWSER_TYPES_DEFAULT,
-    BROWSER_TYPES_KEY, BrowserReq, BrowserSetup, BrowserView, Capture, ErrorCode, Event, LinkBatch,
-    Reply,
+    AddOutcome, AddRequest, BrowserReq, BrowserSetup, BrowserView, Capture, ErrorCode, Event,
+    LinkBatch, Reply,
 };
 use tracing::{debug, info};
 
@@ -54,14 +53,8 @@ impl Host {
     }
 
     async fn capture_rules(&self) -> Rules {
-        let enabled = self.ctx.setting::<bool>(BROWSER_CAPTURE_KEY).await;
-        let types = self.ctx.setting::<String>(BROWSER_TYPES_KEY).await;
-        let sites = self.ctx.setting::<String>(BROWSER_SKIP_SITES_KEY).await;
-        Rules::new(
-            enabled.unwrap_or(true),
-            types.as_deref().unwrap_or(BROWSER_TYPES_DEFAULT),
-            sites.as_deref().unwrap_or_default(),
-        )
+        let s = self.ctx.settings().await;
+        Rules::new(s.browser_capture, &s.browser_types, &s.browser_skip_sites)
     }
 
     /// A download the browser started. The answer says whether rdm takes it.

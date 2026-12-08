@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use rdm_ipc::api::{CLIPBOARD_WATCH_KEY, Event};
+use rdm_ipc::api::Event;
 use rdm_ipc::text::{links_in, url_extension};
 use tracing::debug;
 
@@ -17,8 +17,7 @@ use crate::host::Host;
 impl Host {
     /// The links in `text` worth offering, or none.
     pub async fn clipboard_offer(&self, text: &str) -> Vec<String> {
-        let on = self.ctx.setting::<bool>(CLIPBOARD_WATCH_KEY).await;
-        if !on.unwrap_or(true) || text.len() > 1 << 20 {
+        if !self.ctx.settings().await.clipboard_watch || text.len() > 1 << 20 {
             return Vec::new();
         }
         let links = links_in(text);

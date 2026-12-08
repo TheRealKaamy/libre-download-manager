@@ -10,27 +10,14 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
-/// Settings key of the configured [`Quota`] (`null` = off).
-pub const QUOTA_KEY: &str = "quota";
-/// Settings key of the persisted [`QuotaWindow`].
+/// Settings key of the persisted [`QuotaWindow`] (host state, not a user
+/// setting).
 pub const QUOTA_WINDOW_KEY: &str = "quota_window";
 
-/// Longest window that can be configured (30 days); also how long usage is
-/// remembered while no limit is set, so a limit turned on later counts recent use.
-pub const MAX_WINDOW_SECS: i64 = 720 * 3600;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Quota {
-    pub limit_bytes: u64,
-    pub window_secs: i64,
-}
-
-impl Quota {
-    /// The window length, kept within sane bounds whatever was stored.
-    pub fn window(&self) -> i64 {
-        self.window_secs.clamp(60, MAX_WINDOW_SECS)
-    }
-}
+/// The quota itself is a user setting. [`MAX_WINDOW_SECS`] is also how long
+/// usage is remembered while no quota is set, so a quota turned on later
+/// counts recent use.
+pub use rdm_model::settings::{MAX_WINDOW_SECS, Quota};
 
 /// How long usage is kept: the limit's window, or the longest possible one.
 fn retention(q: Option<&Quota>) -> i64 {

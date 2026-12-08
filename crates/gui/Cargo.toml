@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rdm-model = { workspace = true, features = ["schedule"] }
+rdm-model = { workspace = true, features = ["schedule", "settings"] }
 egui-phosphor.workspace = true
 rfd.workspace = true
 jiff.workspace = true

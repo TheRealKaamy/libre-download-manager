@@ -8,10 +8,18 @@ use rdm_catalog::queues::{ItemStatus, NewItem};
 use rdm_model::{ChecksumSource, ItemId};
 use rdm_sched::actions::CompletionAction;
 use rdm_sched::quota::Quota;
-use rdm_sched::service::{QUOTA_KEY, RunOptions, RunSummary, run_queue};
+use rdm_sched::service::{RunOptions, RunSummary, run_queue};
 use rdm_testkit::TmpDir;
 use rdm_testsrv::TestServer;
 use tokio::sync::watch;
+
+fn set_quota(c: &Catalog, quota: Option<Quota>) {
+    c.update_settings(&rdm_model::settings::SettingsPatch {
+        quota: Some(quota),
+        ..Default::default()
+    })
+    .unwrap();
+}
 
 fn tmpdir(tag: &str) -> TmpDir {
     TmpDir::new("rdm-sched-", tag)
@@ -178,14 +186,13 @@ async fn quota_pauses_the_queue() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("quota");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    c.set_setting(
-        QUOTA_KEY,
-        &Quota {
+    set_quota(
+        &c,
+        Some(Quota {
             limit_bytes: 3 << 20,
             window_secs: 3600,
-        },
-    )
-    .unwrap();
+        }),
+    );
     let mut q = c.queue_by_name("main").unwrap().unwrap();
     q.max_parallel = 1;
     c.update_queue(&q).unwrap();
@@ -262,14 +269,13 @@ async fn turning_the_limit_off_releases_a_blocked_queue() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("quota-off");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    c.set_setting(
-        QUOTA_KEY,
-        &Quota {
+    set_quota(
+        &c,
+        Some(Quota {
             limit_bytes: 1 << 20,
             window_secs: 3600,
-        },
-    )
-    .unwrap();
+        }),
+    );
     let mut q = c.queue_by_name("main").unwrap().unwrap();
     q.max_parallel = 1;
     c.update_queue(&q).unwrap();
@@ -287,7 +293,7 @@ async fn turning_the_limit_off_releases_a_blocked_queue() {
     let c2 = c.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        c2.set_setting(QUOTA_KEY, &Option::<Quota>::None).unwrap();
+        set_quota(&c2, None);
     });
     let s = run(&c, "main", RunOptions::default(), None).await;
     assert!(s.finished_naturally, "{s:?}");
@@ -327,14 +333,13 @@ async fn resumed_bytes_are_not_counted_against_the_limit_again() {
         &rdm_sched::quota::QuotaWindow::default(),
     )
     .unwrap();
-    c.set_setting(
-        QUOTA_KEY,
-        &Quota {
+    set_quota(
+        &c,
+        Some(Quota {
             limit_bytes: 5 << 19, // 2.5 MiB
             window_secs: 3600,
-        },
-    )
-    .unwrap();
+        }),
+    );
     c.set_item_status(id, ItemStatus::Queued, None).unwrap();
     let opts = RunOptions {
         max_quota_wait: Some(Duration::from_secs(5)),

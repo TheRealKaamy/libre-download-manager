@@ -9,7 +9,9 @@ use rdm_ipc::api::{
     AddOutcome, AddRequest, ApiError, Client, DuplicateChoice, Event, Incoming, ItemId,
     NoticeLevel, QueueId, Reply, Request,
 };
-use rdm_ipc::api::{AppReq, BrowserReq, ItemReq, QueueReq, SettingsReq};
+use rdm_ipc::api::{
+    AppReq, BrowserReq, Columns, ItemReq, QueueReq, Settings, SettingsPatch, SettingsReq,
+};
 use rdm_model::num;
 
 use crate::dialogs::{AddUrl, CompleteWin, Confirm, Duplicate, FileInfo, Properties, WindowMode};
@@ -68,7 +70,11 @@ pub enum Action {
 #[derive(Debug)]
 pub(crate) enum Pending {
     List,
-    Setting(&'static str),
+    /// The settings, at start: the window's own preferences apply too.
+    Settings,
+    /// The settings again, after a change that wasn't saved.
+    SettingsAgain,
+    SaveSettings,
     Probe,
     /// Downloads taken from the browser.
     Captures,
@@ -99,8 +105,6 @@ pub(crate) enum Pending {
     /// A queue change from the Queues window (errors show there).
     Queue(&'static str),
     QueueCreated,
-    /// A setting the Options window asked for.
-    OptionValue(&'static str),
     Other(&'static str),
 }
 
@@ -223,15 +227,6 @@ pub fn default_width(c: Col) -> f32 {
 }
 
 const NOTICE_FOR: Duration = Duration::from_secs(6);
-pub(crate) const THEME_KEY: &str = "ui.theme";
-pub(crate) const DENSITY_KEY: &str = "ui.density";
-pub(crate) const ZOOM_KEY: &str = "ui.zoom";
-pub(crate) const COLUMNS_KEY: &str = "ui.columns";
-pub(crate) const SHOW_FILE_INFO_KEY: &str = "downloads.show_file_info";
-pub(crate) const SHOW_PROGRESS_KEY: &str = "downloads.show_progress";
-pub(crate) const SHOW_COMPLETE_KEY: &str = "downloads.show_complete";
-pub(crate) const URL_HISTORY_KEY: &str = "ui.add_url_history";
-pub(crate) const FONT_KEY: &str = "ui.font";
 const URL_HISTORY_MAX: usize = 50;
 const ZOOM_STEPS: [f32; 9] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
 
@@ -327,19 +322,7 @@ impl RdmApp {
         app.request(AppReq::Snapshot, Pending::List);
         app.request(BrowserReq::Take, Pending::Captures);
         app.request(BrowserReq::TakeLinks, Pending::LinkBatches);
-        for key in [
-            THEME_KEY,
-            DENSITY_KEY,
-            ZOOM_KEY,
-            COLUMNS_KEY,
-            SHOW_FILE_INFO_KEY,
-            SHOW_PROGRESS_KEY,
-            SHOW_COMPLETE_KEY,
-            URL_HISTORY_KEY,
-            FONT_KEY,
-        ] {
-            app.request(SettingsReq::Get { key: key.into() }, Pending::Setting(key));
-        }
+        app.request(SettingsReq::Get, Pending::Settings);
         app.pending_theme = std::env::var("RDM_THEME")
             .ok()
             .as_deref()
@@ -368,31 +351,68 @@ impl RdmApp {
         late
     }
 
-    /// Save a UI preference.
-    pub(crate) fn save_setting(&mut self, key: &'static str, value: &str) {
-        self.save_value(key, serde_json::Value::String(value.into()));
+    /// Change some settings. The window shows the change at once; if the
+    /// host refuses it, the stored settings come back.
+    pub(crate) fn update_settings(&mut self, p: SettingsPatch) {
+        if p.is_empty() {
+            return;
+        }
+        self.store.settings.apply(p.clone());
+        self.request(SettingsReq::Update(Box::new(p)), Pending::SaveSettings);
     }
 
-    pub(crate) fn save_value(&mut self, key: &'static str, value: serde_json::Value) {
-        self.request(
-            SettingsReq::Set {
-                key: key.into(),
-                value,
-            },
-            Pending::Other("Couldn't save the setting"),
-        );
+    /// The settings at start: the window's own preferences take effect.
+    fn settings_loaded(&mut self, s: Settings) {
+        if (s.zoom - 1.0).abs() > f32::EPSILON {
+            self.pending_zoom = Some(s.zoom.clamp(0.5, 3.0));
+        }
+        self.load_columns(&s.columns);
+        self.url_history = s
+            .add_url_history
+            .iter()
+            .take(URL_HISTORY_MAX)
+            .cloned()
+            .collect();
+        self.flow = Flow {
+            file_info: s.show_file_info,
+            progress: s.show_progress,
+            complete: s.show_complete,
+        };
+        if let Some(f) = crate::theme::UiFont::from_key(&s.font)
+            && f != self.font
+        {
+            self.font = f;
+            self.pending_font = Some(f);
+        }
+        if std::env::var_os("RDM_THEME").is_none()
+            && let Some(t) = theme_from_str(&s.theme)
+        {
+            self.pending_theme = Some(t);
+        }
+        self.density = if s.density == "compact" {
+            Density::Compact
+        } else {
+            Density::Comfortable
+        };
+        self.store.settings = s;
     }
 
     pub(crate) fn set_theme(&mut self, t: egui::ThemePreference) {
         self.pending_theme = Some(t);
-        self.save_setting(THEME_KEY, theme_str(t));
+        self.update_settings(SettingsPatch {
+            theme: Some(theme_str(t).into()),
+            ..SettingsPatch::default()
+        });
     }
 
     pub(crate) fn set_font(&mut self, f: crate::theme::UiFont) {
         if f != self.font {
             self.font = f;
             self.pending_font = Some(f);
-            self.save_setting(FONT_KEY, f.key());
+            self.update_settings(SettingsPatch {
+                font: Some(f.key().into()),
+                ..SettingsPatch::default()
+            });
         }
     }
 
@@ -429,13 +449,14 @@ impl RdmApp {
 
     pub(crate) fn set_density(&mut self, d: Density) {
         self.density = d;
-        self.save_setting(
-            DENSITY_KEY,
-            match d {
-                Density::Comfortable => "comfortable",
-                Density::Compact => "compact",
-            },
-        );
+        let key = match d {
+            Density::Comfortable => "comfortable",
+            Density::Compact => "compact",
+        };
+        self.update_settings(SettingsPatch {
+            density: Some(key.into()),
+            ..SettingsPatch::default()
+        });
     }
 
     /// Columns and widths, saved after a change settles (not on every drag frame).
@@ -452,34 +473,32 @@ impl RdmApp {
             return;
         }
         self.columns_dirty = None;
-        let cols: Vec<&str> = self.columns.iter().map(|c| c.key()).collect();
-        let widths: serde_json::Map<String, serde_json::Value> = self
-            .widths
-            .iter()
-            .map(|(c, w)| (c.key().to_string(), serde_json::json!(w.round())))
-            .collect();
-        self.save_value(
-            COLUMNS_KEY,
-            serde_json::json!({ "visible": cols, "widths": widths }),
-        );
+        let columns = Columns {
+            visible: self.columns.iter().map(|c| c.key().to_string()).collect(),
+            widths: self
+                .widths
+                .iter()
+                .map(|(c, w)| (c.key().to_string(), w.round()))
+                .collect(),
+        };
+        self.update_settings(SettingsPatch {
+            columns: Some(columns),
+            ..SettingsPatch::default()
+        });
     }
 
-    fn load_columns(&mut self, v: &serde_json::Value) {
-        if let Some(vis) = v.get("visible").and_then(|x| x.as_array()) {
-            let cols: Vec<Col> = vis
-                .iter()
-                .filter_map(|x| x.as_str().and_then(Col::from_key))
-                .collect();
-            if cols.contains(&Col::Name) {
-                self.columns = cols;
-            }
+    fn load_columns(&mut self, saved: &Columns) {
+        let cols: Vec<Col> = saved
+            .visible
+            .iter()
+            .filter_map(|k| Col::from_key(k))
+            .collect();
+        if cols.contains(&Col::Name) {
+            self.columns = cols;
         }
-        if let Some(w) = v.get("widths").and_then(|x| x.as_object()) {
-            for (k, x) in w {
-                if let (Some(c), Some(x)) = (Col::from_key(k), x.as_f64()) {
-                    self.widths
-                        .insert(c, num::f64_to_f32(x).clamp(40.0, 1200.0));
-                }
+        for (k, w) in &saved.widths {
+            if let Some(c) = Col::from_key(k) {
+                self.widths.insert(c, w.clamp(40.0, 1200.0));
             }
         }
     }
@@ -501,7 +520,10 @@ impl RdmApp {
                 .unwrap_or(z),
         };
         ctx.set_zoom_factor(next);
-        self.save_value(ZOOM_KEY, serde_json::json!(next));
+        self.update_settings(SettingsPatch {
+            zoom: Some(next),
+            ..SettingsPatch::default()
+        });
     }
 
     fn remember_url(&mut self, url: &str) {
@@ -512,13 +534,18 @@ impl RdmApp {
         self.url_history.retain(|u| u != url);
         self.url_history.insert(0, url.to_string());
         self.url_history.truncate(URL_HISTORY_MAX);
-        let v = serde_json::json!(self.url_history);
-        self.save_value(URL_HISTORY_KEY, v);
+        self.update_settings(SettingsPatch {
+            add_url_history: Some(self.url_history.clone()),
+            ..SettingsPatch::default()
+        });
     }
 
     pub(crate) fn clear_url_history(&mut self) {
         self.url_history.clear();
-        self.save_value(URL_HISTORY_KEY, serde_json::json!([]));
+        self.update_settings(SettingsPatch {
+            add_url_history: Some(Vec::new()),
+            ..SettingsPatch::default()
+        });
     }
 
     pub(crate) fn any_completed(&self) -> bool {
@@ -634,53 +661,20 @@ impl RdmApp {
     #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn on_reply(&mut self, what: Option<Pending>, result: Result<Reply, ApiError>) {
         match (what, result) {
-            (Some(Pending::Setting(key)), Ok(Reply::Setting(raw))) => {
-                if key == ZOOM_KEY
-                    && let Some(z) = raw.as_f64()
-                {
-                    self.pending_zoom = Some(num::f64_to_f32(z).clamp(0.5, 3.0));
+            (Some(Pending::Settings), Ok(Reply::Settings(s))) => self.settings_loaded(*s),
+            (Some(Pending::SettingsAgain), Ok(Reply::Settings(s))) => {
+                if let Some(o) = &mut self.options_win {
+                    o.load(&s);
                 }
-                if key == COLUMNS_KEY {
-                    self.load_columns(&raw);
-                }
-                if key == URL_HISTORY_KEY
-                    && let Some(a) = raw.as_array()
-                {
-                    self.url_history = a
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .take(URL_HISTORY_MAX)
-                        .collect();
-                }
-                if let Some(b) = raw.as_bool() {
-                    match key {
-                        SHOW_FILE_INFO_KEY => self.flow.file_info = b,
-                        SHOW_PROGRESS_KEY => self.flow.progress = b,
-                        SHOW_COMPLETE_KEY => self.flow.complete = b,
-                        _ => {}
-                    }
-                }
-                let v = raw.as_str().unwrap_or_default();
-                if key == FONT_KEY
-                    && let Some(f) = crate::theme::UiFont::from_key(v)
-                    && f != self.font
-                {
-                    self.font = f;
-                    self.pending_font = Some(f);
-                }
-                if key == THEME_KEY
-                    && std::env::var_os("RDM_THEME").is_none()
-                    && let Some(t) = theme_from_str(v)
-                {
-                    self.pending_theme = Some(t);
-                }
-                if key == DENSITY_KEY {
-                    self.density = if v == "compact" {
-                        Density::Compact
-                    } else {
-                        Density::Comfortable
-                    };
-                }
+                self.store.settings = *s;
+            }
+            (Some(Pending::SaveSettings), Err(e)) => {
+                self.notify(
+                    NoticeLevel::Error,
+                    format!("Couldn't save the setting: {}", e.message),
+                );
+                // Show what is stored again.
+                self.request(SettingsReq::Get, Pending::SettingsAgain);
             }
             (Some(Pending::List), Ok(Reply::Snapshot(s))) => {
                 self.store.apply_snapshot(*s);
@@ -828,11 +822,6 @@ impl RdmApp {
                     self.notify(NoticeLevel::Error, e.message);
                 }
                 self.duplicate = None;
-            }
-            (Some(Pending::OptionValue(key)), Ok(Reply::Setting(v))) => {
-                if let Some(o) = &mut self.options_win {
-                    o.loaded(key, &v);
-                }
             }
             (Some(Pending::QueueCreated), Ok(Reply::QueueCreated(id))) => {
                 if let Some(w) = &mut self.queues_win {

@@ -9,6 +9,9 @@
 use serde::{Deserialize, Serialize};
 
 pub use rdm_model::schedule::Schedule;
+pub use rdm_model::settings::{
+    BROWSER_TYPES_DEFAULT, Columns, GlobalLimit, Quota, Settings, SettingsPatch,
+};
 pub use rdm_model::{
     ChecksumSource, CompletionAction, ItemId, ItemStatus, QueueId, QueueKind, WhenDone,
 };
@@ -638,13 +641,13 @@ pub enum BrowserReq {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
 pub enum SettingsReq {
+    /// All of the user's settings.
     #[serde(rename = "settings.get")]
-    Get { key: String },
-    #[serde(rename = "settings.set")]
-    Set {
-        key: String,
-        value: serde_json::Value,
-    },
+    Get,
+    /// Change some settings. All of them are checked first; if one is out
+    /// of range nothing changes.
+    #[serde(rename = "settings.update")]
+    Update(Box<SettingsPatch>),
     /// Whether rdm starts when the user signs in.
     #[serde(rename = "settings.autostart")]
     Autostart,
@@ -666,8 +669,8 @@ pub enum Reply {
     Added(AddOutcome),
     Probed(ProbeView),
     QueueCreated(QueueId),
-    /// Answer to [`SettingsReq::Get`]: the stored value, or null.
-    Setting(serde_json::Value),
+    /// Answer to [`SettingsReq::Get`].
+    Settings(Box<Settings>),
     /// Answer to [`SettingsReq::Autostart`].
     Autostart {
         supported: bool,
@@ -739,10 +742,8 @@ pub enum Event {
     QueueChanged(QueueView),
     QueueRemoved(QueueId),
     CategoriesChanged(Vec<CategoryView>),
-    SettingChanged {
-        key: String,
-        value: serde_json::Value,
-    },
+    /// The settings after a change.
+    SettingsChanged(Box<Settings>),
     /// A "when done" action will run at its deadline unless cancelled.
     Countdown(CountdownView),
     /// The countdown ended without running (cancelled) or its action has started.
@@ -874,61 +875,6 @@ pub fn split_args(line: &str) -> Vec<String> {
     out
 }
 
-/// Settings key: look for a checksum file next to each download (bool, default
-/// off; `Policy::checksum_files`).
-pub const CHECKSUM_FILES_KEY: &str = "downloads.checksum_files";
-
-/// Settings key: watch the clipboard for download links (bool, default on).
-pub const CLIPBOARD_WATCH_KEY: &str = "clipboard.watch";
-
-/// Settings key: take over downloads the browser starts (bool, default on).
-pub const BROWSER_CAPTURE_KEY: &str = "browser.capture";
-/// Settings key: file types taken from the browser (extensions separated by
-/// spaces; default [`BROWSER_TYPES_DEFAULT`]).
-pub const BROWSER_TYPES_KEY: &str = "browser.types";
-/// Settings key: sites whose downloads stay in the browser (host names separated by
-/// spaces, `*` matches any part).
-pub const BROWSER_SKIP_SITES_KEY: &str = "browser.skip_sites";
-/// Default file types taken from the browser: archives, disk images, programs,
-/// audio, video and documents people usually want managed.
-pub const BROWSER_TYPES_DEFAULT: &str = "zip rar 7z gz bz2 xz zst tar tgz iso img bin \
-    exe msi deb rpm appimage dmg pkg apk flatpak \
-    mp3 flac wav ogg m4a aac opus wma \
-    mp4 mkv avi mov webm m4v wmv flv mpg mpeg ts 3gp \
-    pdf epub";
-
-/// Settings key of the global speed limit; the value is a [`GlobalLimit`].
-pub const GLOBAL_LIMIT_KEY: &str = "speed.global";
-
-/// The global speed limit: one total for all downloads, optionally only during
-/// some hours (for example limited by day, full speed at night).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GlobalLimit {
-    pub on: bool,
-    /// Bytes per second.
-    pub rate: u64,
-    /// Only from `.0` to `.1` (local time, minutes after midnight). When `.1` is
-    /// earlier than `.0` the span crosses midnight. `None`: all day.
-    #[serde(default)]
-    pub between: Option<(u16, u16)>,
-}
-
-impl GlobalLimit {
-    /// The limit in force at `minute` after midnight (local time).
-    pub fn rate_at(&self, minute: u16) -> Option<u64> {
-        if !self.on || self.rate == 0 {
-            return None;
-        }
-        let inside = match self.between {
-            None => true,
-            Some((a, b)) if a == b => true,
-            Some((a, b)) if a < b => (a..b).contains(&minute),
-            Some((a, b)) => minute >= a || minute < b,
-        };
-        inside.then_some(self.rate)
-    }
-}
-
 fn yes() -> bool {
     true
 }
@@ -945,26 +891,6 @@ mod tests {
         );
         assert_eq!(split_args(r#"a "" b"#), ["a", "", "b"]);
         assert_eq!(split_args("   "), [] as [std::string::String; 0]);
-    }
-
-    #[test]
-    fn global_limit_hours_wrap_past_midnight() {
-        let day = GlobalLimit {
-            on: true,
-            rate: 1000,
-            between: Some((8 * 60, 23 * 60)),
-        };
-        assert_eq!(day.rate_at(12 * 60), Some(1000));
-        assert_eq!(day.rate_at(23 * 60), None);
-        assert_eq!(day.rate_at(3 * 60), None);
-        let night = GlobalLimit {
-            between: Some((23 * 60, 7 * 60)),
-            ..day.clone()
-        };
-        assert_eq!(night.rate_at(60), Some(1000));
-        assert_eq!(night.rate_at(12 * 60), None);
-        let off = GlobalLimit { on: false, ..day };
-        assert_eq!(off.rate_at(12 * 60), None);
     }
 
     #[test]

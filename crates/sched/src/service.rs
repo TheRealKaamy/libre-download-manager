@@ -24,8 +24,8 @@ use tracing::info;
 use crate::actions::{ActionPlan, CompletionAction, plan};
 use crate::manager::{Done, Handle, Manager, Origin, UNLIMITED};
 use crate::queue::{Command, ItemId, ItemOutcome, QueueConfig, QueueKind, QueueRunner, StopReason};
+pub use crate::quota::QUOTA_WINDOW_KEY;
 use crate::quota::Quota;
-pub use crate::quota::{QUOTA_KEY, QUOTA_WINDOW_KEY};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
@@ -173,10 +173,7 @@ struct Session {
 }
 
 async fn read_quota(db: &Db) -> Result<Option<Quota>, JournalError> {
-    Ok(db
-        .call(|c| c.setting::<Option<Quota>>(QUOTA_KEY))
-        .await?
-        .flatten())
+    db.call(|c| Ok(c.settings()?.quota)).await
 }
 
 impl Session {

@@ -1292,7 +1292,10 @@ impl RdmApp {
             if close {
                 if dont_show {
                     app.flow.complete = false;
-                    app.save_value(crate::app::SHOW_COMPLETE_KEY, serde_json::json!(false));
+                    app.update_settings(rdm_ipc::api::SettingsPatch {
+                        show_complete: Some(false),
+                        ..Default::default()
+                    });
                 }
                 app.complete_wins.retain(|x| x.id != w.id);
             }

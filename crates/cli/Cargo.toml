@@ -12,7 +12,7 @@ name = "rdm-cli"
 path = "src/main.rs"
 
 [dependencies]
-rdm-model = { workspace = true, features = ["schedule"] }
+rdm-model = { workspace = true, features = ["schedule", "settings"] }
 anyhow.workspace = true
 clap.workspace = true
 rdm-catalog.workspace = true

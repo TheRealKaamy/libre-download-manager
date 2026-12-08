@@ -168,6 +168,12 @@ services send it work with `db.call(|c| ...)` and wait for the answer without
 blocking the async tasks. One call can do several reads and writes, so a
 request usually needs only one or two.
 
+The user's settings are one type, `Settings` in `rdm-model`: a field per
+setting, each with its default and its allowed range. Each one is stored under
+its own key. `settings.get` answers all of them, `settings.update` changes
+some (all are checked first), and every client then gets the whole new
+`Settings` in an event.
+
 ## The window
 
 The GUI uses egui (through eframe and wgpu). There is one set of shared widgets

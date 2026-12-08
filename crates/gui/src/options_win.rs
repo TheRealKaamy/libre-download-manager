@@ -8,42 +8,19 @@ use std::sync::mpsc;
 use egui::{Key, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use rdm_ipc::api::{
-    BROWSER_CAPTURE_KEY, BROWSER_SKIP_SITES_KEY, BROWSER_TYPES_DEFAULT, BROWSER_TYPES_KEY,
-    BrowserSetup, BrowserView, CategoryView,
+    BROWSER_TYPES_DEFAULT, BrowserSetup, BrowserView, CategoryView, GlobalLimit, Quota, Settings,
+    SettingsPatch,
 };
 use rdm_ipc::api::{BrowserReq, QueueReq, SettingsReq};
 use rdm_model::num;
+use rdm_model::settings::MAX_PARALLEL;
 
-use crate::app::{
-    Density, Pending, RdmApp, SHOW_COMPLETE_KEY, SHOW_FILE_INFO_KEY, SHOW_PROGRESS_KEY,
-};
+use crate::app::{Density, Pending, RdmApp};
 use crate::dialogs::{Spec, close_requested, footer, heading, pick_folder};
 use crate::theme;
 use crate::widgets::controls::{self, Kind};
 use crate::widgets::form;
 use crate::widgets::menu::{self, Lead};
-
-/// Host settings keys (rdm-host `host.rs`, rdm-sched `service.rs`).
-pub const MAX_TOTAL_KEY: &str = "downloads.max_total";
-pub const MAX_CONNECTIONS_KEY: &str = "downloads.max_connections";
-pub const DEFAULT_DIR_KEY: &str = "downloads.default_dir";
-pub const QUOTA_KEY: &str = "quota";
-/// Hold off automatic sleep while downloading (host `main.rs`; default on).
-pub const KEEP_AWAKE_KEY: &str = "downloads.keep_awake";
-
-/// Keys the window reads when it opens.
-pub const LOADED_KEYS: [&str; 10] = [
-    rdm_ipc::api::CHECKSUM_FILES_KEY,
-    BROWSER_CAPTURE_KEY,
-    BROWSER_TYPES_KEY,
-    BROWSER_SKIP_SITES_KEY,
-    rdm_ipc::api::CLIPBOARD_WATCH_KEY,
-    rdm_ipc::api::GLOBAL_LIMIT_KEY,
-    MAX_TOTAL_KEY,
-    MAX_CONNECTIONS_KEY,
-    QUOTA_KEY,
-    KEEP_AWAKE_KEY,
-];
 
 /// Index of the Limits page in [`PAGES`].
 pub const LIMITS_PAGE: usize = 3;
@@ -148,115 +125,81 @@ impl OptionsWin {
         }
     }
 
-    /// A setting the window asked for arrived.
-    pub fn loaded(&mut self, key: &str, v: &serde_json::Value) {
-        match key {
-            MAX_TOTAL_KEY => {
-                if let Some(n) = v.as_u64() {
-                    self.max_total = n.clamp(1, 32) as u32;
-                }
-            }
-            MAX_CONNECTIONS_KEY => {
-                if let Some(n) = v.as_u64() {
-                    self.max_conns = n.clamp(1, 32) as u32;
-                }
-            }
-            rdm_ipc::api::CLIPBOARD_WATCH_KEY => {
-                if let Some(b) = v.as_bool() {
-                    self.clipboard = b;
-                }
-            }
-            KEEP_AWAKE_KEY => {
-                if let Some(b) = v.as_bool() {
-                    self.keep_awake = b;
-                }
-            }
-            rdm_ipc::api::CHECKSUM_FILES_KEY => {
-                if let Some(b) = v.as_bool() {
-                    self.checksum_files = b;
-                }
-            }
-            BROWSER_CAPTURE_KEY => {
-                if let Some(b) = v.as_bool() {
-                    self.capture = b;
-                }
-            }
-            BROWSER_TYPES_KEY => {
-                if let Some(t) = v.as_str() {
-                    self.capture_types = t.to_string();
-                }
-            }
-            BROWSER_SKIP_SITES_KEY => {
-                if let Some(t) = v.as_str() {
-                    self.skip_sites = t.to_string();
-                }
-            }
-            rdm_ipc::api::GLOBAL_LIMIT_KEY => {
-                if let Ok(g) = serde_json::from_value::<rdm_ipc::api::GlobalLimit>(v.clone()) {
-                    self.speed_on = g.on;
-                    if g.rate >= 1_000_000 && g.rate % 1_000_000 == 0 {
-                        self.speed_unit = 1;
-                        self.speed_amount = (g.rate / 1_000_000).clamp(1, 99_999) as u32;
-                    } else if g.rate > 0 {
-                        self.speed_unit = 0;
-                        self.speed_amount = (g.rate / 1000).clamp(1, 99_999) as u32;
-                    }
-                    self.speed_hours = g.between.is_some();
-                    if let Some((a, b)) = g.between {
-                        self.speed_from = (u32::from(a / 60), u32::from(a % 60));
-                        self.speed_to = (u32::from(b / 60), u32::from(b % 60));
-                    }
-                }
-            }
-            QUOTA_KEY => {
-                let limit = v.get("limit_bytes").and_then(serde_json::Value::as_u64);
-                let window = v.get("window_secs").and_then(serde_json::Value::as_i64);
-                if let (Some(l), Some(w)) = (limit, window) {
-                    self.quota_on = true;
-                    let gb = 1_000_000_000;
-                    if l >= gb && l % gb == 0 {
-                        self.quota_unit = 1;
-                        self.quota_amount = (l / gb).clamp(1, 9999) as u32;
-                    } else {
-                        self.quota_unit = 0;
-                        self.quota_amount = (l / 1_000_000).clamp(1, 9999) as u32;
-                    }
-                    self.quota_hours = num::i64_to_u32((w / 3600).clamp(1, 720));
-                }
-            }
-            _ => {}
+    /// Show the stored settings.
+    pub fn load(&mut self, s: &Settings) {
+        self.max_total = s.max_total.clamp(1, MAX_PARALLEL);
+        self.max_conns = s.max_connections.clamp(1, MAX_PARALLEL);
+        self.clipboard = s.clipboard_watch;
+        self.keep_awake = s.keep_awake;
+        self.checksum_files = s.checksum_files;
+        self.capture = s.browser_capture;
+        self.capture_types.clone_from(&s.browser_types);
+        self.skip_sites.clone_from(&s.browser_skip_sites);
+        self.load_speed(&s.global_limit);
+        self.load_quota(s.quota.as_ref());
+    }
+
+    fn load_speed(&mut self, g: &GlobalLimit) {
+        self.speed_on = g.on;
+        if g.rate >= 1_000_000 && g.rate.is_multiple_of(1_000_000) {
+            self.speed_unit = 1;
+            self.speed_amount = u32::try_from((g.rate / 1_000_000).clamp(1, 99_999)).unwrap_or(1);
+        } else if g.rate > 0 {
+            self.speed_unit = 0;
+            self.speed_amount = u32::try_from((g.rate / 1000).clamp(1, 99_999)).unwrap_or(1);
+        }
+        self.speed_hours = g.between.is_some();
+        if let Some((a, b)) = g.between {
+            self.speed_from = (u32::from(a / 60), u32::from(a % 60));
+            self.speed_to = (u32::from(b / 60), u32::from(b % 60));
         }
     }
 
-    fn speed_value(&self) -> serde_json::Value {
+    fn load_quota(&mut self, q: Option<&Quota>) {
+        self.quota_on = q.is_some();
+        let Some(q) = q else {
+            return;
+        };
+        let gb = 1_000_000_000;
+        let l = q.limit_bytes;
+        if l >= gb && l.is_multiple_of(gb) {
+            self.quota_unit = 1;
+            self.quota_amount = u32::try_from((l / gb).clamp(1, 9999)).unwrap_or(1);
+        } else {
+            self.quota_unit = 0;
+            self.quota_amount = u32::try_from((l / 1_000_000).clamp(1, 9999)).unwrap_or(1);
+        }
+        self.quota_hours = num::i64_to_u32((q.window_secs / 3600).clamp(1, 720));
+    }
+
+    fn speed_value(&self) -> GlobalLimit {
         let unit: u64 = if self.speed_unit == 1 {
             1_000_000
         } else {
             1000
         };
         let m = |(h, m): (u32, u32)| u16::try_from(h * 60 + m).unwrap_or(0);
-        serde_json::to_value(rdm_ipc::api::GlobalLimit {
+        GlobalLimit {
             on: self.speed_on,
             rate: u64::from(self.speed_amount) * unit,
             between: self
                 .speed_hours
                 .then(|| (m(self.speed_from), m(self.speed_to))),
-        })
-        .unwrap_or_default()
+        }
     }
 
-    fn quota_value(&self) -> serde_json::Value {
+    fn quota_value(&self) -> Option<Quota> {
         if !self.quota_on {
-            return serde_json::Value::Null;
+            return None;
         }
         let unit: u64 = if self.quota_unit == 1 {
             1_000_000_000
         } else {
             1_000_000
         };
-        serde_json::json!({
-            "limit_bytes": u64::from(self.quota_amount) * unit,
-            "window_secs": i64::from(self.quota_hours) * 3600,
+        Some(Quota {
+            limit_bytes: u64::from(self.quota_amount) * unit,
+            window_secs: i64::from(self.quota_hours) * 3600,
         })
     }
 }
@@ -291,25 +234,11 @@ impl RdmApp {
             .as_ref()
             .map(|i| i.default_dir.clone())
             .unwrap_or_default();
-        self.options_win = Some(OptionsWin::new(dir, &self.store.categories));
+        let mut o = OptionsWin::new(dir, &self.store.categories);
+        o.load(&self.store.settings);
+        self.options_win = Some(o);
         self.request(BrowserReq::List, Pending::Browsers);
         self.request(SettingsReq::Autostart, Pending::Autostart);
-        for key in LOADED_KEYS {
-            self.request(
-                SettingsReq::Get { key: key.into() },
-                Pending::OptionValue(key),
-            );
-        }
-    }
-
-    fn set(&mut self, key: &'static str, value: serde_json::Value) {
-        self.request(
-            SettingsReq::Set {
-                key: key.into(),
-                value,
-            },
-            Pending::Other("Couldn't save the option"),
-        );
     }
 
     pub(crate) fn options_dialog(&mut self, ctx: &egui::Context, inline: &mut Option<&mut Ui>) {
@@ -598,7 +527,7 @@ impl RdmApp {
         ui.add_space(theme::SP3);
         form::group(ui, "Windows");
         let mut flow = self.flow;
-        let mut changed: Vec<(&'static str, bool)> = Vec::new();
+        let mut p = SettingsPatch::default();
         if ui
             .horizontal(|ui| {
                 let c = controls::checkbox(
@@ -617,7 +546,7 @@ impl RdmApp {
             })
             .inner
         {
-            changed.push((SHOW_FILE_INFO_KEY, flow.file_info));
+            p.show_file_info = Some(flow.file_info);
         }
         if controls::checkbox(
             ui,
@@ -626,7 +555,7 @@ impl RdmApp {
         )
         .changed()
         {
-            changed.push((SHOW_PROGRESS_KEY, flow.progress));
+            p.show_progress = Some(flow.progress);
         }
         if ui
             .horizontal(|ui| {
@@ -641,32 +570,23 @@ impl RdmApp {
             })
             .inner
         {
-            changed.push((SHOW_COMPLETE_KEY, flow.complete));
+            p.show_complete = Some(flow.complete);
         }
         self.flow = flow;
-        for (k, v) in changed {
-            self.save_value(k, serde_json::json!(v));
-        }
         if conns {
-            self.set(MAX_CONNECTIONS_KEY, serde_json::json!(n));
+            p.max_connections = Some(n);
         }
         if total_changed {
-            self.set(MAX_TOTAL_KEY, serde_json::json!(total));
+            p.max_total = Some(total);
         }
         if awake_changed {
-            self.set(KEEP_AWAKE_KEY, serde_json::json!(keep_awake));
+            p.keep_awake = Some(keep_awake);
         }
         if sums_changed {
-            self.set(
-                rdm_ipc::api::CHECKSUM_FILES_KEY,
-                serde_json::json!(checksum_files),
-            );
+            p.checksum_files = Some(checksum_files);
         }
         if clip_changed {
-            self.set(
-                rdm_ipc::api::CLIPBOARD_WATCH_KEY,
-                serde_json::json!(clipboard),
-            );
+            p.clipboard_watch = Some(clipboard);
         }
         if apply_dir {
             let cur = self.store.info.as_ref().map(|i| i.default_dir.clone());
@@ -674,9 +594,10 @@ impl RdmApp {
                 if let Some(i) = self.store.info.as_mut() {
                     i.default_dir.clone_from(&dir);
                 }
-                self.set(DEFAULT_DIR_KEY, serde_json::json!(dir));
+                p.default_dir = Some(dir);
             }
         }
+        self.update_settings(p);
     }
 
     fn save_to_page(
@@ -771,7 +692,7 @@ impl RdmApp {
         let Some(o) = self.options_win.as_mut() else {
             return;
         };
-        let mut save: Vec<(&'static str, serde_json::Value)> = Vec::new();
+        let mut save = SettingsPatch::default();
         let capture_changed = ui
             .horizontal(|ui| {
                 let c = controls::checkbox(ui, &mut o.capture, "Take downloads from the browser")
@@ -787,7 +708,7 @@ impl RdmApp {
             })
             .inner;
         if capture_changed {
-            save.push((BROWSER_CAPTURE_KEY, serde_json::json!(o.capture)));
+            save.browser_capture = Some(o.capture);
         }
         let on = o.capture;
         let types = text_row(
@@ -801,7 +722,7 @@ impl RdmApp {
         );
         if types {
             let t = o.capture_types.trim().to_string();
-            save.push((BROWSER_TYPES_KEY, serde_json::json!(t)));
+            save.browser_types = Some(t);
         }
         let sites = text_row(
             ui,
@@ -816,7 +737,7 @@ impl RdmApp {
         );
         if sites {
             let t = o.skip_sites.trim().to_string();
-            save.push((BROWSER_SKIP_SITES_KEY, serde_json::json!(t)));
+            save.browser_skip_sites = Some(t);
         }
 
         ui.add_space(theme::SP3);
@@ -870,9 +791,7 @@ impl RdmApp {
             o.setup = None;
             self.request(BrowserReq::Setup { id }, Pending::BrowserSetup);
         }
-        for (k, v) in save {
-            self.set(k, v);
-        }
+        self.update_settings(save);
     }
 
     #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
@@ -931,7 +850,10 @@ impl RdmApp {
         ui.add_space(theme::SP3);
         let after = o.quota_value();
         if after != before {
-            self.set(QUOTA_KEY, after);
+            self.update_settings(SettingsPatch {
+                quota: Some(after),
+                ..SettingsPatch::default()
+            });
         }
         let Some(o) = self.options_win.as_mut() else {
             return;
@@ -1004,7 +926,10 @@ impl RdmApp {
         }
         let after = o.speed_value();
         if after != before {
-            self.set(rdm_ipc::api::GLOBAL_LIMIT_KEY, after);
+            self.update_settings(SettingsPatch {
+                global_limit: Some(after),
+                ..SettingsPatch::default()
+            });
         }
     }
 }
@@ -1108,21 +1033,21 @@ mod tests {
     #[test]
     fn quota_round_trip() {
         let mut o = OptionsWin::new("/d".into(), &[]);
-        assert_eq!(o.quota_value(), serde_json::Value::Null);
-        o.loaded(
-            QUOTA_KEY,
-            &serde_json::json!({"limit_bytes": 5_000_000_000u64, "window_secs": 86_400}),
-        );
+        assert_eq!(o.quota_value(), None);
+        let five_gb_a_day = Quota {
+            limit_bytes: 5_000_000_000,
+            window_secs: 86_400,
+        };
+        o.load_quota(Some(&five_gb_a_day));
         assert!(o.quota_on);
         assert_eq!((o.quota_amount, o.quota_unit, o.quota_hours), (5, 1, 24));
-        assert_eq!(
-            o.quota_value(),
-            serde_json::json!({"limit_bytes": 5_000_000_000u64, "window_secs": 86_400})
-        );
-        o.loaded(
-            QUOTA_KEY,
-            &serde_json::json!({"limit_bytes": 750_000_000u64, "window_secs": 3_600}),
-        );
+        assert_eq!(o.quota_value(), Some(five_gb_a_day));
+        o.load_quota(Some(&Quota {
+            limit_bytes: 750_000_000,
+            window_secs: 3_600,
+        }));
         assert_eq!((o.quota_amount, o.quota_unit, o.quota_hours), (750, 0, 1));
+        o.load_quota(None);
+        assert_eq!(o.quota_value(), None);
     }
 }

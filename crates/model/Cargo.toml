@@ -16,10 +16,13 @@ serde.workspace = true
 jiff = { workspace = true, optional = true }
 # Only for the catalog: ids go into and come out of SQLite as they are.
 rusqlite = { workspace = true, optional = true }
+# Only for settings: each one is stored as a JSON value under its key.
+serde_json = { workspace = true, optional = true }
 
 [features]
 sqlite = ["dep:rusqlite"]
 schedule = ["dep:jiff"]
+settings = ["dep:serde_json"]
 
 [dev-dependencies]
 serde_json.workspace = true

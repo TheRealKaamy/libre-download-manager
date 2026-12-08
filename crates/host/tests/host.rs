@@ -12,7 +12,9 @@ use rdm_ipc::api::{
     AddOutcome, AddRequest, Client, CompletionAction, DuplicateChoice, Event, EventMsg, Incoming,
     ItemId, ItemStatus, Phase, QueueId, Reply, Request,
 };
-use rdm_ipc::api::{AppReq, BrowserReq, ItemReq, QueueReq, SettingsReq};
+use rdm_ipc::api::{
+    AppReq, BrowserReq, GlobalLimit, ItemReq, QueueReq, SettingsPatch, SettingsReq,
+};
 use rdm_testkit::{TmpDir, within};
 use rdm_testsrv::TestServer;
 use tokio::sync::broadcast;
@@ -1280,13 +1282,17 @@ async fn the_global_speed_limit_holds_for_all_downloads_together() {
     let dir = tmpdir("global-limit");
     let h = host(&dir).await;
     let mut rx = h.subscribe();
-    let limit = serde_json::json!({"on": true, "rate": 500_000});
+    let limit = GlobalLimit {
+        on: true,
+        rate: 500_000,
+        between: None,
+    };
     call(
         &h,
-        Request::Settings(SettingsReq::Set {
-            key: rdm_ipc::api::GLOBAL_LIMIT_KEY.into(),
-            value: limit,
-        }),
+        SettingsReq::Update(Box::new(SettingsPatch {
+            global_limit: Some(limit),
+            ..SettingsPatch::default()
+        })),
     )
     .await;
     assert_eq!(snapshot(&h).await.global_limit, Some(500_000));
@@ -1312,13 +1318,17 @@ async fn the_global_speed_limit_holds_for_all_downloads_together() {
     // A limit only at other hours is not in force now.
     let now = jiff::Zoned::now();
     let m = u16::try_from(i32::from(now.hour()) * 60 + i32::from(now.minute())).unwrap();
-    let later = serde_json::json!({"on": true, "rate": 500_000, "between": [(m + 120) % 1440, (m + 180) % 1440]});
+    let later = GlobalLimit {
+        on: true,
+        rate: 500_000,
+        between: Some(((m + 120) % 1440, (m + 180) % 1440)),
+    };
     call(
         &h,
-        Request::Settings(SettingsReq::Set {
-            key: rdm_ipc::api::GLOBAL_LIMIT_KEY.into(),
-            value: later,
-        }),
+        SettingsReq::Update(Box::new(SettingsPatch {
+            global_limit: Some(later),
+            ..SettingsPatch::default()
+        })),
     )
     .await;
     assert_eq!(snapshot(&h).await.global_limit, None);
@@ -1366,10 +1376,10 @@ async fn copied_download_links_are_offered_and_others_are_not() {
     // Turned off: nothing.
     call(
         &h,
-        Request::Settings(SettingsReq::Set {
-            key: rdm_ipc::api::CLIPBOARD_WATCH_KEY.into(),
-            value: serde_json::json!(false),
-        }),
+        SettingsReq::Update(Box::new(SettingsPatch {
+            clipboard_watch: Some(false),
+            ..SettingsPatch::default()
+        })),
     )
     .await;
     assert_eq!(
@@ -1731,7 +1741,7 @@ async fn waking_from_sleep_restarts_what_ran_once_there_is_a_network() {
 /// the settings leave to the browser are refused without being added.
 #[tokio::test(flavor = "multi_thread")]
 async fn browser_downloads_are_taken_with_their_cookies_or_left_to_the_browser() {
-    use rdm_ipc::api::{BROWSER_SKIP_SITES_KEY, Capture};
+    use rdm_ipc::api::Capture;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("capture");
     let h = host(&dir).await;
@@ -1780,10 +1790,10 @@ async fn browser_downloads_are_taken_with_their_cookies_or_left_to_the_browser()
     }
     call(
         &h,
-        Request::Settings(SettingsReq::Set {
-            key: BROWSER_SKIP_SITES_KEY.into(),
-            value: serde_json::json!("127.0.0.1"),
-        }),
+        SettingsReq::Update(Box::new(SettingsPatch {
+            browser_skip_sites: Some("127.0.0.1".into()),
+            ..SettingsPatch::default()
+        })),
     )
     .await;
     let skipped = Capture {
@@ -1950,5 +1960,48 @@ async fn diagnostics_answer_with_version_and_memory() {
         assert!(d.resident_bytes.unwrap() > 1 << 20);
         assert!(d.private_bytes.unwrap() > 0);
     }
+    dir.remove();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_are_checked_together_stored_and_announced() {
+    let dir = tmpdir("settings");
+    let h = host(&dir).await;
+    let mut rx = h.subscribe();
+    // One value out of range: nothing changes, not even the good one.
+    let bad = SettingsPatch {
+        keep_awake: Some(false),
+        max_total: Some(0),
+        ..SettingsPatch::default()
+    };
+    let e = h
+        .handle(SettingsReq::Update(Box::new(bad)))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, rdm_ipc::api::ErrorCode::InvalidRequest);
+    assert!(e.message.contains("Downloads at once"), "{}", e.message);
+    let Reply::Settings(s) = call(&h, SettingsReq::Get).await else {
+        panic!("expected settings");
+    };
+    assert!(s.keep_awake);
+    // A good patch is stored, applied and sent to every client whole.
+    let good = SettingsPatch {
+        max_total: Some(2),
+        theme: Some("dark".into()),
+        ..SettingsPatch::default()
+    };
+    call(&h, SettingsReq::Update(Box::new(good))).await;
+    assert_eq!(h.manager().max_total(), 2);
+    let Event::SettingsChanged(changed) =
+        wait_for(&mut rx, |e| matches!(e, Event::SettingsChanged(_))).await
+    else {
+        unreachable!()
+    };
+    assert_eq!((changed.max_total, changed.theme.as_str()), (2, "dark"));
+    let Reply::Settings(s) = call(&h, SettingsReq::Get).await else {
+        panic!("expected settings");
+    };
+    assert_eq!(*s, *changed);
+    h.shutdown().await;
     dir.remove();
 }

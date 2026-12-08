@@ -22,6 +22,7 @@ use std::time::Duration;
 use rdm_catalog::queues::{ItemEdit, ItemStatus as CatStatus};
 use rdm_catalog::{Catalog, Db};
 use rdm_core::download::Policy;
+use rdm_ipc::api::Settings;
 use rdm_ipc::api::{EventMsg, Reply, Request};
 use rdm_sched::manager::Manager;
 use tokio::sync::broadcast;
@@ -35,7 +36,6 @@ use crate::ctx::{ApiResult, Ctx};
 use crate::items::Items;
 use crate::net::Net;
 use crate::queues::Queues;
-use crate::settings::{DEFAULT_MAX_TOTAL, MAX_TOTAL_KEY};
 
 #[derive(Clone)]
 pub struct HostConfig {
@@ -110,11 +110,9 @@ impl Host {
     pub async fn start(catalog: Arc<Catalog>, cfg: HostConfig) -> std::io::Result<Arc<Self>> {
         let db = Db::start(catalog)?;
         let max_total = db
-            .call(|c| c.setting::<u32>(MAX_TOTAL_KEY))
+            .call(|c| Ok(c.settings()?.max_total))
             .await
-            .ok()
-            .flatten()
-            .unwrap_or(DEFAULT_MAX_TOTAL);
+            .unwrap_or_else(|_| Settings::default().max_total);
         tidy_items(&db).await;
         let manager = Manager::new(db.clone(), max_total).await;
         let host = Arc::new(Self {

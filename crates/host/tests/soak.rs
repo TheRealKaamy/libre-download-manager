@@ -26,7 +26,7 @@ use rdm_host::{Host, HostConfig};
 use rdm_ipc::api::{
     AddOutcome, AddRequest, Event, GlobalLimit, ItemId, ItemStatus, Reply, Request,
 };
-use rdm_ipc::api::{AppReq, ItemReq, SettingsReq};
+use rdm_ipc::api::{AppReq, ItemReq, SettingsPatch, SettingsReq};
 use rdm_testsrv::{Faults, Script, TestServer, content};
 use sha2::{Digest, Sha256};
 
@@ -364,10 +364,10 @@ async fn soak() {
                     };
                     call(
                         &h,
-                        Request::Settings(SettingsReq::Set {
-                            key: rdm_ipc::api::GLOBAL_LIMIT_KEY.into(),
-                            value: serde_json::to_value(limit).unwrap(),
-                        }),
+                        SettingsReq::Update(Box::new(SettingsPatch {
+                            global_limit: Some(limit),
+                            ..SettingsPatch::default()
+                        })),
                     )
                     .await;
                     tally.limit_toggles += 1;

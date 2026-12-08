@@ -12,19 +12,14 @@ use rdm_catalog::Db;
 use rdm_catalog::queues::{Item, QueueRow};
 use rdm_core::download::Policy;
 use rdm_core::journal::JournalError;
-use rdm_ipc::api::{ApiError, ErrorCode, Event, EventMsg, ItemId, NoticeLevel, QueueId};
+use rdm_ipc::api::{ApiError, ErrorCode, Event, EventMsg, ItemId, NoticeLevel, QueueId, Settings};
+use rdm_model::settings::MAX_PARALLEL;
 use rdm_sched::manager::Manager;
-use serde::de::DeserializeOwned;
 use tokio::sync::broadcast;
+use tracing::warn;
 use url::Url;
 
 use crate::host::HostConfig;
-
-/// Settings key: download folder used when no category folder applies (overrides
-/// [`HostConfig::default_dir`]).
-pub const DEFAULT_DIR_KEY: &str = "downloads.default_dir";
-/// Settings key: connections per download (1 to 32; site rules may lower it).
-pub const MAX_CONNECTIONS_KEY: &str = "downloads.max_connections";
 
 pub(crate) type ApiResult<T> = Result<T, ApiError>;
 
@@ -97,12 +92,15 @@ impl Ctx {
             .ok_or_else(|| not_found("queue", id))
     }
 
-    /// A stored setting; `None` when unset or unreadable.
-    pub(crate) async fn setting<T>(&self, key: &'static str) -> Option<T>
-    where
-        T: DeserializeOwned + Send + 'static,
-    {
-        self.call(move |c| c.setting::<T>(key)).await.ok().flatten()
+    /// The user's settings (the defaults if the catalog can't be read).
+    pub(crate) async fn settings(&self) -> Settings {
+        match self.call(Catalog::settings).await {
+            Ok(s) => s,
+            Err(e) => {
+                warn!(%e, "could not read the settings; using the defaults");
+                Settings::default()
+            }
+        }
     }
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<EventMsg> {
@@ -125,21 +123,21 @@ impl Ctx {
 
     /// The download folder setting, else the configured one.
     pub(crate) async fn default_dir(&self) -> PathBuf {
-        self.setting::<String>(DEFAULT_DIR_KEY)
-            .await
-            .filter(|d| !d.trim().is_empty())
-            .map_or_else(|| self.cfg.default_dir.clone(), PathBuf::from)
+        let dir = self.settings().await.default_dir;
+        if dir.trim().is_empty() {
+            self.cfg.default_dir.clone()
+        } else {
+            PathBuf::from(dir.trim())
+        }
     }
 
     /// Base policy with the user's settings applied.
     pub(crate) async fn policy(&self) -> Policy {
-        let mut p = self.cfg.policy.clone();
-        if let Some(n) = self.setting::<u32>(MAX_CONNECTIONS_KEY).await {
-            p.max_connections = n.clamp(1, 32);
+        let s = self.settings().await;
+        Policy {
+            max_connections: s.max_connections.clamp(1, MAX_PARALLEL),
+            checksum_files: s.checksum_files,
+            ..self.cfg.policy.clone()
         }
-        if let Some(on) = self.setting::<bool>(rdm_ipc::api::CHECKSUM_FILES_KEY).await {
-            p.checksum_files = on;
-        }
-        p
     }
 }

@@ -100,9 +100,7 @@ impl Client for Fake {
                 }))
             }
             Request::App(AppReq::Snapshot) => Ok(Reply::Snapshot(Box::new((*self.snap).clone()))),
-            Request::Settings(SettingsReq::Get { .. }) => {
-                Ok(Reply::Setting(serde_json::Value::Null))
-            }
+            Request::Settings(SettingsReq::Get) => Ok(Reply::Settings(Box::default())),
             Request::Settings(SettingsReq::FreeSpace { .. }) => {
                 Ok(Reply::FreeSpace(Some(1_000_000_000)))
             }

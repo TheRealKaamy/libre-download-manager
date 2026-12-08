@@ -12,9 +12,20 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use jiff::civil::time;
 use rdm_gui::RdmApp;
-use rdm_ipc::api::{AppReq, ItemReq, QueueReq, SettingsReq};
+use rdm_ipc::api::{AppReq, ItemReq, QueueReq, Settings, SettingsReq};
 use rdm_ipc::api::{ItemId, ItemStatus, Phase, ProgressView, QueueId, Request, Snapshot};
 use rdm_model::schedule::{Days, Schedule};
+
+/// The settings a request writes: (stored key, value) pairs.
+fn set_pairs(r: &Request) -> Vec<(String, serde_json::Value)> {
+    match r {
+        Request::Settings(SettingsReq::Update(p)) => Settings::entries(p)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
 
 fn three() -> Snapshot {
     // Newest first: c (downloading), b (completed), a (paused).
@@ -426,8 +437,9 @@ fn view_menu_choices_are_saved() {
     assert_eq!(h.ctx.theme(), egui::Theme::Light);
     let saved = |k: &str, v: &str| {
         sent(&f).iter().any(|r| {
-            matches!(r, Request::Settings(SettingsReq::Set { key, value })
-                if key == k && value == &serde_json::json!(v))
+            set_pairs(r)
+                .iter()
+                .any(|(key, value)| key == k && value == &serde_json::json!(v))
         })
     };
     assert!(saved("ui.density", "compact"));
@@ -509,9 +521,9 @@ fn zoom_keys_step_and_are_saved() {
     h.run();
     assert!((h.ctx.zoom_factor() - 1.0).abs() < 1e-3);
     assert!(
-        sent(&f).iter().any(
-            |r| matches!(r, Request::Settings(SettingsReq::Set { key, .. }) if key == "ui.zoom")
-        )
+        sent(&f)
+            .iter()
+            .any(|r| set_pairs(r).iter().any(|(key, _)| key == "ui.zoom"))
     );
 }
 
@@ -561,10 +573,12 @@ fn finished_download_shows_the_complete_window_unless_switched_off() {
     h.get_by_label("Close").click();
     h.run();
     assert!(h.query_by_label("Don't show this window again").is_none());
-    assert!(sent(&f).iter().any(
-        |r| matches!(r, Request::Settings(SettingsReq::Set { key, value })
-        if key == "downloads.show_complete" && value == &serde_json::json!(false))
-    ));
+    assert!(
+        sent(&f).iter().any(|r| set_pairs(r)
+            .iter()
+            .any(|(key, value)| key == "downloads.show_complete"
+                && value == &serde_json::json!(false)))
+    );
     f.push_event(Event::Finished {
         id: ItemId(1),
         by_queue: false,
@@ -726,8 +740,9 @@ fn added_addresses_are_remembered_and_can_be_cleared() {
     h.run();
     let saved = |v: serde_json::Value| {
         sent(&f).iter().any(|r| {
-            matches!(r, Request::Settings(SettingsReq::Set { key, value })
-            if key == "ui.add_url_history" && value == &v)
+            set_pairs(r)
+                .iter()
+                .any(|(key, value)| key == "ui.add_url_history" && value == &v)
         })
     };
     assert!(saved(serde_json::json!([
@@ -1101,26 +1116,31 @@ fn options_apply_right_away() {
     let (mut h, f) = harness(three());
     h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
     h.run();
-    assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::Settings(SettingsReq::Get { key }) if key == "downloads.max_total")));
+    assert!(sent(&f).contains(&Request::Settings(SettingsReq::Get)));
     h.query_all_by_label("Downloads").last().unwrap().click();
     h.run();
     // Connections, then downloads at once.
     h.query_all_by_label("Increase").nth(1).unwrap().click();
     h.run();
-    assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::Settings(SettingsReq::Set { key, value }) if key == "downloads.max_total" && value == &serde_json::json!(5))));
+    assert!(sent(&f).iter().any(|r| {
+        set_pairs(r)
+            .iter()
+            .any(|(key, value)| key == "downloads.max_total" && value == &serde_json::json!(5))
+    }));
     h.get_by_label("Ask where to save before downloading")
         .click();
     h.run();
-    assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::Settings(SettingsReq::Set { key, value }) if key == "downloads.show_file_info" && value == &serde_json::json!(false))));
+    assert!(
+        sent(&f).iter().any(|r| set_pairs(r)
+            .iter()
+            .any(|(key, value)| key == "downloads.show_file_info"
+                && value == &serde_json::json!(false)))
+    );
     h.get_by_label("Limits").click();
     h.run();
     h.get_by_label("Limit how much queues download").click();
     h.run();
-    assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::Settings(SettingsReq::Set { key, value }) if key == "quota"
+    assert!(sent(&f).iter().any(|r| set_pairs(r).iter().any(|(key, value)| key == "quota"
             && value == &serde_json::json!({"limit_bytes": 1_000_000_000u64, "window_secs": 86_400}))));
     h.key_press(Key::Escape);
     h.run();
@@ -1137,8 +1157,11 @@ fn font_choice_is_saved() {
     h.run();
     h.get_by_label("Fira Sans").click();
     h.run();
-    assert!(sent(&f).iter().any(|r| matches!(r,
-        Request::Settings(SettingsReq::Set { key, value }) if key == "ui.font" && value == &serde_json::json!("fira"))));
+    assert!(sent(&f).iter().any(|r| {
+        set_pairs(r)
+            .iter()
+            .any(|(key, value)| key == "ui.font" && value == &serde_json::json!("fira"))
+    }));
 }
 
 #[test]

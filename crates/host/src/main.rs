@@ -345,9 +345,6 @@ fn forward(a: &Args, state_dir: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Settings key: hold off automatic sleep while downloading (on by default).
-const KEEP_AWAKE_KEY: &str = "downloads.keep_awake";
-
 /// The sleep hold, taken while downloads run.
 #[derive(Default)]
 struct Awake {
@@ -383,7 +380,7 @@ async fn keep_awake(host: Arc<Host>, awake: Arc<Awake>) {
     let mut act = host.activity();
     loop {
         let busy = *act.borrow_and_update();
-        let on = host.setting::<bool>(KEEP_AWAKE_KEY).await.unwrap_or(true);
+        let on = host.settings().await.keep_awake;
         let aw = awake.clone();
         let _ = tokio::task::spawn_blocking(move || aw.set(busy && on)).await;
         if act.changed().await.is_err() {

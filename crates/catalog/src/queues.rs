@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use rdm_core::journal::{JournalError, RecordState};
 use rdm_model::num;
+use rdm_model::settings::{Settings, SettingsPatch};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -676,6 +677,42 @@ impl Catalog {
         .map_err(st)?;
         Ok(())
     }
+
+    /// The user's settings. A missing key has its default; so has a stored
+    /// value that doesn't read as its type (it is left as it is, and the
+    /// first change of that setting replaces it).
+    pub fn settings(&self) -> Result<Settings> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT key, value_json FROM settings")
+            .map_err(st)?;
+        let stored: HashMap<String, String> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(st)?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(st)?;
+        let (s, _unreadable) = Settings::from_stored(|k| {
+            stored
+                .get(k)
+                .map(|v| serde_json::from_str(v).unwrap_or(serde_json::Value::Null))
+        });
+        Ok(s)
+    }
+
+    /// Store the settings in `p`: all of them or, on an error, none.
+    pub fn update_settings(&self, p: &SettingsPatch) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(st)?;
+        for (key, value) in Settings::entries(p) {
+            tx.execute(
+                "INSERT INTO settings (key, value_json) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![key, value.to_string()],
+            )
+            .map_err(st)?;
+        }
+        tx.commit().map_err(st)
+    }
 }
 
 #[cfg(test)]
@@ -888,5 +925,28 @@ mod tests {
         c.set_setting("x", &42u32).unwrap();
         c.set_setting("x", &43u32).unwrap();
         assert_eq!(c.setting::<u32>("x").unwrap(), Some(43));
+    }
+
+    #[test]
+    fn typed_settings_use_the_same_keys() {
+        let c = Catalog::open_in_memory().unwrap();
+        c.set_setting("downloads.max_total", &7u32).unwrap();
+        c.set_setting("ui.zoom", &"not a number").unwrap();
+        let s = c.settings().unwrap();
+        assert_eq!(s.max_total, 7);
+        assert!(
+            (s.zoom - 1.0).abs() < f32::EPSILON,
+            "unreadable keeps the default"
+        );
+        let p = SettingsPatch {
+            keep_awake: Some(false),
+            ..SettingsPatch::default()
+        };
+        c.update_settings(&p).unwrap();
+        assert_eq!(
+            c.setting::<bool>("downloads.keep_awake").unwrap(),
+            Some(false)
+        );
+        assert!(!c.settings().unwrap().keep_awake);
     }
 }
