@@ -85,15 +85,6 @@ pub fn item_view(it: &Item, facts: Option<&ItemFacts>, queue: Option<QueueId>) -
     }
 }
 
-/// Built-in queues are stored as `main`/`sync`; user-facing text uses words.
-pub fn queue_display_name(name: &str) -> &str {
-    match name {
-        "main" => "Main queue",
-        "sync" => "Synchronization",
-        n => n,
-    }
-}
-
 pub fn queue_view(
     q: &QueueRow,
     running: bool,
@@ -111,7 +102,7 @@ pub fn queue_view(
             .schedule_json
             .as_deref()
             .and_then(|s| serde_json::from_str(s).ok()),
-        actions: serde_json::from_str(&q.actions_json).unwrap_or(serde_json::Value::Array(vec![])),
+        actions: serde_json::from_str(&q.actions_json).unwrap_or_default(),
         running,
         items,
         next_start_unix,

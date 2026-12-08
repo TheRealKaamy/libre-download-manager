@@ -12,11 +12,14 @@ workspace = true
 
 [dependencies]
 serde.workspace = true
+# Only for queue schedules: dates and times across daylight saving changes.
+jiff = { workspace = true, optional = true }
 # Only for the catalog: ids go into and come out of SQLite as they are.
 rusqlite = { workspace = true, optional = true }
 
 [features]
 sqlite = ["dep:rusqlite"]
+schedule = ["dep:jiff"]
 
 [dev-dependencies]
 serde_json.workspace = true

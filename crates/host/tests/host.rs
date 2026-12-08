@@ -10,8 +10,8 @@ use rdm_core::download::Policy;
 use rdm_core::storage::remove_tree_within;
 use rdm_host::{Host, HostConfig, LocalClient};
 use rdm_ipc::api::{
-    AddOutcome, AddRequest, Client, DuplicateChoice, Event, EventMsg, Incoming, ItemId, ItemStatus,
-    Phase, QueueId, Reply, Request,
+    AddOutcome, AddRequest, Client, CompletionAction, DuplicateChoice, Event, EventMsg, Incoming,
+    ItemId, ItemStatus, Phase, QueueId, Reply, Request,
 };
 use rdm_testsrv::TestServer;
 use tokio::sync::broadcast;
@@ -455,18 +455,16 @@ async fn overwrite_replaces_the_existing_file() {
     cleanup(&dir);
 }
 
-/// Schedule JSON (`rdm_sched::schedule::Schedule`) starting daily at `start` and
-/// optionally stopping at `stop`.
+/// A schedule starting daily at `start` and optionally stopping at `stop`.
 fn schedule(
     start: Option<jiff::civil::Time>,
     stop: Option<jiff::civil::Time>,
-) -> serde_json::Value {
-    let s = rdm_sched::schedule::Schedule {
-        start: start.map(|t| (t, rdm_sched::schedule::Days::Daily)),
+) -> rdm_model::schedule::Schedule {
+    rdm_model::schedule::Schedule {
+        start: start.map(|t| (t, rdm_model::schedule::Days::Daily)),
         stop,
         sync_every: None,
-    };
-    serde_json::to_value(s).unwrap()
+    }
 }
 
 /// A time of day `secs` from now (whole seconds; tests near midnight are rare and
@@ -616,16 +614,13 @@ async fn queues_can_be_renamed_and_deleted_but_not_builtins() {
     assert!(s.queues.iter().any(|q| q.id == id && q.name == "weekend"));
     let main = s.queues.iter().find(|q| q.name == "main").unwrap().id;
     assert!(h.handle(Request::DeleteQueue { id: main }).await.is_err());
-    let bad = h
-        .handle(Request::UpdateQueue {
-            id,
-            patch: rdm_ipc::api::QueuePatch {
-                schedule: Some(Some(serde_json::json!({"start": "soon"}))),
-                ..Default::default()
-            },
-        })
-        .await;
-    assert!(bad.is_err(), "schedules are validated");
+    let bad = serde_json::from_value::<rdm_ipc::api::QueuePatch>(
+        serde_json::json!({"schedule": {"start": "soon"}}),
+    );
+    assert!(
+        bad.is_err(),
+        "schedules are checked when the request is read"
+    );
     call(&h, Request::DeleteQueue { id }).await;
     let Reply::Snapshot(s) = call(&h, Request::List).await else {
         panic!()
@@ -1047,13 +1042,16 @@ async fn only_one_download_or_queue_holds_the_action() {
         "moved to b"
     );
     // A queue taking it clears the download's; programs in the queue stay.
-    let prog = serde_json::json!({"kind": "run_program", "program": "true", "args": []});
+    let prog = CompletionAction::RunProgram {
+        program: "true".into(),
+        args: vec![],
+    };
     call(
         &h,
         Request::UpdateQueue {
             id: main,
             patch: QueuePatch {
-                actions: Some(serde_json::json!([prog.clone(), {"kind": "hibernate"}])),
+                actions: Some(vec![prog.clone(), CompletionAction::Hibernate]),
                 ..QueuePatch::default()
             },
         },
@@ -1065,7 +1063,7 @@ async fn only_one_download_or_queue_holds_the_action() {
     call(&h, set(a, Some(WhenDone::Exit))).await;
     let s = snapshot(&h).await;
     let q = s.queues.iter().find(|q| q.id == main).unwrap();
-    assert_eq!(q.actions, serde_json::json!([prog]));
+    assert_eq!(q.actions, vec![prog]);
     assert_eq!(
         s.items.iter().find(|i| i.id == a).unwrap().when_done,
         Some(WhenDone::Exit)
@@ -1093,7 +1091,7 @@ async fn a_queue_runs_its_own_action_when_it_drains() {
         Request::UpdateQueue {
             id: main,
             patch: QueuePatch {
-                actions: Some(serde_json::json!([{"kind": "shutdown", "force": true}])),
+                actions: Some(vec![CompletionAction::Shutdown { force: true }]),
                 ..QueuePatch::default()
             },
         },
@@ -1274,7 +1272,7 @@ async fn a_queue_stopped_by_the_network_resumes_and_only_then_runs_its_action() 
         Request::UpdateQueue {
             id: main,
             patch: QueuePatch {
-                actions: Some(serde_json::json!([{"kind": "sleep"}])),
+                actions: Some(vec![CompletionAction::Sleep]),
                 ..QueuePatch::default()
             },
         },

@@ -203,15 +203,12 @@ impl Store {
         if let Some(q) = self
             .queues
             .iter()
-            .find_map(|q| crate::queues_win::finish_action_of(&q.actions).map(|a| (q, a)))
+            .find_map(|q| rdm_model::actions::when_done_of(&q.actions).map(|a| (q, a)))
         {
             return Some(Armed {
                 action: q.1,
                 holder: Holder::Queue(q.0.id),
-                what: format!(
-                    "the queue \"{}\"",
-                    crate::sidebar::display_queue_name(&q.0.name)
-                ),
+                what: format!("the queue \"{}\"", rdm_model::queue_display_name(&q.0.name)),
             });
         }
         self.items.values().find_map(|i| {
@@ -593,7 +590,7 @@ pub(crate) mod tests {
                 max_parallel: 4,
                 retry_cap: None,
                 schedule: None,
-                actions: serde_json::json!([]),
+                actions: vec![],
                 running: false,
                 items: vec![],
                 next_start_unix: None,

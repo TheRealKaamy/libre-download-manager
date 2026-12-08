@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rdm_ipc::api::{CountdownView, ErrorCode, Event, ItemId, NoticeLevel, WhenDone};
+use rdm_model::actions::{when_done_of, with_when_done};
 use rdm_sched::actions::{ActionPlan, CompletionAction};
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -49,35 +50,20 @@ pub(crate) struct After {
     countdown: Option<(CountdownView, watch::Sender<Option<Verdict>>)>,
 }
 
-/// Queue completion kinds that are "when done" actions (the one-at-a-time ones).
-const EXCLUSIVE_KINDS: [&str; 4] = ["shutdown", "sleep", "hibernate", "exit_app"];
+/// A queue's stored actions. Unreadable JSON counts as none.
+fn parse_actions(actions_json: &str) -> Vec<CompletionAction> {
+    serde_json::from_str(actions_json).unwrap_or_default()
+}
 
-/// True when a queue's actions JSON holds a power or exit action.
+/// True when a queue's actions hold a power or exit action.
 pub(crate) fn has_exclusive(actions_json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(actions_json)
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .is_some_and(|a| {
-            a.iter().any(|x| {
-                x.get("kind")
-                    .and_then(|k| k.as_str())
-                    .is_some_and(|k| EXCLUSIVE_KINDS.contains(&k))
-            })
-        })
+    when_done_of(&parse_actions(actions_json)).is_some()
 }
 
 /// The actions JSON without power/exit actions (programs to run stay).
 fn without_exclusive(actions_json: &str) -> String {
-    let v: Vec<serde_json::Value> = serde_json::from_str(actions_json).unwrap_or_default();
-    let kept: Vec<serde_json::Value> = v
-        .into_iter()
-        .filter(|x| {
-            !x.get("kind")
-                .and_then(|k| k.as_str())
-                .is_some_and(|k| EXCLUSIVE_KINDS.contains(&k))
-        })
-        .collect();
-    serde_json::Value::Array(kept).to_string()
+    let kept = with_when_done(&parse_actions(actions_json), None);
+    serde_json::to_string(&kept).unwrap_or_else(|_| "[]".into())
 }
 
 /// User-facing words for an action ("shut down the computer").
@@ -93,24 +79,10 @@ pub fn describe(a: WhenDone) -> &'static str {
 /// The queue's configured actions as one "when done" action plus the programs to
 /// run (a power action wins over Exit).
 pub(crate) fn from_plan(plan: &ActionPlan) -> (Option<WhenDone>, Vec<CompletionAction>) {
-    let power = plan.power.as_ref().and_then(|(a, _)| match a {
-        CompletionAction::Shutdown { force: true } => Some(WhenDone::ForceShutdown),
-        CompletionAction::Shutdown { force: false } => Some(WhenDone::Shutdown),
-        CompletionAction::Sleep => Some(WhenDone::Sleep),
-        CompletionAction::Hibernate => Some(WhenDone::Hibernate),
-        _ => None,
-    });
-    let exit = plan
-        .immediate
-        .iter()
-        .any(|a| matches!(a, CompletionAction::ExitApp));
-    let rest = plan
-        .immediate
-        .iter()
-        .filter(|a| !matches!(a, CompletionAction::ExitApp))
-        .cloned()
-        .collect();
-    (power.or(exit.then_some(WhenDone::Exit)), rest)
+    let power = plan.power.as_ref().and_then(|(a, _)| a.when_done());
+    let exit = when_done_of(&plan.immediate);
+    let rest = with_when_done(&plan.immediate, None);
+    (power.or(exit), rest)
 }
 
 impl Host {

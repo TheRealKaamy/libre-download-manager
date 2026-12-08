@@ -4,12 +4,14 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use jiff::civil::time;
 use rdm_ipc::api::{
     AddOutcome, ApiError, BrowserSetup, BrowserView, Capture, CategoryView, ChecksumSource, Client,
     ErrorCode, Event, EventMsg, HostInfo, Incoming, ItemId, ItemStatus, ItemView, Phase, ProbeView,
     ProgressView, QueueId, QueueKind, QueueView, Reply, Request, Snapshot, Span,
 };
 use rdm_model::num;
+use rdm_model::schedule::{Days, Schedule};
 
 #[derive(Default)]
 pub struct Shared {
@@ -205,7 +207,7 @@ pub fn queue(id: i64, name: &str, kind: QueueKind, builtin: bool) -> QueueView {
         max_parallel: 4,
         retry_cap: None,
         schedule: None,
-        actions: serde_json::json!([]),
+        actions: vec![],
         running: false,
         items: vec![],
         next_start_unix: None,
@@ -393,11 +395,11 @@ pub fn demo() -> Snapshot {
     s.queues[0].running = true;
     s.queues.push(queue(2, "sync", QueueKind::Sync, true));
     let mut nightly = queue(3, "nightly", QueueKind::Download, false);
-    nightly.schedule = Some(serde_json::json!({
-        "start": ["23:30:00", {"weekdays": 0b001_1111}],
-        "stop": "07:00:00",
-        "sync_every": null
-    }));
+    nightly.schedule = Some(Schedule {
+        start: Some((time(23, 30, 0, 0), Days::Weekdays(0b001_1111))),
+        stop: Some(time(7, 0, 0, 0)),
+        sync_every: None,
+    });
     nightly.max_parallel = 2;
     nightly.retry_cap = Some(5);
     nightly.items = vec![ItemId(2)];

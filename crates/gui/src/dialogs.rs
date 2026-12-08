@@ -728,14 +728,9 @@ impl RdmApp {
             .store
             .queues
             .iter()
-            .map(|q| (q.id, crate::sidebar::display_queue_name(&q.name)))
+            .map(|q| (q.id, rdm_model::queue_display_name(&q.name).to_string()))
             .collect();
-        let main_queue = self
-            .store
-            .queues
-            .iter()
-            .find(|q| q.builtin && q.name == "main")
-            .map(|q| q.id);
+        let main_queue = self.store.queues.iter().find(|q| q.is_main()).map(|q| q.id);
         let cats: Vec<String> = self
             .store
             .categories

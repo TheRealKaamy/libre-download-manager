@@ -88,9 +88,29 @@ word_enum!(
     }
 );
 
+/// Stored name of the built-in queue for downloads.
+pub const MAIN_QUEUE: &str = "main";
+/// Stored name of the built-in queue for synchronization.
+pub const SYNC_QUEUE: &str = "sync";
+
+/// How a queue's name is shown. The built-in queues get words.
+pub fn queue_display_name(name: &str) -> &str {
+    match name {
+        MAIN_QUEUE => "Main queue",
+        SYNC_QUEUE => "Synchronization",
+        n => n,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn built_in_queues_get_words() {
+        assert_eq!(queue_display_name(MAIN_QUEUE), "Main queue");
+        assert_eq!(queue_display_name("Videos"), "Videos");
+    }
 
     #[test]
     fn words_round_trip_and_unknown_falls_back() {

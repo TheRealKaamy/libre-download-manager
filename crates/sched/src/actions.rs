@@ -5,39 +5,14 @@
 //! hibernate) are never executed directly from here: they are planned with a grace
 //! period so the UI can show a countdown with Cancel; the platform layer executes them.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
-
-use serde::{Deserialize, Serialize};
 
 /// Grace period before any power action, shown as a cancelable countdown.
 pub const POWER_GRACE: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "kind")]
-pub enum CompletionAction {
-    OpenFile {
-        path: PathBuf,
-    },
-    /// `[File]` in `args` is replaced by the file path (as one argument).
-    RunProgram {
-        program: PathBuf,
-        args: Vec<String>,
-    },
-    ExitApp,
-    Shutdown {
-        force: bool,
-    },
-    Sleep,
-    Hibernate,
-}
-
-impl CompletionAction {
-    pub fn is_power(&self) -> bool {
-        matches!(self, Self::Shutdown { .. } | Self::Sleep | Self::Hibernate)
-    }
-}
+pub use rdm_model::CompletionAction;
 
 /// What the host should do when a queue finishes naturally.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

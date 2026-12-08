@@ -63,9 +63,9 @@ pub struct QueueRow {
     pub builtin: bool,
     pub max_parallel: u32,
     pub retry_cap: Option<u32>,
-    /// `rdm_sched::schedule::Schedule` as JSON.
+    /// `rdm_model::schedule::Schedule` as JSON.
     pub schedule_json: Option<String>,
-    /// `Vec<rdm_sched::actions::CompletionAction>` as JSON.
+    /// `Vec<rdm_model::CompletionAction>` as JSON.
     pub actions_json: String,
 }
 

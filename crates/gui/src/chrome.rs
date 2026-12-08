@@ -10,7 +10,6 @@ use rdm_model::num;
 use crate::app::{Action, Density, RdmApp};
 use crate::fmt;
 use crate::list::galley;
-use crate::sidebar::display_queue_name;
 use crate::store::Shown;
 use crate::theme::{self, Palette};
 use crate::widgets::menu;
@@ -357,7 +356,7 @@ impl RdmApp {
                 .map(|q| (q.id, q.name.clone(), q.running))
                 .collect();
             for (id, name, running) in queues {
-                let name = display_queue_name(&name);
+                let name = rdm_model::queue_display_name(&name);
                 if running {
                     if item(
                         ui,

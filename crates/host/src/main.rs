@@ -48,7 +48,7 @@ fn args() -> anyhow::Result<Args> {
             "--state-dir" => {
                 a.state_dir = Some(it.next().context("--state-dir needs a path")?.into());
             }
-            "-s" | "/s" | "--start-queue" => a.start_queue = Some("main".into()),
+            "-s" | "/s" | "--start-queue" => a.start_queue = Some(rdm_model::MAIN_QUEUE.into()),
             x if x.starts_with("--start-queue=") => {
                 a.start_queue = Some(x["--start-queue=".len()..].to_string());
             }

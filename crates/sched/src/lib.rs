@@ -11,5 +11,4 @@ pub mod actions;
 pub mod manager;
 pub mod queue;
 pub mod quota;
-pub mod schedule;
 pub mod service;

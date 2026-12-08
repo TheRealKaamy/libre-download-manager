@@ -10,8 +10,10 @@ use common::{Fake, ids, item, snapshot};
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use jiff::civil::time;
 use rdm_gui::RdmApp;
 use rdm_ipc::api::{ItemId, ItemStatus, Phase, ProgressView, QueueId, Request, Snapshot};
+use rdm_model::schedule::{Days, Schedule};
 
 fn three() -> Snapshot {
     // Newest first: c (downloading), b (completed), a (paused).
@@ -1006,9 +1008,10 @@ fn schedule_edits_are_saved_at_once() {
     });
     assert_eq!(
         sched,
-        Some(Some(serde_json::json!({
-            "start": ["02:00:00", "daily"], "stop": null, "sync_every": null
-        })))
+        Some(Some(Schedule {
+            start: Some((time(2, 0, 0, 0), Days::Daily)),
+            ..Schedule::default()
+        }))
     );
     h.get_by_label("On these days").click();
     h.run();
@@ -1024,9 +1027,10 @@ fn schedule_edits_are_saved_at_once() {
     // Mon-Fri preset plus Saturday.
     assert_eq!(
         last,
-        Some(Some(serde_json::json!({
-            "start": ["02:00:00", {"weekdays": 0b011_1111}], "stop": null, "sync_every": null
-        })))
+        Some(Some(Schedule {
+            start: Some((time(2, 0, 0, 0), Days::Weekdays(0b011_1111))),
+            ..Schedule::default()
+        }))
     );
     h.get_by_label("Start the queue by itself").click();
     h.run();

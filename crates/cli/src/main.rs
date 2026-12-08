@@ -487,10 +487,10 @@ fn parse_hm(s: &str) -> anyhow::Result<jiff::civil::Time> {
     Ok(jiff::civil::Time::new(h.parse()?, m.parse()?, 0, 0)?)
 }
 
-fn parse_days(s: &str) -> anyhow::Result<rdm_sched::schedule::Days> {
+fn parse_days(s: &str) -> anyhow::Result<rdm_model::schedule::Days> {
     use jiff::civil::Weekday::{Friday, Monday, Saturday, Sunday, Thursday, Tuesday, Wednesday};
     if s.eq_ignore_ascii_case("daily") {
-        return Ok(rdm_sched::schedule::Days::Daily);
+        return Ok(rdm_model::schedule::Days::Daily);
     }
     let mut days = Vec::new();
     for d in s.split(',') {
@@ -505,7 +505,7 @@ fn parse_days(s: &str) -> anyhow::Result<rdm_sched::schedule::Days> {
             other => bail!("unknown day {other:?}"),
         });
     }
-    Ok(rdm_sched::schedule::Days::weekdays(&days))
+    Ok(rdm_model::schedule::Days::weekdays(&days))
 }
 
 fn queue_row(
@@ -621,17 +621,17 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
             if let Some(r) = retries {
                 row.retry_cap = (r > 0).then_some(r);
             }
-            let mut sch: rdm_sched::schedule::Schedule = match (&row.schedule_json, clear_schedule)
+            let mut sch: rdm_model::schedule::Schedule = match (&row.schedule_json, clear_schedule)
             {
                 (Some(j), false) => serde_json::from_str(j)?,
-                _ => rdm_sched::schedule::Schedule::default(),
+                _ => rdm_model::schedule::Schedule::default(),
             };
             if let Some(t) = start {
                 let d = days
                     .as_deref()
                     .map(parse_days)
                     .transpose()?
-                    .unwrap_or(rdm_sched::schedule::Days::Daily);
+                    .unwrap_or(rdm_model::schedule::Days::Daily);
                 sch.start = Some((parse_hm(&t)?, d));
             }
             if let Some(t) = stop {
@@ -640,7 +640,8 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
             if let Some(m) = sync_every {
                 sch.sync_every = (m > 0).then(|| jiff::SignedDuration::from_mins(m));
             }
-            row.schedule_json = (sch != rdm_sched::schedule::Schedule::default())
+            row.schedule_json = sch
+                .is_set()
                 .then(|| serde_json::to_string(&sch))
                 .transpose()?;
             c.update_queue(&row)?;
@@ -677,7 +678,7 @@ async fn queue_cmd(q: QueueCmd) -> anyhow::Result<ExitCode> {
         } => {
             let c = open_catalog(&state)?;
             let row = queue_row(&c, &queue)?;
-            let sch: rdm_sched::schedule::Schedule = row
+            let sch: rdm_model::schedule::Schedule = row
                 .schedule_json
                 .as_deref()
                 .map(serde_json::from_str)

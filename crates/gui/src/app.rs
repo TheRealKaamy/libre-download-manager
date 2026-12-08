@@ -992,12 +992,7 @@ impl RdmApp {
     pub(crate) fn focused_queue(&self) -> Option<QueueId> {
         match self.store.view() {
             View::Queue(q) => Some(*q),
-            _ => self
-                .store
-                .queues
-                .iter()
-                .find(|q| q.builtin && q.name == "main")
-                .map(|q| q.id),
+            _ => self.store.queues.iter().find(|q| q.is_main()).map(|q| q.id),
         }
     }
 

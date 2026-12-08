@@ -17,6 +17,7 @@ use rdm_ipc::api::{
     Event, EventMsg, HostInfo, ItemId, ItemPatch, ItemView, NoticeLevel, ProbeView, ProgressView,
     QueueId, QueueKind, QueuePatch, QueueView, Reply, Request, Snapshot,
 };
+use rdm_model::queue_display_name;
 use rdm_sched::manager::{Done, Manager, ManagerEvent, Origin};
 use rdm_sched::queue::{ItemOutcome, QueueKind as SchedKind};
 use rdm_sched::service::{RunOptions, SessionCmd, run_queue_with};
@@ -1254,7 +1255,7 @@ impl Host {
                         }
                         me.sched_wake.notify_one();
                     } else {
-                        let shown = views::queue_display_name(&name);
+                        let shown = queue_display_name(&name);
                         me.emit(Event::Notice {
                             level: NoticeLevel::Info,
                             text: format!("Queue {shown} is done"),
@@ -1266,7 +1267,7 @@ impl Host {
                 Ok(_) => {}
                 Err(e) => me.emit(Event::Notice {
                     level: NoticeLevel::Error,
-                    text: format!("Queue {} stopped: {e}", views::queue_display_name(&name)),
+                    text: format!("Queue {} stopped: {e}", queue_display_name(&name)),
                     item: None,
                 }),
             }
@@ -1329,25 +1330,19 @@ impl Host {
             row.retry_cap = c;
         }
         if let Some(s) = p.schedule {
-            row.schedule_json = s.map(|v| v.to_string());
+            row.schedule_json = s
+                .map(|v| serde_json::to_string(&v))
+                .transpose()
+                .map_err(internal)?;
         }
         let mut takes_when_done = false;
         if let Some(a) = p.actions {
-            row.actions_json = a.to_string();
-            takes_when_done = crate::after::has_exclusive(&row.actions_json);
+            row.actions_json = serde_json::to_string(&a).map_err(internal)?;
+            let choice = rdm_model::actions::when_done_of(&a);
+            takes_when_done = choice.is_some();
             if takes_when_done {
-                let a: Option<rdm_ipc::api::WhenDone> = serde_json::from_str::<
-                    Vec<rdm_sched::actions::CompletionAction>,
-                >(&row.actions_json)
-                .ok()
-                .and_then(|v| crate::after::from_plan(&rdm_sched::actions::plan(&v)).0);
-                self.check_supported_pub(a)?;
+                self.check_supported_pub(choice)?;
             }
-        }
-        if let Some(s) = &row.schedule_json
-            && serde_json::from_str::<rdm_sched::schedule::Schedule>(s).is_err()
-        {
-            return Err(err(ErrorCode::InvalidRequest, "not a valid schedule"));
         }
         self.catalog.update_queue(&row).map_err(internal)?;
         if takes_when_done {

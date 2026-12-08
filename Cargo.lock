@@ -3533,6 +3533,7 @@ dependencies = [
 name = "rdm-model"
 version = "0.8.0"
 dependencies = [
+ "jiff",
  "rusqlite",
  "serde",
  "serde_json",

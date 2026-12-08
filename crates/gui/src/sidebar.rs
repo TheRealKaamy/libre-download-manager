@@ -3,7 +3,7 @@
 
 use egui::{CornerRadius, FontId, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::QueueId;
+use rdm_ipc::api::{QueueId, Schedule};
 
 use crate::app::{Action, RdmApp};
 use crate::list::galley;
@@ -112,7 +112,7 @@ impl RdmApp {
                     q.id,
                     q.name.clone(),
                     q.running,
-                    q.schedule.as_ref().is_some_and(|s| !s.is_null()),
+                    q.schedule.as_ref().is_some_and(Schedule::is_set),
                     q.kind == rdm_ipc::api::QueueKind::Sync,
                 )
             })
@@ -128,8 +128,8 @@ impl RdmApp {
                 (false, true) => Some((icon::CLOCK, pal.text2, "Scheduled")),
                 _ => None,
             };
-            let label = display_queue_name(&name);
-            let r = self.node(ui, pal, View::Queue(id), glyph, &label, 0, badge);
+            let label = rdm_model::queue_display_name(&name);
+            let r = self.node(ui, pal, View::Queue(id), glyph, label, 0, badge);
             egui::Popup::context_menu(&r)
                 .style(menu::style())
                 .show(|ui| {
@@ -260,15 +260,6 @@ impl RdmApp {
             self.cursor = None;
         }
         resp
-    }
-}
-
-/// Built-in queues are stored as `main`/`sync`; show them as words.
-pub(crate) fn display_queue_name(name: &str) -> String {
-    match name {
-        "main" => "Main queue".into(),
-        "sync" => "Synchronization".into(),
-        n => n.to_string(),
     }
 }
 

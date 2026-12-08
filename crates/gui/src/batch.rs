@@ -514,12 +514,7 @@ impl RdmApp {
     pub(crate) fn default_batch_queue(&self) -> Option<QueueId> {
         match self.store.view() {
             crate::store::View::Queue(q) => Some(*q),
-            _ => self
-                .store
-                .queues
-                .iter()
-                .find(|q| q.builtin && q.name == "main")
-                .map(|q| q.id),
+            _ => self.store.queues.iter().find(|q| q.is_main()).map(|q| q.id),
         }
     }
 
@@ -659,7 +654,7 @@ impl RdmApp {
             .queues
             .iter()
             .filter(|q| q.kind == rdm_ipc::api::QueueKind::Download)
-            .map(|q| (q.id, crate::sidebar::display_queue_name(&q.name)))
+            .map(|q| (q.id, rdm_model::queue_display_name(&q.name).to_string()))
             .collect();
         let repaint = ctx.clone();
         self.window(ctx, inline, spec, |app, ui| {

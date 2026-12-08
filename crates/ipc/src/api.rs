@@ -8,7 +8,10 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use rdm_model::{ChecksumSource, ItemId, ItemStatus, QueueId, QueueKind};
+pub use rdm_model::schedule::Schedule;
+pub use rdm_model::{
+    ChecksumSource, CompletionAction, ItemId, ItemStatus, QueueId, QueueKind, WhenDone,
+};
 
 /// What a running download is doing right now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,35 +79,6 @@ pub struct ItemView {
     pub when_done: Option<WhenDone>,
 }
 
-/// What to do after a download or a queue finishes.
-/// Power actions run after a cancelable countdown ([`Event::Countdown`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WhenDone {
-    /// Quit rdm (downloads are paused first).
-    Exit,
-    Sleep,
-    Hibernate,
-    Shutdown,
-    /// Shut down even if programs try to delay it.
-    ForceShutdown,
-}
-
-impl WhenDone {
-    pub const ALL: [Self; 5] = [
-        Self::Exit,
-        Self::Sleep,
-        Self::Hibernate,
-        Self::Shutdown,
-        Self::ForceShutdown,
-    ];
-
-    /// Shut down, sleep or hibernate (not Exit).
-    pub fn is_power(self) -> bool {
-        self != Self::Exit
-    }
-}
-
 /// A pending "when done" action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountdownView {
@@ -163,12 +137,10 @@ pub struct QueueView {
     pub max_parallel: u32,
     #[serde(default)]
     pub retry_cap: Option<u32>,
-    /// `rdm_sched::schedule::Schedule` in its serde form.
     #[serde(default)]
-    pub schedule: Option<serde_json::Value>,
-    /// `Vec<rdm_sched::actions::CompletionAction>` in its serde form.
+    pub schedule: Option<Schedule>,
     #[serde(default)]
-    pub actions: serde_json::Value,
+    pub actions: Vec<CompletionAction>,
     pub running: bool,
     /// Items in queue order.
     #[serde(default)]
@@ -177,6 +149,13 @@ pub struct QueueView {
     /// synchronization pass), unix seconds; `None` while it runs or unscheduled.
     #[serde(default)]
     pub next_start_unix: Option<i64>,
+}
+
+impl QueueView {
+    /// The built-in queue that new downloads go to.
+    pub fn is_main(&self) -> bool {
+        self.builtin && self.name == rdm_model::MAIN_QUEUE
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -445,9 +424,9 @@ pub struct QueuePatch {
     pub retry_cap: Option<Option<u32>>,
     /// `Some(None)` clears the schedule.
     #[serde(default)]
-    pub schedule: Option<Option<serde_json::Value>>,
+    pub schedule: Option<Option<Schedule>>,
     #[serde(default)]
-    pub actions: Option<serde_json::Value>,
+    pub actions: Option<Vec<CompletionAction>>,
 }
 
 /// A request to the host. Serializes as JSON-RPC `method` + `params`.

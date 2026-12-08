@@ -905,8 +905,8 @@ impl RdmApp {
         let current = self.store.items.get(&id).and_then(|i| i.queue);
         menu::submenu(ui, Lead::Icon(icon::QUEUE), "Move to queue", |ui| {
             for (q, name) in queues {
-                let label = crate::sidebar::display_queue_name(&name);
-                if menu::item(ui, Lead::Radio(current == Some(q)), &label, None, true).clicked() {
+                let label = rdm_model::queue_display_name(&name);
+                if menu::item(ui, Lead::Radio(current == Some(q)), label, None, true).clicked() {
                     self.act(Action::MoveToQueue(Some(q)));
                 }
             }

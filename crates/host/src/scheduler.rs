@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use jiff::Zoned;
 use rdm_ipc::api::QueueId;
-use rdm_sched::schedule::Schedule;
+use rdm_model::schedule::Schedule;
 use tracing::{info, warn};
 
 use crate::host::Host;
@@ -24,7 +24,7 @@ const MAX_SLEEP: Duration = Duration::from_secs(30);
 /// A queue's schedule, if it has a valid one.
 pub fn schedule_of(json: Option<&str>) -> Option<Schedule> {
     let s: Schedule = serde_json::from_str(json?).ok()?;
-    (s != Schedule::default()).then_some(s)
+    s.is_set().then_some(s)
 }
 
 /// The next synchronization pass of a sync queue, and the start of the run window
@@ -177,7 +177,7 @@ mod tests {
     use super::*;
     use jiff::civil::{date, time};
     use jiff::tz::TimeZone;
-    use rdm_sched::schedule::Days;
+    use rdm_model::schedule::Days;
 
     fn at(h: i8, m: i8) -> Zoned {
         date(2026, 11, 13)

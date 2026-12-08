@@ -48,6 +48,11 @@ pub struct Schedule {
 }
 
 impl Schedule {
+    /// True when anything is set. An empty schedule is stored as none.
+    pub fn is_set(&self) -> bool {
+        *self != Self::default()
+    }
+
     /// The next scheduled start strictly after `now`, in `now`'s time zone.
     pub fn next_start(&self, now: &Zoned) -> Option<Zoned> {
         let (time, days) = self.start.as_ref()?;
@@ -244,12 +249,24 @@ mod tests {
         };
         let j = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Schedule>(&j).unwrap(), s);
-        // The GUI writes this form itself (rdm-gui queues_win.rs pins the same text).
+        // The catalog stores this text, so it must not change.
         let mut s = s;
         s.start = Some((time(9, 0, 0, 0), Days::Weekdays(32)));
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
             r#"{"start":["09:00:00",{"weekdays":32}],"stop":"17:00:00","sync_every":"PT15M"}"#
         );
+        let once: Schedule = serde_json::from_str(
+            r#"{"start":["09:30:00",{"once":"2026-11-14"}],"stop":null,"sync_every":null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            once.start,
+            Some((time(9, 30, 0, 0), Days::Once(date(2026, 11, 14))))
+        );
+        let daily: Schedule =
+            serde_json::from_str(r#"{"start":["09:30:00","daily"],"stop":null,"sync_every":null}"#)
+                .unwrap();
+        assert_eq!(daily.start.unwrap().1, Days::Daily);
     }
 }

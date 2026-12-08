@@ -9,90 +9,21 @@ use egui::{Align, Key, Layout, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use jiff::civil::{Date, Time};
 use rdm_ipc::api::{ItemId, QueueId, QueueKind, QueuePatch, QueueView, Request, WhenDone};
-use serde::{Deserialize, Serialize};
+use rdm_model::actions::{when_done_of, with_when_done};
+use rdm_model::queue_display_name;
+use rdm_model::schedule::{Days, Schedule};
 
 use crate::app::{Pending, RdmApp};
 use crate::dialogs::{Spec, close_requested, footer, heading, muted};
 use crate::fmt;
 use crate::list::{galley, status_text};
-use crate::sidebar::display_queue_name;
 use crate::store::Holder;
 use crate::theme;
 use crate::widgets::controls::{self, Kind};
 use crate::widgets::form;
 
-/// The host's schedule (`rdm_sched::schedule::Schedule`) in the same serde form
-/// (checked by a test against the real type).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Schedule {
-    pub start: Option<(Time, Days)>,
-    pub stop: Option<Time>,
-    pub sync_every: Option<jiff::SignedDuration>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Days {
-    Once(Date),
-    Daily,
-    /// Monday is bit 0, Sunday is bit 6.
-    Weekdays(u8),
-}
-
-/// The "when the queue finishes" choice in the queue's completion actions
-/// (`Vec<rdm_sched::actions::CompletionAction>` in its serde form).
-pub fn finish_action_of(actions: &serde_json::Value) -> Option<WhenDone> {
-    actions
-        .as_array()?
-        .iter()
-        .find_map(|a| match a.get("kind")?.as_str()? {
-            "shutdown" if a.get("force").and_then(serde_json::Value::as_bool) == Some(true) => {
-                Some(WhenDone::ForceShutdown)
-            }
-            "shutdown" => Some(WhenDone::Shutdown),
-            "sleep" => Some(WhenDone::Sleep),
-            "hibernate" => Some(WhenDone::Hibernate),
-            "exit_app" => Some(WhenDone::Exit),
-            _ => None,
-        })
-}
-
-/// `actions` with its "when the queue finishes" choice replaced by `a`; other
-/// actions (programs to run) are kept.
-pub fn with_finish_action(actions: &serde_json::Value, a: Option<WhenDone>) -> serde_json::Value {
-    let mut out: Vec<serde_json::Value> = actions
-        .as_array()
-        .map(|v| {
-            v.iter()
-                .filter(|x| {
-                    !matches!(
-                        x.get("kind").and_then(|k| k.as_str()),
-                        Some("shutdown" | "sleep" | "hibernate" | "exit_app")
-                    )
-                })
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    let v = match a {
-        None => None,
-        Some(WhenDone::Exit) => Some(serde_json::json!({"kind": "exit_app"})),
-        Some(WhenDone::Sleep) => Some(serde_json::json!({"kind": "sleep"})),
-        Some(WhenDone::Hibernate) => Some(serde_json::json!({"kind": "hibernate"})),
-        Some(WhenDone::Shutdown) => Some(serde_json::json!({"kind": "shutdown", "force": false})),
-        Some(WhenDone::ForceShutdown) => {
-            Some(serde_json::json!({"kind": "shutdown", "force": true}))
-        }
-    };
-    out.extend(v);
-    serde_json::Value::Array(out)
-}
-
 pub fn schedule_of(q: &QueueView) -> Schedule {
-    q.schedule
-        .clone()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default()
+    q.schedule.clone().unwrap_or_default()
 }
 
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -189,8 +120,8 @@ impl RdmApp {
                 }
             }
             for q in &mut self.store.queues {
-                if holder != Holder::Queue(q.id) && finish_action_of(&q.actions).is_some() {
-                    q.actions = with_finish_action(&q.actions, None);
+                if holder != Holder::Queue(q.id) && when_done_of(&q.actions).is_some() {
+                    q.actions = with_when_done(&q.actions, None);
                 }
             }
         }
@@ -210,7 +141,7 @@ impl RdmApp {
                     .queues
                     .iter()
                     .find(|q| q.id == id)
-                    .map(|q| with_finish_action(&q.actions, a))
+                    .map(|q| with_when_done(&q.actions, a))
                 else {
                     return;
                 };
@@ -238,7 +169,7 @@ impl RdmApp {
                 q.schedule.clone_from(s);
             }
             if let Some(a) = &patch.actions {
-                q.actions = a.clone();
+                q.actions.clone_from(a);
             }
         }
         self.request(
@@ -248,9 +179,7 @@ impl RdmApp {
     }
 
     fn set_schedule(&mut self, id: QueueId, s: &Schedule) {
-        let v = (*s != Schedule::default())
-            .then(|| serde_json::to_value(s).ok())
-            .flatten();
+        let v = s.is_set().then(|| s.clone());
         self.patch_queue(
             id,
             QueuePatch {
@@ -303,7 +232,7 @@ impl RdmApp {
                         let r = form::nav_item(
                             ui,
                             glyph,
-                            &display_queue_name(&q.name),
+                            queue_display_name(&q.name),
                             sel == Some(q.id),
                             badge,
                         );
@@ -383,11 +312,11 @@ impl RdmApp {
     /// The right side: header, tabs, page.
     fn queue_page(&mut self, ui: &mut Ui, q: &QueueView, now: &jiff::Zoned) {
         let pal = theme::palette(ui.ctx());
-        let name = display_queue_name(&q.name);
+        let name = queue_display_name(&q.name);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                heading(ui, &name);
+                heading(ui, name);
                 let n = q.items.len();
                 let files = match n {
                     0 => "no files".to_string(),
@@ -805,7 +734,7 @@ impl RdmApp {
         };
         let mut rename: Option<String> = None;
         if q.builtin {
-            controls::fact(ui, "Name", &display_queue_name(&q.name));
+            controls::fact(ui, "Name", queue_display_name(&q.name));
         } else {
             if w.name_for != Some(q.id) {
                 w.name_for = Some(q.id);
@@ -877,7 +806,7 @@ impl RdmApp {
             );
         });
         ui.add_space(theme::SP2);
-        let finish = finish_action_of(&q.actions);
+        let finish = when_done_of(&q.actions);
         let mut new_finish: Option<Option<WhenDone>> = None;
         let shown = fmt::WHEN_DONE_CHOICES
             .iter()
@@ -974,53 +903,3 @@ impl RdmApp {
 
 /// Space under the body before the footer's hairline.
 const MARGIN_GAP: f32 = theme::SP5;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finish_action_round_trips_and_keeps_programs() {
-        let prog = serde_json::json!({"kind": "run_program", "program": "av", "args": []});
-        let base = serde_json::json!([prog.clone(), {"kind": "sleep"}]);
-        assert_eq!(finish_action_of(&base), Some(WhenDone::Sleep));
-        for a in WhenDone::ALL {
-            let v = with_finish_action(&base, Some(a));
-            assert_eq!(finish_action_of(&v), Some(a));
-            assert_eq!(v.as_array().unwrap()[0], prog);
-            assert_eq!(v.as_array().unwrap().len(), 2);
-        }
-        let none = with_finish_action(&base, None);
-        assert_eq!(none, serde_json::json!([prog]));
-        assert_eq!(finish_action_of(&serde_json::json!([])), None);
-    }
-
-    #[test]
-    fn schedule_json_shape() {
-        let s = Schedule {
-            start: Some((jiff::civil::time(9, 0, 0, 0), Days::Weekdays(32))),
-            stop: Some(jiff::civil::time(17, 0, 0, 0)),
-            sync_every: Some(jiff::SignedDuration::from_mins(15)),
-        };
-        // The host's form (rdm_sched::schedule::Schedule), checked in its own tests.
-        assert_eq!(
-            serde_json::to_string(&s).unwrap(),
-            r#"{"start":["09:00:00",{"weekdays":32}],"stop":"17:00:00","sync_every":"PT15M"}"#
-        );
-        let once: Schedule = serde_json::from_str(
-            r#"{"start":["09:30:00",{"once":"2026-11-14"}],"stop":null,"sync_every":null}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            once.start,
-            Some((
-                jiff::civil::time(9, 30, 0, 0),
-                Days::Once(jiff::civil::date(2026, 11, 14))
-            ))
-        );
-        let daily: Schedule =
-            serde_json::from_str(r#"{"start":["09:30:00","daily"],"stop":null,"sync_every":null}"#)
-                .unwrap();
-        assert_eq!(daily.start.unwrap().1, Days::Daily);
-    }
-}
