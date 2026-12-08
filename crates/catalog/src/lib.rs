@@ -1,7 +1,8 @@
 //! SQLite catalog: the engine's journal (downloads, sources, segments), and the
 //! download list, queues, categories, site rules and settings, with migrations.
 //!
-//! [`Catalog`] implements [`rdm_core::journal::Journal`].
+//! [`Catalog`] implements [`rdm_core::journal::Journal`]. The app reaches it through
+//! [`Db`], which runs it on a thread of its own.
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
@@ -17,8 +18,11 @@ use rdm_core::proto::{DigestAlgo, DigestOrigin, ETag, ExpectedDigest, Identity};
 use rdm_model::num;
 use rusqlite::{Connection, OptionalExtension, params};
 
+mod db;
 pub mod queues;
 pub mod rules;
+
+pub use db::Db;
 
 /// Current schema version (`PRAGMA user_version`).
 pub const SCHEMA_VERSION: i64 = 7;
@@ -266,8 +270,59 @@ fn to_i64(v: u64) -> Result<i64, JournalError> {
     i64::try_from(v).map_err(|_| JournalError::Corrupt(format!("{v} exceeds i64")))
 }
 
+fn load_sources(conn: &Connection, id: i64) -> Result<Vec<SourceRecord>, JournalError> {
+    let mut sources = Vec::new();
+    let mut q = conn
+        .prepare("SELECT original_url, final_url, headers_json FROM sources WHERE download_id = ?1 ORDER BY position")
+        .map_err(st)?;
+    let rows = q
+        .query_map(params![id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(st)?;
+    for row in rows {
+        let (original_url, final_url, hj) = row.map_err(st)?;
+        let headers: Vec<(String, String)> =
+            serde_json::from_str(&hj).map_err(|e| JournalError::Corrupt(e.to_string()))?;
+        sources.push(SourceRecord {
+            original_url,
+            final_url,
+            headers,
+        });
+    }
+    Ok(sources)
+}
+
+fn load_segments(conn: &Connection, id: i64) -> Result<Vec<SegSnap>, JournalError> {
+    let mut segments = Vec::new();
+    let mut q = conn
+        .prepare("SELECT seg_start, seg_end, durable FROM segments WHERE download_id = ?1 ORDER BY seg_start")
+        .map_err(st)?;
+    let rows = q
+        .query_map(params![id], |r| {
+            Ok((
+                num::i64_to_u64(r.get(0)?),
+                num::i64_to_u64(r.get(1)?),
+                num::i64_to_u64(r.get(2)?),
+            ))
+        })
+        .map_err(st)?;
+    for row in rows {
+        let (a, b, d) = row.map_err(st)?;
+        segments.push(SegSnap {
+            start: a,
+            end: b,
+            mark: d,
+        });
+    }
+    Ok(segments)
+}
+
 impl Journal for Catalog {
-    #[expect(clippy::too_many_lines, reason = "split in pass 3 (catalog)")]
     fn load(&self, key: &str) -> Result<Option<JournalRecord>, JournalError> {
         let conn = self.lock()?;
         let row = conn
@@ -335,50 +390,8 @@ impl Journal for Catalog {
             }),
             _ => None,
         };
-        let mut sources = Vec::new();
-        let mut q = conn
-            .prepare("SELECT original_url, final_url, headers_json FROM sources WHERE download_id = ?1 ORDER BY position")
-            .map_err(st)?;
-        let rows = q
-            .query_map(params![id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(st)?;
-        for row in rows {
-            let (original_url, final_url, hj) = row.map_err(st)?;
-            let headers: Vec<(String, String)> =
-                serde_json::from_str(&hj).map_err(|e| JournalError::Corrupt(e.to_string()))?;
-            sources.push(SourceRecord {
-                original_url,
-                final_url,
-                headers,
-            });
-        }
-        let mut segments = Vec::new();
-        let mut q = conn
-            .prepare("SELECT seg_start, seg_end, durable FROM segments WHERE download_id = ?1 ORDER BY seg_start")
-            .map_err(st)?;
-        let rows = q
-            .query_map(params![id], |r| {
-                Ok((
-                    num::i64_to_u64(r.get(0)?),
-                    num::i64_to_u64(r.get(1)?),
-                    num::i64_to_u64(r.get(2)?),
-                ))
-            })
-            .map_err(st)?;
-        for row in rows {
-            let (a, b, d) = row.map_err(st)?;
-            segments.push(SegSnap {
-                start: a,
-                end: b,
-                mark: d,
-            });
-        }
+        let sources = load_sources(&conn, id)?;
+        let segments = load_segments(&conn, id)?;
         Ok(Some(JournalRecord {
             key: key.to_string(),
             state,
