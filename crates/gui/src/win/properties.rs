@@ -11,22 +11,31 @@ use crate::app::Action;
 use crate::fmt;
 use crate::list::status_text;
 use crate::theme;
+use crate::widgets::binder::{self, Control, Field, Info, Save};
 use crate::widgets::controls::{self, Kind};
 use crate::widgets::form;
-use crate::widgets::menu::{self, Lead};
 
 pub(super) const KEY: &str = "properties";
 
 #[derive(Debug)]
 pub struct Properties {
     pub id: ItemId,
-    pub url: String,
-    pub referer: String,
-    pub description: String,
-    pub category: Option<String>,
-    pub checksum: String,
+    draft: Draft,
     pub error: Option<String>,
     pub busy: bool,
+}
+
+/// What can be changed, as edited so far; saved on Save.
+#[derive(Debug, Clone, Default)]
+struct Draft {
+    url: String,
+    referer: String,
+    description: String,
+    category: Option<String>,
+    checksum: String,
+    /// Read each frame: the category names, and the checksum's "i" text.
+    categories: Vec<String>,
+    sum_info: &'static str,
 }
 
 /// The stored checksum as hex, as the field shows it.
@@ -41,86 +50,69 @@ impl Properties {
     pub fn new(it: &ItemView) -> Self {
         Self {
             id: it.id,
-            url: it.url.clone(),
-            referer: it.referer.clone().unwrap_or_default(),
-            description: it.description.clone().unwrap_or_default(),
-            category: it.category.clone(),
-            checksum: checksum_of(it).to_string(),
+            draft: Draft {
+                url: it.url.clone(),
+                referer: it.referer.clone().unwrap_or_default(),
+                description: it.description.clone().unwrap_or_default(),
+                category: it.category.clone(),
+                checksum: checksum_of(it).to_string(),
+                ..Draft::default()
+            },
             error: None,
             busy: false,
         }
     }
 
-    /// The fields that can be changed.
-    fn fields(&mut self, ui: &mut Ui, it: &ItemView, sh: &Shared) {
-        controls::field_row(
-            ui,
-            "Address",
-            egui::Id::new("pr-url"),
-            &mut self.url,
-            "https://...",
-        );
-        controls::field_row(
-            ui,
-            "Referer",
-            egui::Id::new("pr-ref"),
-            &mut self.referer,
-            "optional",
-        );
-        controls::field_row(
-            ui,
-            "Description",
-            egui::Id::new("pr-desc"),
-            &mut self.description,
-            "optional",
-        );
-        let info = it
-            .checksum_source
-            .filter(|_| self.checksum.trim().eq_ignore_ascii_case(checksum_of(it)))
-            .map_or(form::CHECKSUM_INFO, form::server_checksum_info);
-        form::field_info_row(
-            ui,
-            "Checksum",
-            egui::Id::new("pr-sum"),
-            &mut self.checksum,
-            "optional",
-            info,
-        );
-        controls::row(ui, "Category", |ui| {
-            let cur = self.category.clone().unwrap_or_else(|| "None".into());
-            controls::dropdown(ui, "Category", &cur, 220.0, |ui| {
-                if menu::item(ui, Lead::Radio(self.category.is_none()), "None", None, true)
-                    .clicked()
-                {
-                    self.category = None;
-                }
-                menu::separator(ui);
-                for c in &sh.store.categories {
-                    let on = self.category.as_ref() == Some(&c.name);
-                    if menu::item(ui, Lead::Radio(on), &c.name, None, true).clicked() {
-                        self.category = Some(c.name.clone());
-                    }
-                }
-            });
-        });
-    }
-
     /// What differs from the download as stored.
     fn patch(&self, it: &ItemView) -> ItemPatch {
+        let d = &self.draft;
         let opt = |new: &str, old: Option<&str>| {
             let new = new.trim();
             (new != old.unwrap_or_default()).then(|| new.to_string())
         };
         ItemPatch {
-            url: opt(&self.url, Some(&it.url)),
-            referer: opt(&self.referer, it.referer.as_deref()),
-            description: opt(&self.description, it.description.as_deref()),
-            category: (self.category != it.category)
-                .then(|| self.category.clone().unwrap_or_default()),
-            checksum: (!self.checksum.trim().eq_ignore_ascii_case(checksum_of(it)))
-                .then(|| self.checksum.trim().to_string()),
+            url: opt(&d.url, Some(&it.url)),
+            referer: opt(&d.referer, it.referer.as_deref()),
+            description: opt(&d.description, it.description.as_deref()),
+            category: (d.category != it.category).then(|| d.category.clone().unwrap_or_default()),
+            checksum: (!d.checksum.trim().eq_ignore_ascii_case(checksum_of(it)))
+                .then(|| d.checksum.trim().to_string()),
         }
     }
+}
+
+/// The fields that can be changed.
+fn fields() -> Vec<Field<Draft>> {
+    type F = Field<Draft>;
+    vec![
+        F::text("Address", |d| &mut d.url, "https://..."),
+        F::text("Referer", |d| &mut d.referer, "optional"),
+        F::text("Description", |d| &mut d.description, "optional"),
+        F::text("Checksum", |d| &mut d.checksum, "optional").info_of(|d| d.sum_info.to_string()),
+        F {
+            label: "Category",
+            info: Info::None,
+            when: None,
+            control: Control::Choice {
+                menu: "Category",
+                width: 220.0,
+                names: |d| {
+                    std::iter::once("None".to_string())
+                        .chain(d.categories.iter().cloned())
+                        .collect()
+                },
+                picked: |d| match &d.category {
+                    None => Some(0),
+                    Some(c) => d.categories.iter().position(|n| n == c).map(|i| i + 1),
+                },
+                shown: |d| d.category.clone().unwrap_or_else(|| "None".into()),
+                pick: |d, i| {
+                    d.category = i.checked_sub(1).and_then(|i| d.categories.get(i).cloned());
+                },
+                split: Some(1),
+            },
+        },
+    ]
 }
 
 impl Window for Properties {
@@ -144,7 +136,13 @@ impl Window for Properties {
         controls::fact(ui, "File name", &it.name);
         controls::fact(ui, "Saved in", &folder_of(it));
         ui.add_space(theme::SP1);
-        self.fields(ui, it, sh);
+        let d = &mut self.draft;
+        d.categories = sh.store.categories.iter().map(|c| c.name.clone()).collect();
+        d.sum_info = it
+            .checksum_source
+            .filter(|_| d.checksum.trim().eq_ignore_ascii_case(checksum_of(it)))
+            .map_or(form::CHECKSUM_INFO, form::server_checksum_info);
+        binder::draw(ui, "pr", Save::OnOk, &fields(), d);
         ui.add_space(theme::SP2);
         facts(ui, it, sh);
         if let Some(e) = &self.error {

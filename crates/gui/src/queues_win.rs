@@ -9,7 +9,7 @@ use egui::{Align, Key, Layout, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use jiff::civil::{Date, Time};
 use rdm_ipc::api::{ApiError, QueueReq, Reply, Request};
-use rdm_ipc::api::{ItemId, QueueId, QueueKind, QueuePatch, QueueView, WhenDone};
+use rdm_ipc::api::{ItemId, QueueId, QueueKind, QueuePatch, QueueView};
 use rdm_model::actions::when_done_of;
 use rdm_model::queue_display_name;
 use rdm_model::schedule::{Days, Schedule};
@@ -23,6 +23,7 @@ use crate::fmt;
 use crate::list::{galley, status_text};
 use crate::store::Holder;
 use crate::theme;
+use crate::widgets::binder::{self, Field, Save};
 use crate::widgets::controls::{self, Kind};
 use crate::widgets::form;
 
@@ -39,9 +40,6 @@ pub struct QueuesWin {
     /// 0 = Schedule, 1 = Files, 2 = Settings.
     pub tab: usize,
     pub file_sel: Option<ItemId>,
-    /// Name field (custom queues), for the queue it was filled from.
-    name: String,
-    name_for: Option<QueueId>,
     /// "Once on" date field, for the queue it was filled from.
     date: String,
     date_for: Option<QueueId>,
@@ -501,113 +499,28 @@ impl QueuesWin {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn settings_page(&mut self, ui: &mut Ui, q: &QueueView, sh: &Shared, acts: &mut Vec<Act>) {
-        let pal = theme::palette(ui.ctx());
         ui.spacing_mut().item_spacing.y = theme::SP2;
-        let mut rename: Option<String> = None;
-        if q.builtin {
-            controls::fact(ui, "Name", queue_display_name(&q.name));
-        } else {
-            if self.name_for != Some(q.id) {
-                self.name_for = Some(q.id);
-                self.name.clone_from(&q.name);
-            }
-            let r = controls::field_row(
-                ui,
-                "Name",
-                egui::Id::new(("q-name", q.id)),
-                &mut self.name,
-                "queue name",
-            );
-            if self.focus_name {
-                self.focus_name = false;
-                r.request_focus();
-            }
-            let enter = r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if (r.lost_focus() || enter)
-                && self.name.trim() != q.name
-                && !self.name.trim().is_empty()
-            {
-                rename = Some(self.name.trim().to_string());
-            }
+        let before = QueueForm::of(q, sh);
+        let mut d = before.clone();
+        binder::draw(ui, q.id, Save::AtOnce, &queue_fields(q.builtin), &mut d);
+        if self.focus_name {
+            self.focus_name = false;
+            ui.memory_mut(|m| m.request_focus(binder::id(q.id, "Name")));
         }
-        controls::fact(
-            ui,
-            "Kind",
-            if q.kind == QueueKind::Sync {
-                "Sync queue (checks finished files for updates)"
-            } else {
-                "Download queue"
-            },
-        );
-        ui.add_space(theme::SP2);
-        let mut par = q.max_parallel;
-        let mut par_changed = false;
-        controls::row(ui, "At once", |ui| {
-            par_changed = form::spin(
-                ui,
-                egui::Id::new(("q-par", q.id)),
-                &mut par,
-                1..=16,
-                false,
-                true,
-            );
-            ui.label(RichText::new("downloads at the same time").color(pal.text2));
-        });
-        ui.add_space(theme::SP2);
-        let mut capped = q.retry_cap.is_some();
-        let mut cap = q.retry_cap.unwrap_or(5);
-        let mut cap_changed = false;
-        form::line(ui, |ui| {
-            if controls::checkbox(ui, &mut capped, "Give up on a file after").changed() {
-                cap_changed = true;
-            }
-            if form::spin(
-                ui,
-                egui::Id::new(("q-cap", q.id)),
-                &mut cap,
-                1..=99,
-                false,
-                capped,
-            ) {
-                cap_changed = true;
-            }
-            ui.label(RichText::new("failed tries").color(pal.text2));
-            form::info(
-                ui,
-                "rdm stops trying a file after it fails this many times. If this is \
-                 off, rdm keeps trying: the file moves to the end of the queue and is \
-                 tried again later.",
-            );
-        });
-        ui.add_space(theme::SP2);
-        let finish = when_done_of(&q.actions);
-        let mut new_finish: Option<Option<WhenDone>> = None;
-        let shown = fmt::WHEN_DONE_CHOICES
-            .iter()
-            .find(|(a, _)| *a == finish)
-            .map_or("Do nothing", |(_, l)| *l);
-        let tip = when_done_tip(sh.store.armed(), Holder::Queue(q.id));
-        controls::row(ui, "When done", |ui| {
-            controls::dropdown(ui, "When the queue finishes", shown, 280.0, |ui| {
-                for (a, label) in fmt::WHEN_DONE_CHOICES {
-                    if crate::widgets::menu::item(
-                        ui,
-                        crate::widgets::menu::Lead::Radio(finish == a),
-                        label,
-                        None,
-                        true,
-                    )
-                    .clicked()
-                        && finish != a
-                    {
-                        new_finish = Some(a);
-                    }
-                }
-            });
-            form::info(ui, &tip);
-        });
+        let patch = QueuePatch {
+            name: (d.name != before.name).then(|| d.name.clone()),
+            max_parallel: (d.max_parallel != before.max_parallel).then_some(d.max_parallel),
+            retry_cap: (d.retry_cap != before.retry_cap).then_some(d.retry_cap),
+            ..QueuePatch::default()
+        };
+        if patch != QueuePatch::default() {
+            acts.push(Act::PatchQueue(q.id, patch));
+        }
+        if d.finish != before.finish {
+            let a = fmt::WHEN_DONE_CHOICES[d.finish].0;
+            acts.push(Act::Do(Action::SetWhenDone(Holder::Queue(q.id), a)));
+        }
 
         let mut delete = false;
         if !q.builtin {
@@ -632,44 +545,101 @@ impl QueuesWin {
                 self.confirm_delete = true;
             }
         }
-        if let Some(name) = rename {
-            acts.push(Act::Send(
-                QueueReq::Update {
-                    id: q.id,
-                    patch: QueuePatch {
-                        name: Some(name),
-                        ..QueuePatch::default()
-                    },
-                }
-                .into(),
-            ));
-        }
-        if par_changed {
-            acts.push(Act::PatchQueue(
-                q.id,
-                QueuePatch {
-                    max_parallel: Some(par),
-                    ..QueuePatch::default()
-                },
-            ));
-        }
-        if cap_changed {
-            acts.push(Act::PatchQueue(
-                q.id,
-                QueuePatch {
-                    retry_cap: Some(capped.then_some(cap)),
-                    ..QueuePatch::default()
-                },
-            ));
-        }
-        if let Some(a) = new_finish {
-            acts.push(Act::Do(Action::SetWhenDone(Holder::Queue(q.id), a)));
-        }
         if delete {
             self.confirm_delete = false;
             acts.push(Act::Send(QueueReq::Delete { id: q.id }.into()));
         }
     }
+}
+
+/// What the Settings page of a queue shows and edits.
+#[derive(Debug, Clone)]
+struct QueueForm {
+    name: String,
+    sync: bool,
+    max_parallel: u32,
+    retry_cap: Option<u32>,
+    /// Index in [`fmt::WHEN_DONE_CHOICES`].
+    finish: usize,
+    /// The "i" of When done: it says what is set elsewhere.
+    tip: String,
+}
+
+impl QueueForm {
+    fn of(q: &QueueView, sh: &Shared) -> Self {
+        let finish = when_done_of(&q.actions);
+        Self {
+            name: q.name.clone(),
+            sync: q.kind == QueueKind::Sync,
+            max_parallel: q.max_parallel,
+            retry_cap: q.retry_cap,
+            finish: fmt::WHEN_DONE_CHOICES
+                .iter()
+                .position(|(a, _)| *a == finish)
+                .unwrap_or(0),
+            tip: when_done_tip(sh.store.armed(), Holder::Queue(q.id)),
+        }
+    }
+}
+
+fn queue_fields(builtin: bool) -> Vec<Field<QueueForm>> {
+    type F = Field<QueueForm>;
+    let name = if builtin {
+        F::fact("Name", |f| queue_display_name(&f.name).to_string())
+    } else {
+        F::text("Name", |f| &mut f.name, "queue name").required()
+    };
+    vec![
+        name,
+        F::fact("Kind", |f| {
+            if f.sync {
+                "Sync queue (checks finished files for updates)"
+            } else {
+                "Download queue"
+            }
+            .to_string()
+        }),
+        F::space(theme::SP2),
+        F::number(
+            "At once",
+            |f| &mut f.max_parallel,
+            1..=16,
+            "downloads at the same time",
+        ),
+        F::space(theme::SP2),
+        F::optional(
+            "Give up on a file after",
+            |f| &mut f.retry_cap,
+            5,
+            1..=99,
+            "failed tries",
+        )
+        .info(
+            "rdm stops trying a file after it fails this many times. If this is \
+             off, rdm keeps trying: the file moves to the end of the queue and is \
+             tried again later.",
+        ),
+        F::space(theme::SP2),
+        F {
+            label: "When done",
+            info: binder::Info::Of(|f| f.tip.clone()),
+            when: None,
+            control: binder::Control::Choice {
+                menu: "When the queue finishes",
+                width: 280.0,
+                names: |_| {
+                    fmt::WHEN_DONE_CHOICES
+                        .iter()
+                        .map(|(_, l)| (*l).to_string())
+                        .collect()
+                },
+                picked: |f| Some(f.finish),
+                shown: |f| fmt::WHEN_DONE_CHOICES[f.finish].1.to_string(),
+                pick: |f, i| f.finish = i,
+                split: None,
+            },
+        },
+    ]
 }
 
 impl Window for QueuesWin {

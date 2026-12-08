@@ -485,6 +485,9 @@ impl RdmApp {
     /// Change a queue now in the store (so the form shows it) and tell the host.
     fn patch_queue(&mut self, from: From, id: QueueId, patch: QueuePatch) {
         if let Some(q) = self.store.queues.iter_mut().find(|q| q.id == id) {
+            if let Some(n) = &patch.name {
+                q.name.clone_from(n);
+            }
             if let Some(n) = patch.max_parallel {
                 q.max_parallel = n;
             }

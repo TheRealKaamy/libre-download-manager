@@ -1095,6 +1095,50 @@ fn queue_files_reorder_and_settings_change() {
 }
 
 #[test]
+fn a_queue_name_is_saved_on_enter_and_never_empty() {
+    let (mut h, f) = harness(queue_snapshot());
+    h.get_by_label("Scheduler").click();
+    h.run();
+    h.get_by_label("nightly").click();
+    h.run();
+    h.get_by_label("Settings").click();
+    h.run();
+    let names = |f: &Fake| -> Vec<String> {
+        f.sent()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Queues(QueueReq::Update {
+                    id: QueueId(7),
+                    patch,
+                }) => patch.name,
+                _ => None,
+            })
+            .collect()
+    };
+    let field = egui::accesskit::Role::TextInput;
+    h.get_by_role_and_label(field, "Name").click();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.get_by_role_and_label(field, "Name").type_text("late");
+    h.run();
+    assert!(names(&f).is_empty(), "nothing is saved while typing");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(names(&f), ["late"]);
+
+    h.get_by_role_and_label(field, "Name").click();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.key_press(Key::Backspace);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(names(&f), ["late"], "an empty name is not saved");
+}
+
+#[test]
 fn custom_queues_can_be_deleted_after_confirming() {
     let (mut h, f) = harness(queue_snapshot());
     h.get_by_label("Scheduler").click();

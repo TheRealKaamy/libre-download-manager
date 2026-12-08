@@ -189,6 +189,14 @@ returns what should happen instead (send a request, close, open another window,
 change a setting), and the app does it after drawing. Each request remembers
 which window sent it, so the answer goes back to that window's `on_reply`.
 
+Forms are lists of fields (`widgets/binder.rs`): each field names its label,
+its control and the part of a draft value it edits, and one function draws the
+list. Options edits a copy of `Settings`, a queue's Settings page a small
+draft of the queue, Properties a draft of the download. There is one rule for
+when changes are saved. Windows for settings and queues save each change at
+once (a text field when you leave it or press Enter). Dialogs that create or
+change a download save nothing until OK.
+
 `just renders` draws the screens into PNG files without opening a window. This
 is how we check GUI changes.
 

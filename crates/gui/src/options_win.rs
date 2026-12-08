@@ -8,11 +8,10 @@ use std::sync::mpsc;
 use egui::{Key, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 use rdm_ipc::api::{ApiError, AppReq, NoticeLevel, Reply, Request};
-use rdm_ipc::api::{
-    BROWSER_TYPES_DEFAULT, BrowserSetup, BrowserView, CategoryView, GlobalLimit, Quota, Settings,
-    SettingsPatch,
-};
 use rdm_ipc::api::{BrowserReq, QueueReq, SettingsReq};
+use rdm_ipc::api::{
+    BrowserSetup, BrowserView, CategoryView, GlobalLimit, Quota, Settings, SettingsPatch,
+};
 use rdm_model::num;
 use rdm_model::settings::MAX_PARALLEL;
 
@@ -22,6 +21,7 @@ use crate::win::{Act, Shared, Spec, Window, failed};
 
 pub(crate) const KEY: &str = "options";
 use crate::theme;
+use crate::widgets::binder::{self, Field, Save};
 use crate::widgets::controls::{self, Kind};
 use crate::widgets::form;
 use crate::widgets::menu::{self, Lead};
@@ -51,8 +51,6 @@ enum PickFor {
 #[derive(Debug)]
 pub struct OptionsWin {
     pub page: usize,
-    pub max_total: u32,
-    pub max_conns: u32,
     pub default_dir: String,
     pub quota_on: bool,
     /// Amount in `quota_unit`s.
@@ -60,10 +58,6 @@ pub struct OptionsWin {
     /// 0 = MB, 1 = GB.
     pub quota_unit: usize,
     pub quota_hours: u32,
-    pub keep_awake: bool,
-    pub clipboard: bool,
-    /// Look for a checksum file next to each download (off by default).
-    pub checksum_files: bool,
     /// Start rdm when the user signs in; `None` until the host answers, or when
     /// this system can't.
     pub autostart: Option<bool>,
@@ -74,10 +68,6 @@ pub struct OptionsWin {
     pub speed_hours: bool,
     pub speed_from: (u32, u32),
     pub speed_to: (u32, u32),
-    /// Take downloads from the browser.
-    pub capture: bool,
-    pub capture_types: String,
-    pub skip_sites: String,
     /// Browsers rdm can set up (`browser.list`); empty until the host answers.
     pub browsers: Vec<BrowserView>,
     /// The browser being set up now.
@@ -96,16 +86,11 @@ impl OptionsWin {
     pub fn new(default_dir: String, cats: &[CategoryView]) -> Self {
         Self {
             page: 0,
-            max_total: 4,
-            max_conns: 16,
             default_dir,
             quota_on: false,
             quota_amount: 1,
             quota_unit: 1,
             quota_hours: 24,
-            keep_awake: true,
-            clipboard: true,
-            checksum_files: false,
             autostart: None,
             speed_on: false,
             speed_amount: 1,
@@ -113,12 +98,6 @@ impl OptionsWin {
             speed_hours: false,
             speed_from: (8, 0),
             speed_to: (23, 0),
-            capture: true,
-            capture_types: BROWSER_TYPES_DEFAULT
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" "),
-            skip_sites: String::new(),
             browsers: Vec::new(),
             setting_up: None,
             setup: None,
@@ -131,14 +110,6 @@ impl OptionsWin {
 
     /// Show the stored settings.
     pub fn load(&mut self, s: &Settings) {
-        self.max_total = s.max_total.clamp(1, MAX_PARALLEL);
-        self.max_conns = s.max_connections.clamp(1, MAX_PARALLEL);
-        self.clipboard = s.clipboard_watch;
-        self.keep_awake = s.keep_awake;
-        self.checksum_files = s.checksum_files;
-        self.capture = s.browser_capture;
-        self.capture_types.clone_from(&s.browser_types);
-        self.skip_sites.clone_from(&s.browser_skip_sites);
         self.load_speed(&s.global_limit);
         self.load_quota(s.quota.as_ref());
     }
@@ -309,7 +280,6 @@ impl OptionsWin {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
     fn downloads_page(
         &mut self,
         ui: &mut Ui,
@@ -318,7 +288,6 @@ impl OptionsWin {
         sh: &Shared,
         acts: &mut Vec<Act>,
     ) {
-        let pal = theme::palette(ui.ctx());
         let mut apply_dir = false;
         if let Some((PickFor::Default, d)) = picked.take_if(|p| p.0 == PickFor::Default) {
             self.default_dir = d;
@@ -347,156 +316,10 @@ impl OptionsWin {
             ));
         }
         ui.add_space(theme::SP2);
-        let mut n = self.max_conns;
-        let conns = controls::row(ui, "Connections", |ui| {
-            let c = form::spin(ui, egui::Id::new("opt-conns"), &mut n, 1..=32, false, true);
-            ui.label(RichText::new("per download, at most").color(pal.text2));
-            form::info(
-                ui,
-                "rdm splits each file into parts and downloads the parts at the same \
-                 time. More parts is usually faster. If a server allows fewer, rdm uses \
-                 fewer.",
-            );
-            c
-        });
-        if conns {
-            self.max_conns = n;
-        }
-        ui.add_space(theme::SP2);
-        let mut total = self.max_total;
-        let total_changed = controls::row(ui, "At once", |ui| {
-            let c = form::spin(
-                ui,
-                egui::Id::new("opt-total"),
-                &mut total,
-                1..=32,
-                false,
-                true,
-            );
-            ui.label(RichText::new("downloads in total, all queues together").color(pal.text2));
-            c
-        });
-
-        if total_changed {
-            self.max_total = total;
-        }
-        ui.add_space(theme::SP2);
-        let awake_changed = ui
-            .horizontal(|ui| {
-                let c = controls::checkbox(
-                    ui,
-                    &mut self.keep_awake,
-                    "Keep the computer from sleeping while downloading",
-                )
-                .changed();
-                form::info(
-                    ui,
-                    "Your computer won't go to sleep by itself while something is \
-                     downloading. The screen can still turn off.",
-                );
-                c
-            })
-            .inner;
-        let keep_awake = self.keep_awake;
-        let clip_changed = ui
-            .horizontal(|ui| {
-                let c =
-                    controls::checkbox(ui, &mut self.clipboard, "Offer to download links I copy")
-                        .changed();
-                form::info(
-                    ui,
-                    "When you copy a link to a file, like a .zip or .mp4, rdm asks if \
-                     you want to download it. If you copy many links at once, rdm shows \
-                     them in a list so you can pick.",
-                );
-                c
-            })
-            .inner;
-        let clipboard = self.clipboard;
-        let sums_changed = ui
-            .horizontal(|ui| {
-                let c = controls::checkbox(
-                    ui,
-                    &mut self.checksum_files,
-                    "Look for a checksum file next to each download",
-                )
-                .changed();
-                form::info(
-                    ui,
-                    "Many sites put a small file with the checksum next to a download, \
-                     like file.iso.sha256 or SHA256SUMS. When the server doesn't send a \
-                     checksum itself, rdm looks for such a file and uses it to check \
-                     that the download is complete and not damaged.\n\n\
-                     This makes a few small extra requests for each download.",
-                );
-                c
-            })
-            .inner;
-        let checksum_files = self.checksum_files;
         let dir = self.default_dir.trim().to_string();
-        ui.add_space(theme::SP3);
-        form::group(ui, "Windows");
-        let mut flow = sh.flow();
-        let mut p = SettingsPatch::default();
-        if ui
-            .horizontal(|ui| {
-                let c = controls::checkbox(
-                    ui,
-                    &mut flow.file_info,
-                    "Ask where to save before downloading",
-                )
-                .changed();
-                form::info(
-                    ui,
-                    "Before a download starts, rdm shows a window where you can change \
-                     the name and the folder. If this is off, downloads start at once \
-                     and go to the usual folder.",
-                );
-                c
-            })
-            .inner
-        {
-            p.show_file_info = Some(flow.file_info);
-        }
-        if controls::checkbox(
-            ui,
-            &mut flow.progress,
-            "Open the download window when a download starts",
-        )
-        .changed()
-        {
-            p.show_progress = Some(flow.progress);
-        }
-        if ui
-            .horizontal(|ui| {
-                let c = controls::checkbox(
-                    ui,
-                    &mut flow.complete,
-                    "Show a window when a download finishes",
-                )
-                .changed();
-                form::info(ui, "Downloads that run in a queue don't show this window.");
-                c
-            })
-            .inner
-        {
-            p.show_complete = Some(flow.complete);
-        }
-        if conns {
-            p.max_connections = Some(n);
-        }
-        if total_changed {
-            p.max_total = Some(total);
-        }
-        if awake_changed {
-            p.keep_awake = Some(keep_awake);
-        }
-        if sums_changed {
-            p.checksum_files = Some(checksum_files);
-        }
-        if clip_changed {
-            p.clipboard_watch = Some(clipboard);
-        }
+        let mut d = sh.store.settings.clone();
+        binder::draw(ui, "opt", Save::AtOnce, &download_fields(), &mut d);
+        let mut p = sh.store.settings.changes(&d);
         if apply_dir {
             let cur = sh.store.info.as_ref().map(|i| i.default_dir.clone());
             if !dir.is_empty() && cur.as_deref() != Some(dir.as_str()) {
@@ -590,57 +413,11 @@ impl OptionsWin {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "split in pass 4 (GUI components)")]
-    fn browsers_page(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+    fn browsers_page(&mut self, ui: &mut Ui, sh: &Shared, acts: &mut Vec<Act>) {
         let pal = theme::palette(ui.ctx());
-        let mut save = SettingsPatch::default();
-        let capture_changed = ui
-            .horizontal(|ui| {
-                let c =
-                    controls::checkbox(ui, &mut self.capture, "Take downloads from the browser")
-                        .changed();
-                form::info(
-                    ui,
-                    "When you download one of these file types in your browser, rdm \
-                     downloads it instead of the browser.\n\n\
-                     For any other link, right-click it in the browser and choose \
-                     \"Download with rdm\".",
-                );
-                c
-            })
-            .inner;
-        if capture_changed {
-            save.browser_capture = Some(self.capture);
-        }
-        let on = self.capture;
-        let types = text_row(
-            ui,
-            "File types",
-            egui::Id::new("opt-br-types"),
-            &mut self.capture_types,
-            on,
-            "The file types rdm takes from the browser: the ending of the file \
-             name, with spaces between them. Example: zip exe mp4",
-        );
-        if types {
-            let t = self.capture_types.trim().to_string();
-            save.browser_types = Some(t);
-        }
-        let sites = text_row(
-            ui,
-            "Skip sites",
-            egui::Id::new("opt-br-sites"),
-            &mut self.skip_sites,
-            on,
-            "Downloads from these sites stay in the browser. Put spaces between the \
-             sites.\n\n\
-             Use * for any part of a name: *.example.com means every site that ends \
-             in .example.com.",
-        );
-        if sites {
-            let t = self.skip_sites.trim().to_string();
-            save.browser_skip_sites = Some(t);
-        }
+        let mut d = sh.store.settings.clone();
+        binder::draw(ui, "opt-br", Save::AtOnce, &browser_fields(), &mut d);
+        let save = sh.store.settings.changes(&d);
 
         ui.add_space(theme::SP3);
         ui.horizontal(|ui| {
@@ -891,7 +668,7 @@ impl Window for OptionsWin {
                             2 => self.save_to_page(ui, &repaint, &mut picked, sh, &mut acts),
                             LIMITS_PAGE => self.limits_page(ui, &mut acts),
                             ABOUT_PAGE => self.about_page(ui, sh, &mut acts),
-                            _ => self.browsers_page(ui, &mut acts),
+                            _ => self.browsers_page(ui, sh, &mut acts),
                         }
                     });
             });
@@ -946,27 +723,100 @@ impl Window for OptionsWin {
 
 /// A text field with a caption and an info icon; true when it should be saved
 /// (focus left it, or Enter).
-fn text_row(
-    ui: &mut Ui,
-    label: &str,
-    id: egui::Id,
-    text: &mut String,
-    on: bool,
-    info: &str,
-) -> bool {
-    controls::row(ui, label, |ui| {
-        let w = (ui.available_width() - theme::ICON_SM - theme::SP3).max(120.0);
-        let r = ui
-            .add_enabled_ui(on, |ui| {
-                ui.allocate_ui(vec2(w, theme::CONTROL_H + 4.0), |ui| {
-                    controls::field(ui, id, text, "")
-                })
-                .inner
-            })
-            .inner;
-        form::info(ui, info);
-        r.lost_focus() || (r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-    })
+/// The Downloads page after the folder.
+fn download_fields() -> Vec<Field<Settings>> {
+    type F = Field<Settings>;
+    vec![
+        F::number(
+            "Connections",
+            |s| &mut s.max_connections,
+            1..=MAX_PARALLEL,
+            "per download, at most",
+        )
+        .info(
+            "rdm splits each file into parts and downloads the parts at the same \
+             time. More parts is usually faster. If a server allows fewer, rdm uses \
+             fewer.",
+        ),
+        F::space(theme::SP2),
+        F::number(
+            "At once",
+            |s| &mut s.max_total,
+            1..=MAX_PARALLEL,
+            "downloads in total, all queues together",
+        ),
+        F::space(theme::SP2),
+        F::check("Keep the computer from sleeping while downloading", |s| {
+            &mut s.keep_awake
+        })
+        .info(
+            "Your computer won't go to sleep by itself while something is \
+             downloading. The screen can still turn off.",
+        ),
+        F::check("Offer to download links I copy", |s| &mut s.clipboard_watch).info(
+            "When you copy a link to a file, like a .zip or .mp4, rdm asks if \
+             you want to download it. If you copy many links at once, rdm shows \
+             them in a list so you can pick.",
+        ),
+        F::check("Look for a checksum file next to each download", |s| {
+            &mut s.checksum_files
+        })
+        .info(
+            "Many sites put a small file with the checksum next to a download, \
+             like file.iso.sha256 or SHA256SUMS. When the server doesn't send a \
+             checksum itself, rdm looks for such a file and uses it to check \
+             that the download is complete and not damaged.\n\n\
+             This makes a few small extra requests for each download.",
+        ),
+        F::space(theme::SP3),
+        F::group("Windows"),
+        F::check("Ask where to save before downloading", |s| {
+            &mut s.show_file_info
+        })
+        .info(
+            "Before a download starts, rdm shows a window where you can change \
+             the name and the folder. If this is off, downloads start at once \
+             and go to the usual folder.",
+        ),
+        F::check("Open the download window when a download starts", |s| {
+            &mut s.show_progress
+        }),
+        F::check("Show a window when a download finishes", |s| {
+            &mut s.show_complete
+        })
+        .info("Downloads that run in a queue don't show this window."),
+    ]
+}
+
+/// The Browsers page above the list of browsers.
+fn browser_fields() -> Vec<Field<Settings>> {
+    type F = Field<Settings>;
+    let capturing = |s: &Settings| s.browser_capture;
+    vec![
+        F::check("Take downloads from the browser", |s| {
+            &mut s.browser_capture
+        })
+        .info(
+            "When you download one of these file types in your browser, rdm \
+             downloads it instead of the browser.\n\n\
+             For any other link, right-click it in the browser and choose \
+             \"Download with rdm\".",
+        ),
+        F::text("File types", |s| &mut s.browser_types, "")
+            .when(capturing)
+            .info(
+                "The file types rdm takes from the browser: the ending of the file \
+                 name, with spaces between them. Example: zip exe mp4",
+            ),
+        F::text("Skip sites", |s| &mut s.browser_skip_sites, "")
+            .when(capturing)
+            .info(
+                "Downloads from these sites stay in the browser. Put spaces between the \
+                 sites.\n\n\
+                 Use * for any part of a name: *.example.com means every site that ends \
+                 in .example.com.",
+            ),
+    ]
 }
 
 /// What to do in the browser after Set up; returns text to copy when a Copy

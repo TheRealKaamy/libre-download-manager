@@ -1,5 +1,6 @@
 //! Reusable painted widgets.
 
+pub mod binder;
 pub mod controls;
 pub mod diskmap;
 pub mod form;
