@@ -427,10 +427,18 @@ pub struct QueuePatch {
     #[serde(default)]
     pub max_parallel: Option<u32>,
     /// `Some(None)` clears the cap.
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "rdm_model::patch::present"
+    )]
     pub retry_cap: Option<Option<u32>>,
     /// `Some(None)` clears the schedule.
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "rdm_model::patch::present"
+    )]
     pub schedule: Option<Option<Schedule>>,
     #[serde(default)]
     pub actions: Option<Vec<CompletionAction>>,
@@ -928,6 +936,33 @@ mod tests {
         );
         assert_eq!(split_args(r#"a "" b"#), ["a", "", "b"]);
         assert_eq!(split_args("   "), [] as [std::string::String; 0]);
+    }
+
+    /// "Clear it" (`Some(None)`) must not turn into "leave it alone" on the
+    /// way through JSON.
+    #[test]
+    fn patches_keep_clear_apart_from_unchanged() {
+        fn round<T: Serialize + serde::de::DeserializeOwned>(v: &T) -> T {
+            serde_json::from_str(&serde_json::to_string(v).unwrap()).unwrap()
+        }
+        let clear = QueuePatch {
+            retry_cap: Some(None),
+            schedule: Some(None),
+            ..QueuePatch::default()
+        };
+        assert_eq!(round(&clear), clear);
+        assert_eq!(round(&QueuePatch::default()), QueuePatch::default());
+        let set = QueuePatch {
+            retry_cap: Some(Some(3)),
+            ..QueuePatch::default()
+        };
+        assert_eq!(round(&set), set);
+        let clear = SettingsPatch {
+            quota: Some(None),
+            ..SettingsPatch::default()
+        };
+        assert_eq!(round(&clear), clear);
+        assert!(round(&SettingsPatch::default()).is_empty());
     }
 
     #[test]

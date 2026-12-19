@@ -105,7 +105,10 @@ macro_rules! settings {
         #[serde(default)]
         pub struct SettingsPatch {
             $(
-                #[serde(skip_serializing_if = "Option::is_none")]
+                #[serde(
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::patch::present"
+                )]
                 pub $field: Option<$ty>,
             )*
         }

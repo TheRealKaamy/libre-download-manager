@@ -12,6 +12,7 @@ pub mod actions;
 pub mod ids;
 pub mod kinds;
 pub mod num;
+pub mod patch;
 #[cfg(feature = "schedule")]
 pub mod schedule;
 #[cfg(feature = "settings")]
