@@ -5591,6 +5591,7 @@ dependencies = [
  "anyhow",
  "png",
  "rdm-core",
+ "rdm-ipc",
  "rdm-model",
  "rdm-platform",
  "rdm-testsrv",

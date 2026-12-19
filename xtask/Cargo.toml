@@ -11,6 +11,8 @@ rdm-model.workspace = true
 anyhow.workspace = true
 png.workspace = true
 rdm-core.workspace = true
+# The harnesses reach the app over its socket (start, wait, quit).
+rdm-ipc = { workspace = true, features = ["client"] }
 rdm-platform.workspace = true
 rdm-testsrv.workspace = true
 serde_json.workspace = true

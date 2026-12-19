@@ -539,9 +539,3 @@ struct Opened {
     addrs: Vec<SocketAddr>,
     latency: f64,
 }
-
-/// A stable key for CLI downloads: destination directory + URL (+ explicit name).
-pub fn cli_key(dest_dir: &Path, url: &Url, file_name: Option<&str>) -> String {
-    let dir = std::fs::canonicalize(dest_dir).unwrap_or_else(|_| dest_dir.to_path_buf());
-    format!("cli|{}|{}|{}", dir.display(), url, file_name.unwrap_or(""))
-}

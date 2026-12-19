@@ -1,12 +1,15 @@
 //! `cargo xtask <command>`: project automation.
 //!
-//! - `crash`: kills downloads at random points, resumes them, compares the files
+//! - `crash`: kills the app at random points while it downloads, resumes,
+//!   compares the files
 //! - `bench`: speed benchmark against curl and aria2c, on loopback
 //! - `icons`: app icon files for packaging (`packaging/icons/`)
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
+
+mod apps;
 
 use std::fmt::Write as _;
 use std::io::Read;
@@ -192,28 +195,6 @@ fn workspace_root() -> PathBuf {
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
-/// Build rdm-cli and return the binary path.
-fn build_cli(release: bool) -> anyhow::Result<PathBuf> {
-    let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    c.current_dir(workspace_root())
-        .args(["build", "-q", "-p", "rdm-cli"]);
-    if release {
-        c.arg("--release");
-    }
-    if !c.status()?.success() {
-        bail!("building rdm-cli failed");
-    }
-    let exe = if cfg!(windows) {
-        "rdm-cli.exe"
-    } else {
-        "rdm-cli"
-    };
-    Ok(workspace_root()
-        .join("target")
-        .join(if release { "release" } else { "debug" })
-        .join(exe))
-}
-
 fn sha256_file(p: &Path) -> anyhow::Result<[u8; 32]> {
     let mut f = std::fs::File::open(p).with_context(|| format!("open {}", p.display()))?;
     let mut h = Sha256::new();
@@ -249,9 +230,10 @@ impl Rng {
 async fn crash(args: &[String]) -> anyhow::Result<()> {
     if flag(args, "--help") {
         eprintln!(
-            "cargo xtask crash [--iterations 20] [--size 64MiB] [--rate 2MB] [--seed N] [--release]\n\
-             Kill rdm-cli (SIGKILL / TerminateProcess) at random points, resume, and\n\
-             compare the SHA-256 with the source."
+            "cargo xtask crash [--iterations 20] [--size 64MiB] [--rate 2MB] [--seed N]\n\
+             While rdm-cli downloads through the app, kill the app (SIGKILL /\n\
+             TerminateProcess) at random points. Then rdm-cli resumes with an app of\n\
+             its own, and the file is compared with the source. Release builds."
         );
         return Ok(());
     }
@@ -262,7 +244,8 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
     let default_seed = since.as_secs() ^ u64::from(since.subsec_nanos());
     let seed: u64 = opt(args, "--seed", default_seed)?;
     guard_size(args, size, &workspace_root().join("target"))?;
-    let cli = build_cli(flag(args, "--release"))?;
+    let bins = apps::build(&["rdm-cli", "rdm-host"], None)?;
+    let (cli, app) = (apps::exe(&bins, "rdm-cli"), apps::exe(&bins, "rdm"));
     eprintln!("crash harness: {iterations} iterations, size {size}, rate {rate}/conn, seed {seed}");
 
     let srv = TestServer::start().await?;
@@ -283,35 +266,34 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
             "/file/{name}?size={size}&seed={content_seed}&rate={rate}"
         ));
         let state = dir.join("state");
-        let run = |q: bool| {
+        std::fs::create_dir_all(&state)?;
+        let get = || {
             let mut c = Command::new(&cli);
-            c.args(["get", &url, "-o"])
-                .arg(&dir)
-                .arg("--state-dir")
-                .arg(&state);
-            if q {
-                c.arg("-q");
-            }
+            c.arg("--state-dir")
+                .arg(&state)
+                .args(["get", &url, "-q", "-o"])
+                .arg(&dir);
             c.stdout(Stdio::null()).stderr(Stdio::null());
             c
         };
         let kills = if i % 4 == 3 { 2 } else { 1 };
         let mut killed_at = Vec::new();
         for _ in 0..kills {
-            let mut child = run(true).spawn()?;
             let wait = rng.range(50, est_ms.max(100));
-            tokio::time::sleep(Duration::from_millis(wait)).await;
-            // std's kill() is SIGKILL on Unix and TerminateProcess on Windows.
-            let _ = child.kill();
-            let _ = child.wait();
+            let (app, state, mut get) = (app.clone(), state.clone(), get());
+            tokio::task::spawn_blocking(move || kill_app_during(&app, &state, &mut get, wait))
+                .await??;
             killed_at.push(wait);
         }
+        // No app runs now: rdm-cli starts its own and resumes.
         let t = Instant::now();
         let status = tokio::task::spawn_blocking({
-            let mut c = run(true);
+            let mut c = get();
             move || c.status()
         })
         .await??;
+        let st = state.clone();
+        tokio::task::spawn_blocking(move || apps::stop(&st)).await??;
         let out = dir.join(&name);
         let expected = content::sha256(size, content_seed, 0);
         let ok = status.success()
@@ -339,8 +321,80 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Start the app, let `get` download through it, and kill the app `wait_ms`
+/// after the download showed up in its list.
+fn kill_app_during(
+    app: &Path,
+    state: &Path,
+    get: &mut Command,
+    wait_ms: u64,
+) -> anyhow::Result<()> {
+    let mut host = apps::start(app, state)?;
+    let mut client = get.spawn()?;
+    apps::wait_for_item(state)?;
+    std::thread::sleep(Duration::from_millis(wait_ms));
+    // std's kill() is SIGKILL on Unix and TerminateProcess on Windows.
+    let _ = host.kill();
+    let _ = host.wait();
+    // rdm-cli sees the connection close and ends.
+    let _ = client.wait();
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // benchmark
+
+/// The programs the benchmark runs besides curl and aria2c.
+struct Progs {
+    /// The engine alone (`crates/core/examples/fetch.rs`).
+    fetch: PathBuf,
+    cli: PathBuf,
+    app: PathBuf,
+}
+
+/// The command that downloads `url` to `work/bench.bin` with `tool`.
+fn tool_cmd(
+    tool: &str,
+    url: &str,
+    work: &Path,
+    state: &Path,
+    p: &Progs,
+) -> anyhow::Result<Command> {
+    let mut c = match tool {
+        "curl" => {
+            let mut c = Command::new("curl");
+            c.args(["-sS", "-o"]).arg(work.join("bench.bin")).arg(url);
+            c
+        }
+        "aria2c" => {
+            let mut c = Command::new("aria2c");
+            c.args(["-q", "-x16", "-s16", "-k1M", "--file-allocation=none"])
+                .args(["--allow-overwrite=true", "--auto-file-renaming=false", "-d"])
+                .arg(work)
+                .args(["-o", "bench.bin", url]);
+            c
+        }
+        "rdm" | "rdm-fixed" => {
+            let mut c = Command::new(&p.fetch);
+            c.args([url, "-O", "bench.bin", "-o"]).arg(work);
+            if tool == "rdm-fixed" {
+                c.args(["-c", "16", "--fixed"]);
+            }
+            c
+        }
+        "rdm-app" => {
+            let mut c = Command::new(&p.cli);
+            c.arg("--state-dir")
+                .arg(state)
+                .args(["get", url, "-q", "-O", "bench.bin", "-o"])
+                .arg(work);
+            c
+        }
+        other => bail!("unknown tool {other}"),
+    };
+    c.stdout(Stdio::null()).stderr(Stdio::inherit());
+    Ok(c)
+}
 
 struct Row {
     scenario: String,
@@ -357,8 +411,10 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
     if flag(args, "--help") {
         eprintln!(
             "cargo xtask bench [--size 64MiB] [--rate 4MB] [--latency-ms 40]\n\
-             \x20                 [--tools curl,aria2c,rdm,rdm-fixed] [--scenarios per-conn,aggregate,...]\n\
+             \x20                 [--tools curl,aria2c,rdm,rdm-fixed,rdm-app] [--scenarios per-conn,aggregate,...]\n\
              Loopback only (no internet traffic): testsrv simulates server conditions.\n\
+             Tools: rdm and rdm-fixed run the engine alone (adaptive, and 16 fixed\n\
+             connections); rdm-app is rdm-cli through a running app (its start is not timed).\n\
              Scenarios: per-conn (per-connection throttle), aggregate (whole-file cap),\n\
              far (300 ms latency), flaky (every 5th response drops), slow-tail (one\n\
              connection 20x slower), capped (max 4 connections, 503 + Retry-After).\n\
@@ -369,13 +425,23 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
     let size = parse_size(&opt(args, "--size", "64MiB".to_string())?)?;
     let rate = parse_size(&opt(args, "--rate", "4MB".to_string())?)?;
     let latency: u64 = opt(args, "--latency-ms", 40)?;
-    let tools: Vec<String> = opt(args, "--tools", "curl,aria2c,rdm,rdm-fixed".to_string())?
-        .split(',')
-        .map(str::to_string)
-        .collect();
+    let tools: Vec<String> = opt(
+        args,
+        "--tools",
+        "curl,aria2c,rdm,rdm-fixed,rdm-app".to_string(),
+    )?
+    .split(',')
+    .map(str::to_string)
+    .collect();
     let runs: u32 = opt(args, "--runs", 1)?;
     guard_size(args, size, &workspace_root().join("target"))?;
-    let cli = build_cli(true)?;
+    apps::build(&["rdm-cli", "rdm-host"], None)?;
+    let bins = apps::build(&["rdm-core"], Some("fetch"))?;
+    let progs = Progs {
+        fetch: apps::exe(&bins.join("examples"), "fetch"),
+        cli: apps::exe(&bins, "rdm-cli"),
+        app: apps::exe(&bins, "rdm"),
+    };
     let srv = TestServer::start().await?;
     let out_dir = workspace_root().join("bench-out");
     let work = workspace_root().join("target").join("bench");
@@ -439,40 +505,12 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
                 srv.set_script(&id, script.clone());
                 let url = srv.url(&format!("/file/bench.bin?size={size}&seed=1&{q}&id={id}"));
                 let out = work.join("bench.bin");
-                let mut cmd = match tool.as_str() {
-                    "curl" => {
-                        let mut c = Command::new("curl");
-                        c.args(["-sS", "-o"]).arg(&out).arg(&url);
-                        c
-                    }
-                    "aria2c" => {
-                        let mut c = Command::new("aria2c");
-                        c.args([
-                            "-q",
-                            "-x16",
-                            "-s16",
-                            "-k1M",
-                            "--file-allocation=none",
-                            "--allow-overwrite=true",
-                        ])
-                        .args(["--auto-file-renaming=false", "-d"])
-                        .arg(&work)
-                        .args(["-o", "bench.bin", &url]);
-                        c
-                    }
-                    "rdm" | "rdm-fixed" => {
-                        let mut c = Command::new(&cli);
-                        c.args(["get", &url, "-q", "-O", "bench.bin", "-o"])
-                            .arg(&work)
-                            .arg("--state-dir")
-                            .arg(work.join("state"));
-                        if tool == "rdm-fixed" {
-                            c.args(["-c", "16", "--fixed"]);
-                        }
-                        c
-                    }
-                    other => bail!("unknown tool {other}"),
-                };
+                let state = work.join("state");
+                let mut cmd = tool_cmd(tool, &url, &work, &state, &progs)?;
+                // rdm-app: the app runs before the clock starts.
+                let app = (tool == "rdm-app")
+                    .then(|| apps::start(&progs.app, &state))
+                    .transpose()?;
                 cmd.stdout(Stdio::null()).stderr(Stdio::inherit());
                 let t = Instant::now();
                 let status = match tokio::task::spawn_blocking(move || cmd.status()).await? {
@@ -483,6 +521,10 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
                     }
                 };
                 let secs = t.elapsed().as_secs_f64();
+                if let Some(mut child) = app {
+                    apps::stop(&state)?;
+                    let _ = child.wait();
+                }
                 let ok = status.success() && sha256_file(&out).is_ok_and(|h| h == expected);
                 let st = srv.stats(&id);
                 let row = Row {

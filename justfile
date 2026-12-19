@@ -96,8 +96,10 @@ srv:
     {{low}} cargo run --release -p rdm-testsrv -- --tls --ftp --cert-out target/testsrv-cert.der
 
 # Download through the CLI, like `just get http://127.0.0.1:8080/file/x.bin?size=64MiB&rate=1MB`.
+# rdm-cli starts the app (built next to it) for target/cli-state when none runs.
 get URL *ARGS:
-    {{low}} cargo run --release -q -p rdm-cli -- get '{{URL}}' -o target/downloads --state-dir target/cli-state {{ARGS}}
+    {{low}} cargo build --release -q -p rdm-cli -p rdm-host
+    target/release/rdm-cli --state-dir target/cli-state get '{{URL}}' -o target/downloads {{ARGS}}
 
 # (One test thread: two wgpu devices in parallel crashed the GPU driver.)
 # GUI screenshots without a window into target/gui-renders/; `just renders menu` = only "menu" scenes.
