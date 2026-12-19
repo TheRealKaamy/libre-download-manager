@@ -70,6 +70,8 @@ rdm-cli get --help
 ```
 
 Running the same `get` again resumes the download. Ctrl+C pauses it safely.
+`rdm-cli` works through the app: if rdm isn't running, it starts it without a
+window, and that copy quits by itself when it is done.
 
 ## Build from source
 

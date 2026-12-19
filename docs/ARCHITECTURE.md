@@ -10,8 +10,10 @@ comments have the details.
   engine, the download list, the scheduler, the tray icon and the window.
   Closing the window keeps it running in the tray. `rdm --headless` runs it
   without a window.
-- **`rdm-cli`** is the command line tool. Today it runs downloads and queues
-  by itself, without the app.
+- **`rdm-cli`** is the command line tool. It is a client of the app: each
+  command is a request over the socket. When no app runs, it starts
+  `rdm --exit-when-idle`, which has no window and quits a few seconds after
+  its work is done. So only the app ever writes the download list.
 - **`rdm-nmh`** is a small helper that the browser starts. It passes messages
   between the browser add-on and the app (this is called native messaging).
 - **`extension/`** is the browser add-on, written in TypeScript.
@@ -19,7 +21,9 @@ comments have the details.
 The app listens on a local socket (a named pipe on Windows). Clients send
 JSON-RPC 2.0 messages, each one prefixed with its length. The message types
 live in `crates/ipc`. When a second copy of `rdm` starts, it finds the first
-one through this socket and hands over to it.
+one through this socket and hands over to it. A client that sends
+`app.subscribe` also gets every event, as `app.event` messages between the
+answers (this is how `rdm-cli` follows a download).
 
 ## Crates
 
@@ -32,10 +36,10 @@ one through this socket and hands over to it.
 | `ipc` | The messages between the app and its clients. |
 | `host` | The `rdm` program itself: the services that answer requests and tie the engine, catalog and scheduler together. |
 | `gui` | The window, built with egui. It only talks to the host through the `ipc` types. |
-| `cli` | `rdm-cli`. |
+| `cli` | `rdm-cli`, a client of the app. |
 | `nmh` | `rdm-nmh`, the browser helper. |
 | `testsrv` | A local test server for HTTP, HTTPS and FTP that can act like a bad server on purpose. |
-| `xtask` | Tools: the crash test, the benchmark and icon drawing. |
+| `xtask` | Tools: the crash test (kills the app while it downloads), the benchmark and icon drawing. The benchmark runs the engine alone with `core/examples/fetch.rs`, and through the app with `rdm-cli`. |
 
 ## A download, step by step
 
