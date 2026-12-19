@@ -298,6 +298,10 @@ pub struct AddRequest {
     /// The browser's User-Agent, for servers that answer browsers only.
     #[serde(default)]
     pub user_agent: Option<String>,
+    /// More request headers (`rdm-cli -H`), sent with every request. Lines
+    /// with a line break in them are dropped.
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
 }
 
 /// A browser rdm can work with.
@@ -497,6 +501,12 @@ pub enum AppReq {
     /// Everything a client shows: downloads, queues, categories, live progress.
     #[serde(rename = "app.snapshot")]
     Snapshot,
+    /// Over the socket: send every event from now on to this connection, as
+    /// `app.event` notifications (no `id`) carrying an [`EventMsg`]. Ask for
+    /// the snapshot after this and drop events with a `seq` not above its own.
+    /// In-process clients get events anyway, so for them it does nothing.
+    #[serde(rename = "app.subscribe")]
+    Subscribe,
     /// The host's version, memory and folders (the About page in Options).
     #[serde(rename = "app.diagnostics")]
     Diagnostics,
@@ -708,6 +718,33 @@ pub enum ErrorCode {
     Unsupported,
     /// The server couldn't be reached or answered with an error.
     Network,
+}
+
+impl ErrorCode {
+    /// The JSON-RPC error code on the wire: ours count from 1.
+    pub fn rpc_code(self) -> i64 {
+        match self {
+            Self::InvalidRequest => 1,
+            Self::NotFound => 2,
+            Self::Conflict => 3,
+            Self::Internal => 4,
+            Self::Unsupported => 5,
+            Self::Network => 6,
+        }
+    }
+
+    /// Back from the wire. The standard JSON-RPC codes (parse error, unknown
+    /// method and so on) all mean the request was wrong.
+    pub fn from_rpc_code(code: i64) -> Self {
+        match code {
+            2 => Self::NotFound,
+            3 => Self::Conflict,
+            4 | -32603 => Self::Internal,
+            5 => Self::Unsupported,
+            6 => Self::Network,
+            _ => Self::InvalidRequest,
+        }
+    }
 }
 
 impl ApiError {

@@ -122,6 +122,7 @@ impl FileInfo {
                 .filter(|c| !c.is_empty() && !self.is_server_checksum()),
             cookies: self.browser.as_ref().and_then(|b| b.cookies.clone()),
             user_agent: self.browser.as_ref().and_then(|b| b.user_agent.clone()),
+            headers: Vec::new(),
         }
     }
 

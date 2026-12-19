@@ -1,15 +1,18 @@
-//! The client side of the local socket: where a host for a state folder listens,
-//! and one request/reply round trip (blocking). Used by a second `rdm` launch,
-//! `rdm-nmh` and (later) `rdm-cli`; the host's server is in `rdm-host`.
+//! The client side of the local socket: where a host for a state folder
+//! listens, one blocking request/reply round trip (a second `rdm` launch,
+//! `rdm-nmh`), and [`Conn`], an async connection that also receives events
+//! (`rdm-cli`). The host's server is in `rdm-host`.
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use interprocess::local_socket::{GenericFilePath, GenericNamespaced, Name, ToFsName, ToNsName};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, WriteHalf};
+use tokio::sync::mpsc;
 
-use crate::api::{Reply, Request};
-use crate::{MAX_FRAME_BYTES, Response, encode_frame};
+use crate::api::{ApiError, AppReq, ErrorCode, EventMsg, Reply, Request};
+use crate::{EVENT_METHOD, MAX_FRAME_BYTES, Response, encode_frame};
 
 /// FNV-1a of the state folder, so different state folders get different sockets.
 fn tag(state_dir: &Path) -> String {
@@ -50,6 +53,7 @@ pub fn name(state_dir: &Path) -> io::Result<Name<'static>> {
     }
 }
 
+/// A typed request as a JSON-RPC request with this `id`.
 fn rpc(method_and_params: &Request, id: u64) -> io::Result<crate::Request> {
     let v = serde_json::to_value(method_and_params).map_err(io::Error::other)?;
     let method = v
@@ -63,6 +67,34 @@ fn rpc(method_and_params: &Request, id: u64) -> io::Result<crate::Request> {
         method,
         params: v.get("params").cloned().unwrap_or(serde_json::Value::Null),
     })
+}
+
+/// The typed answer in a JSON-RPC response.
+fn reply_of(resp: Response) -> Result<Reply, ApiError> {
+    match (resp.result, resp.error) {
+        (_, Some(e)) => Err(ApiError::new(ErrorCode::from_rpc_code(e.code), e.message)),
+        (Some(v), None) => serde_json::from_value(v)
+            .map_err(|e| ApiError::new(ErrorCode::Internal, format!("bad reply: {e}"))),
+        (None, None) => Err(ApiError::new(ErrorCode::Internal, "empty reply")),
+    }
+}
+
+/// Read one frame: `None` when the other side closed the connection between
+/// frames.
+pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<Vec<u8>>> {
+    let mut len = [0u8; 4];
+    match r.read_exact(&mut len).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u32::from_be_bytes(len);
+    if len > MAX_FRAME_BYTES {
+        return Err(io::Error::other("frame too large"));
+    }
+    let mut body = vec![0u8; usize::try_from(len).map_err(io::Error::other)?];
+    r.read_exact(&mut body).await?;
+    Ok(Some(body))
 }
 
 /// Send one request to the running host (blocking; retries for up to `wait`
@@ -86,12 +118,128 @@ pub fn call(state_dir: &Path, req: &Request, wait: Duration) -> io::Result<Resul
     if len > MAX_FRAME_BYTES {
         return Err(io::Error::other("reply too large"));
     }
-    let mut body = vec![0u8; len as usize];
+    let mut body = vec![0u8; usize::try_from(len).map_err(io::Error::other)?];
     s.read_exact(&mut body)?;
     let resp: Response = serde_json::from_slice(&body).map_err(io::Error::other)?;
-    Ok(match (resp.result, resp.error) {
-        (_, Some(e)) => Err(e.message),
-        (Some(v), None) => serde_json::from_value(v).map_err(|e| e.to_string()),
-        (None, None) => Err("empty reply".into()),
-    })
+    Ok(reply_of(resp).map_err(|e| e.message))
+}
+
+/// Why a [`Conn`] call failed.
+#[derive(Debug, thiserror::Error)]
+pub enum ConnError {
+    /// The host answered with an error.
+    #[error(transparent)]
+    Api(#[from] ApiError),
+    /// The host closed the connection (it quit or crashed).
+    #[error("rdm closed the connection")]
+    Closed,
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// What the reader task hands over.
+enum Frame {
+    Reply(Response),
+    Event(Box<EventMsg>),
+}
+
+type Stream = interprocess::local_socket::tokio::Stream;
+
+/// An async connection to the host: requests one at a time, and after
+/// [`Conn::subscribe`] the events in between.
+pub struct Conn {
+    writer: WriteHalf<Stream>,
+    replies: mpsc::UnboundedReceiver<Frame>,
+    events: std::collections::VecDeque<Box<EventMsg>>,
+    next_id: u64,
+    /// Holds the read half; stopped on drop so the socket closes.
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+impl std::fmt::Debug for Conn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Conn")
+            .field("next_id", &self.next_id)
+            .field("events", &self.events.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Conn {
+    /// Connect to the host for `state_dir`, once.
+    pub async fn connect(state_dir: &Path) -> io::Result<Self> {
+        use interprocess::local_socket::tokio::prelude::*;
+        let s = Stream::connect(name(state_dir)?).await?;
+        let (mut rd, writer) = tokio::io::split(s);
+        let (tx, replies) = mpsc::unbounded_channel();
+        let reader = tokio::spawn(async move {
+            while let Ok(Some(body)) = read_frame(&mut rd).await {
+                let Some(f) = parse_frame(&body) else {
+                    continue;
+                };
+                if tx.send(f).is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Self {
+            writer,
+            replies,
+            events: std::collections::VecDeque::new(),
+            next_id: 1,
+            reader,
+        })
+    }
+
+    /// Send a request and wait for its answer. Events that arrive meanwhile
+    /// are kept for [`Conn::next_event`].
+    pub async fn call(&mut self, req: impl Into<Request>) -> Result<Reply, ConnError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let frame = encode_frame(&rpc(&req.into(), id)?).map_err(io::Error::other)?;
+        self.writer.write_all(&frame).await?;
+        loop {
+            match self.replies.recv().await.ok_or(ConnError::Closed)? {
+                Frame::Event(e) => self.events.push_back(e),
+                Frame::Reply(r) if r.id == Some(id) => return Ok(reply_of(r)?),
+                Frame::Reply(_) => {}
+            }
+        }
+    }
+
+    /// Ask for events (see [`AppReq::Subscribe`]).
+    pub async fn subscribe(&mut self) -> Result<(), ConnError> {
+        self.call(AppReq::Subscribe).await.map(|_| ())
+    }
+
+    /// The next event; `None` once the host closed the connection.
+    pub async fn next_event(&mut self) -> Option<EventMsg> {
+        if let Some(e) = self.events.pop_front() {
+            return Some(*e);
+        }
+        loop {
+            match self.replies.recv().await? {
+                Frame::Event(e) => return Some(*e),
+                Frame::Reply(_) => {}
+            }
+        }
+    }
+}
+
+/// A reply or an event; `None` for anything else.
+fn parse_frame(body: &[u8]) -> Option<Frame> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    if v.get("method").and_then(|m| m.as_str()) == Some(EVENT_METHOD) {
+        let n: crate::Request = serde_json::from_value(v).ok()?;
+        return serde_json::from_value(n.params)
+            .ok()
+            .map(|e| Frame::Event(Box::new(e)));
+    }
+    serde_json::from_value(v).ok().map(Frame::Reply)
 }

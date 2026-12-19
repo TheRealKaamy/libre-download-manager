@@ -55,11 +55,7 @@ impl Host {
             } else {
                 file_name
             },
-            headers: browser_headers(
-                r.referer.as_deref(),
-                r.cookies.as_deref(),
-                r.user_agent.as_deref(),
-            ),
+            headers: request_headers(&r),
             description: r.description.filter(|d| !d.trim().is_empty()),
             category: r.category.or(rules.category),
             overwrite,
@@ -153,4 +149,23 @@ impl Host {
             })
             .await
     }
+}
+
+/// The headers the request asks for: the browser's three, then the others.
+/// One with a line break, or a name that is empty or has spaces, is dropped.
+fn request_headers(r: &AddRequest) -> Vec<(String, String)> {
+    let mut h = browser_headers(
+        r.referer.as_deref(),
+        r.cookies.as_deref(),
+        r.user_agent.as_deref(),
+    );
+    for (k, v) in &r.headers {
+        let (k, v) = (k.trim(), v.trim());
+        let bad_name = k.is_empty() || k.contains(|c: char| c.is_whitespace() || c == ':');
+        if bad_name || v.contains(['\r', '\n']) {
+            continue;
+        }
+        h.push((k.to_string(), v.to_string()));
+    }
+    h
 }

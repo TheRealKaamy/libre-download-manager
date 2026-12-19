@@ -2,7 +2,8 @@
 //!
 //! `rdm [--headless | --minimized] [--state-dir DIR] [-s]`. One host per state
 //! folder: a second launch shows the running one's window. Closing the window keeps
-//! the host in the tray where there is one.
+//! the host in the tray where there is one. `rdm-cli` starts
+//! `rdm --headless --exit-when-idle` when no rdm runs.
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
@@ -24,6 +25,9 @@ use rdm_ipc::api::{Reply, Request};
 
 struct Args {
     headless: bool,
+    /// Quit when nothing runs and no client is connected (a host `rdm-cli`
+    /// started). Implies `headless`.
+    exit_when_idle: bool,
     /// Start in the tray without a window (autostart).
     minimized: bool,
     state_dir: Option<PathBuf>,
@@ -39,6 +43,7 @@ struct Args {
 fn args() -> anyhow::Result<Args> {
     let mut a = Args {
         headless: false,
+        exit_when_idle: false,
         minimized: false,
         state_dir: None,
         start_queue: None,
@@ -49,6 +54,10 @@ fn args() -> anyhow::Result<Args> {
     while let Some(x) = it.next() {
         match x.as_str() {
             "--headless" => a.headless = true,
+            "--exit-when-idle" => {
+                a.headless = true;
+                a.exit_when_idle = true;
+            }
             "--minimized" => a.minimized = true,
             "--state-dir" => {
                 a.state_dir = Some(it.next().context("--state-dir needs a path")?.into());
@@ -66,7 +75,7 @@ fn args() -> anyhow::Result<Args> {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: rdm [--headless | --minimized] [--state-dir DIR] [-s | --start-queue[=NAME]] \
+                    "usage: rdm [--headless [--exit-when-idle] | --minimized] [--state-dir DIR] [-s | --start-queue[=NAME]] \
                      [--titlebar[=windows|gnome|macos]] [ADDRESS]"
                 );
                 std::process::exit(0);
@@ -125,7 +134,15 @@ fn main() -> anyhow::Result<()> {
     if let Some(name) = &a.start_queue {
         rt.block_on(start_queue_named(&host, name))?;
     }
-    spawn_background(&rt, &host, &state_dir, awake);
+    let clients = instance::Clients::default();
+    spawn_background(&rt, &host, &state_dir, awake, &clients);
+    if a.exit_when_idle {
+        rt.spawn(instance::quit_when_idle(
+            host.clone(),
+            clients,
+            std::time::Duration::from_secs(IDLE_GRACE_SECS),
+        ));
+    }
 
     if a.headless {
         rt.block_on(async {
@@ -203,12 +220,17 @@ async fn start_queue_named(host: &Arc<Host>, name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How long a host started by `rdm-cli` waits, idle and with no client, before
+/// it quits. Commands run one after another reuse it.
+const IDLE_GRACE_SECS: u64 = 5;
+
 /// The tasks that run beside the host for the life of the process.
 fn spawn_background(
     rt: &tokio::runtime::Runtime,
     host: &Arc<Host>,
     state_dir: &std::path::Path,
     awake: Arc<Awake>,
+    clients: &instance::Clients,
 ) {
     // Starting at sign-in keeps pointing at this program if rdm moved or updated.
     if let Ok(exe) = std::env::current_exe() {
@@ -238,9 +260,9 @@ fn spawn_background(
             tokio::time::sleep(std::time::Duration::from_secs(s)).await;
         }
     });
-    let (h, dir) = (host.clone(), state_dir.to_path_buf());
+    let (h, dir, c) = (host.clone(), state_dir.to_path_buf(), clients.clone());
     rt.spawn(async move {
-        if let Err(e) = instance::serve(h, dir).await {
+        if let Err(e) = instance::serve(h, dir, c).await {
             tracing::warn!(%e, "local socket unavailable: a second launch can't reach this one");
         }
     });
@@ -334,14 +356,29 @@ fn forward(a: &Args, state_dir: &std::path::Path) -> anyhow::Result<()> {
     if a.minimized && a.url.is_none() {
         return Ok(());
     }
-    call(
-        AppReq::ShowUi {
+    let shown = instance::call(
+        state_dir,
+        &AppReq::ShowUi {
             add_url: a.url.clone(),
             batch: false,
             quit: false,
         }
         .into(),
-    )?;
+        wait,
+    )
+    .context("rdm is already running but doesn't answer")?;
+    if let Err(why) = shown {
+        // The running one has no window: say why nothing opens.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        if rt
+            .block_on(rdm_platform::notify::show("rdm", &why))
+            .is_err()
+        {
+            eprintln!("{why}");
+        }
+    }
     Ok(())
 }
 

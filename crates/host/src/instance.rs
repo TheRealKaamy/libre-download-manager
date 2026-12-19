@@ -4,18 +4,22 @@
 //! (two launches at once can't both win). The host listens on a local socket
 //! (Unix socket in `$XDG_RUNTIME_DIR`, a named pipe on Windows) for length-prefixed
 //! JSON-RPC 2.0 requests and answers them with [`Host::handle`]; a second `rdm`
-//! forwards `ui.show` there and exits. Event streaming over the socket, and
-//! `rdm-cli` as a client of it, are still to do.
+//! forwards `app.show_ui` there and exits. A connection that sends
+//! `app.subscribe` also gets every event (`rdm-cli` follows downloads this way).
+//! A host started by `rdm-cli` quits by itself when idle ([`quit_when_idle`]).
 
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rdm_ipc::api::{ApiError, ErrorCode, Request};
-use rdm_ipc::{MAX_FRAME_BYTES, Response, RpcError, encode_frame};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use rdm_ipc::api::{ApiError, AppReq, Event, EventMsg, Request};
+use rdm_ipc::local::read_frame;
+use rdm_ipc::{EVENT_METHOD, Response, RpcError, encode_frame};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, info, warn};
 
 use crate::host::Host;
@@ -50,83 +54,172 @@ pub fn claim(state_dir: &Path) -> io::Result<Claim> {
 
 pub use rdm_ipc::local::{call, name, socket_path};
 
-/// JSON-RPC error codes: the standard ones, then ours from 1.
-fn error_code(c: ErrorCode) -> i64 {
-    match c {
-        ErrorCode::InvalidRequest => 1,
-        ErrorCode::NotFound => 2,
-        ErrorCode::Conflict => 3,
-        ErrorCode::Internal => 4,
-        ErrorCode::Unsupported => 5,
-        ErrorCode::Network => 6,
+/// How many socket clients are connected now.
+#[derive(Debug, Clone, Default)]
+pub struct Clients(Arc<AtomicUsize>);
+
+impl Clients {
+    pub fn count(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Counts one client until the guard is dropped.
+    fn join(&self) -> ClientGuard {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        ClientGuard(self.0.clone())
     }
 }
 
-/// Answer one JSON-RPC request.
-async fn answer(host: &Arc<Host>, body: &[u8]) -> Response {
-    let fail = |id, code, message: String| Response {
+struct ClientGuard(Arc<AtomicUsize>);
+
+impl Drop for ClientGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn response(id: Option<u64>, result: Result<serde_json::Value, RpcError>) -> Response {
+    let (result, error) = match result {
+        Ok(v) => (Some(v), None),
+        Err(e) => (None, Some(e)),
+    };
+    Response {
         jsonrpc: "2.0".into(),
         id,
-        result: None,
-        error: Some(RpcError { code, message }),
-    };
-    let rpc: rdm_ipc::Request = match serde_json::from_slice(body) {
-        Ok(r) => r,
-        Err(e) => return fail(None, -32700, format!("parse error: {e}")),
-    };
+        result,
+        error,
+    }
+}
+
+fn rpc_error(code: i64, message: String) -> RpcError {
+    RpcError { code, message }
+}
+
+/// The typed request in a JSON-RPC frame, with its id, or the error answer.
+fn parse(body: &[u8]) -> Result<(Option<u64>, Request), Response> {
+    let rpc: rdm_ipc::Request = serde_json::from_slice(body)
+        .map_err(|e| response(None, Err(rpc_error(-32700, format!("parse error: {e}")))))?;
     let mut v = serde_json::json!({ "method": rpc.method });
     if !rpc.params.is_null() {
         v["params"] = rpc.params;
     }
-    let req: Request = match serde_json::from_value(v) {
-        Ok(r) => r,
-        Err(e) => return fail(rpc.id, -32601, format!("unknown method or bad params: {e}")),
-    };
-    match host.handle(req).await {
-        Ok(reply) => match serde_json::to_value(&reply) {
-            Ok(result) => Response {
-                jsonrpc: "2.0".into(),
-                id: rpc.id,
-                result: Some(result),
-                error: None,
-            },
-            Err(e) => fail(rpc.id, -32603, e.to_string()),
-        },
-        Err(ApiError { code, message }) => fail(rpc.id, error_code(code), message),
+    match serde_json::from_value(v) {
+        Ok(r) => Ok((rpc.id, r)),
+        Err(e) => Err(response(
+            rpc.id,
+            Err(rpc_error(
+                -32601,
+                format!("unknown method or bad params: {e}"),
+            )),
+        )),
     }
 }
 
-async fn connection<S>(host: Arc<Host>, mut s: S)
+/// Answer one request.
+async fn answer(host: &Arc<Host>, id: Option<u64>, req: Request) -> Response {
+    match host.handle(req).await {
+        Ok(reply) => response(
+            id,
+            serde_json::to_value(&reply).map_err(|e| rpc_error(-32603, e.to_string())),
+        ),
+        Err(ApiError { code, message }) => response(id, Err(rpc_error(code.rpc_code(), message))),
+    }
+}
+
+/// An event as a JSON-RPC notification.
+fn notification(msg: &EventMsg) -> Option<Vec<u8>> {
+    let n = rdm_ipc::Request {
+        jsonrpc: "2.0".into(),
+        id: None,
+        method: EVENT_METHOD.into(),
+        params: serde_json::to_value(msg).ok()?,
+    };
+    encode_frame(&n).ok()
+}
+
+/// The next event for a subscribed connection; never resolves before
+/// `app.subscribe`. A connection that fell behind gets [`Event::Resync`].
+async fn next_event(rx: &mut Option<broadcast::Receiver<EventMsg>>) -> Option<EventMsg> {
+    let Some(r) = rx else {
+        return std::future::pending().await;
+    };
+    match r.recv().await {
+        Ok(m) => Some(m),
+        Err(broadcast::error::RecvError::Lagged(_)) => Some(EventMsg {
+            seq: 0,
+            event: Event::Resync,
+        }),
+        Err(broadcast::error::RecvError::Closed) => None,
+    }
+}
+
+/// One client: requests are answered in order; after `app.subscribe`,
+/// events go out in between.
+async fn connection<S>(host: Arc<Host>, s: S, _guard: ClientGuard)
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
 {
+    let (mut rd, mut wr) = tokio::io::split(s);
+    // Reading runs on its own so that waiting for a frame never loses half of
+    // one when an event goes out.
+    let (tx, mut bodies) = mpsc::channel::<Vec<u8>>(4);
+    let reader = tokio::spawn(async move {
+        loop {
+            match read_frame(&mut rd).await {
+                Ok(Some(b)) => {
+                    if tx.send(b).await.is_err() {
+                        return;
+                    }
+                }
+                Ok(None) => return,
+                Err(e) => {
+                    debug!(%e, "local socket: client gone");
+                    return;
+                }
+            }
+        }
+    });
+    let mut events = None;
     loop {
-        let mut len = [0u8; 4];
-        if s.read_exact(&mut len).await.is_err() {
-            return;
-        }
-        let len = u32::from_be_bytes(len);
-        if len > MAX_FRAME_BYTES {
-            warn!(len, "local socket: frame too large; closing");
-            return;
-        }
-        let mut body = vec![0u8; len as usize];
-        if s.read_exact(&mut body).await.is_err() {
-            return;
-        }
-        let resp = answer(&host, &body).await;
-        let Ok(frame) = encode_frame(&resp) else {
-            return;
+        let frame = tokio::select! {
+            b = bodies.recv() => {
+                let Some(b) = b else { break };
+                let resp = match parse(&b) {
+                    Ok((id, Request::App(AppReq::Subscribe))) => {
+                        events.get_or_insert_with(|| host.subscribe());
+                        answer(&host, id, AppReq::Subscribe.into()).await
+                    }
+                    Ok((id, req)) => answer(&host, id, req).await,
+                    Err(resp) => resp,
+                };
+                match encode_frame(&resp) {
+                    Ok(f) => f,
+                    Err(e) => encode_frame(&response(resp.id, Err(rpc_error(-32603, e.to_string()))))
+                        .unwrap_or_default(),
+                }
+            }
+            m = next_event(&mut events) => {
+                let Some(m) = m else { break };
+                // An event too large for one frame: the client reads the
+                // snapshot again instead.
+                match notification(&m) {
+                    Some(f) => f,
+                    None => notification(&EventMsg { seq: m.seq, event: Event::Resync })
+                        .unwrap_or_default(),
+                }
+            }
         };
-        if s.write_all(&frame).await.is_err() {
-            return;
+        if wr.write_all(&frame).await.is_err() {
+            break;
         }
     }
+    reader.abort();
 }
 
 /// Listen on the socket until the process ends. Call only while holding the
-/// [`HostLock`]: a stale socket left by a crash is replaced.
-pub async fn serve(host: Arc<Host>, state_dir: PathBuf) -> io::Result<()> {
+/// [`HostLock`]: a stale socket left by a crash is replaced. `clients` counts
+/// the connections.
+pub async fn serve(host: Arc<Host>, state_dir: PathBuf, clients: Clients) -> io::Result<()> {
     use interprocess::local_socket::ListenerOptions;
     use interprocess::local_socket::tokio::prelude::*;
     let listener = ListenerOptions::new()
@@ -139,12 +232,32 @@ pub async fn serve(host: Arc<Host>, state_dir: PathBuf) -> io::Result<()> {
         match listener.accept().await {
             Ok(s) => {
                 debug!("local socket: client connected");
-                tokio::spawn(connection(host.clone(), s));
+                tokio::spawn(connection(host.clone(), s, clients.join()));
             }
             Err(e) => {
                 warn!(%e, "local socket: accept failed");
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
+        }
+    }
+}
+
+/// For a host that `rdm-cli` started: ask it to quit once nothing has run and
+/// no client has been connected for `grace`. Checks once a second.
+pub async fn quit_when_idle(host: Arc<Host>, clients: Clients, grace: Duration) {
+    let step = Duration::from_secs(1).min(grace);
+    let mut idle = Duration::ZERO;
+    loop {
+        tokio::time::sleep(step).await;
+        if clients.count() == 0 && host.is_idle() {
+            idle += step;
+        } else {
+            idle = Duration::ZERO;
+        }
+        if idle >= grace {
+            info!("idle with no clients: quitting");
+            host.request_quit();
+            return;
         }
     }
 }

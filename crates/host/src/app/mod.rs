@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rdm_ipc::api::{AppReq, DiagnosticsView, Event, HostInfo, Reply, Snapshot};
+use rdm_ipc::api::{
+    ApiError, AppReq, DiagnosticsView, ErrorCode, Event, HostInfo, Reply, Snapshot,
+};
 use tokio::sync::{Notify, watch};
 use tracing::warn;
 
@@ -41,6 +43,8 @@ impl Host {
         match r {
             AppReq::Hello { .. } => Ok(Reply::Hello(self.info().await)),
             AppReq::Snapshot => Ok(Reply::Snapshot(Box::new(self.snapshot().await?))),
+            // The socket server does the work; in process, events come anyway.
+            AppReq::Subscribe => Ok(Reply::Ok),
             AppReq::Diagnostics => Ok(Reply::Diagnostics(self.diagnostics())),
             AppReq::SetWhenDone { id, action } => {
                 self.set_when_done(id, action).await.map(|()| Reply::Ok)
@@ -57,6 +61,11 @@ impl Host {
                 self.end_countdown(true);
                 Ok(Reply::Ok)
             }
+            AppReq::ShowUi { .. } if !self.ctx.cfg.interactive => Err(ApiError::new(
+                ErrorCode::Unsupported,
+                "rdm already runs without a window (started by rdm-cli or with \
+                 --headless). Open rdm again once that one has closed.",
+            )),
             AppReq::ShowUi {
                 add_url,
                 batch,
@@ -170,6 +179,13 @@ impl Host {
     /// True once [`Host::shutdown`] has begun.
     pub fn is_quitting(&self) -> bool {
         self.app.quitting.load(Ordering::SeqCst)
+    }
+
+    /// Nothing to do: no download or queue runs and no countdown waits.
+    pub fn is_idle(&self) -> bool {
+        self.ctx.manager.handles().is_empty()
+            && self.running_queues().is_empty()
+            && self.countdown().is_none()
     }
 
     /// True while any download runs (for the sleep inhibitor and the tray icon).

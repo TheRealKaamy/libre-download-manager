@@ -16,7 +16,9 @@ interprocess = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, optional = true }
 
 [features]
-# The blocking local-socket client (`local`): a second launch, rdm-nmh, rdm-cli.
-client = ["dep:interprocess"]
+# The local-socket client (`local`): blocking for a second launch and rdm-nmh,
+# async with events for rdm-cli.
+client = ["dep:interprocess", "dep:tokio"]

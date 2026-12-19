@@ -1117,9 +1117,22 @@ async fn one_host_per_state_folder_and_requests_over_the_socket() {
         matches!(instance::claim(&dir).unwrap(), Claim::Taken),
         "a second claim loses while the first holds the lock"
     );
-    let h = host(&dir).await;
+    // With a window, so that "show the window" is something it can do.
+    let h = Host::start(
+        Arc::new(Catalog::open_in_memory().unwrap()),
+        HostConfig {
+            interactive: true,
+            ..HostConfig::new(dir.to_path_buf(), Policy::default())
+        },
+    )
+    .await
+    .unwrap();
     let mut rx = h.subscribe();
-    tokio::spawn(instance::serve(h.clone(), dir.clone()));
+    tokio::spawn(instance::serve(
+        h.clone(),
+        dir.clone(),
+        instance::Clients::default(),
+    ));
     let d2 = dir.clone();
     let reply = tokio::task::spawn_blocking(move || {
         instance::call(
@@ -1161,6 +1174,129 @@ async fn one_host_per_state_folder_and_requests_over_the_socket() {
     assert!(bad.unwrap().unwrap_err().contains("424242"));
     drop(lock);
     assert!(matches!(instance::claim(&dir).unwrap(), Claim::Host(_)));
+    dir.remove();
+}
+
+/// A socket client that subscribes gets events between its replies, and the
+/// headers it adds are kept with the download.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscribed_socket_client_gets_events_and_adds_with_headers() {
+    use rdm_host::instance;
+    use rdm_ipc::local::Conn;
+    let dir = tmpdir("subscribe");
+    let h = host(&dir).await;
+    let clients = instance::Clients::default();
+    tokio::spawn(instance::serve(h.clone(), dir.clone(), clients.clone()));
+    let mut conn = within(async {
+        loop {
+            if let Ok(c) = Conn::connect(&dir).await {
+                return c;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    conn.subscribe().await.unwrap();
+    assert_eq!(clients.count(), 1, "counted once the server answered");
+    let add = AddRequest {
+        url: "http://127.0.0.1:9/a.bin".into(),
+        headers: vec![
+            ("Authorization".into(), "Bearer t".into()),
+            ("Bad Name".into(), "x".into()),
+            ("X-Split".into(), "a\r\nb".into()),
+        ],
+        ..AddRequest::default()
+    };
+    let Reply::Added(AddOutcome::Added(id)) = conn.call(ItemReq::Add(add)).await.unwrap() else {
+        panic!("not added");
+    };
+    let ev = within(async {
+        loop {
+            let m = conn.next_event().await.unwrap();
+            if let Event::ItemAdded(v) = m.event {
+                return (m.seq, v.id);
+            }
+        }
+    })
+    .await;
+    assert!(ev.0 > 0);
+    assert_eq!(ev.1, id);
+    let item = h.db().call(move |c| c.item(id)).await.unwrap().unwrap();
+    assert_eq!(
+        item.headers,
+        vec![("Authorization".to_string(), "Bearer t".to_string())],
+        "names with spaces and values with line breaks are dropped"
+    );
+    // Errors keep their kind across the socket.
+    let err = conn
+        .call(ItemReq::Start {
+            ids: vec![ItemId(424_242)],
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, rdm_ipc::local::ConnError::Api(e) if e.code == rdm_ipc::api::ErrorCode::NotFound),
+        "{err:?}"
+    );
+    drop(conn);
+    within(async {
+        while clients.count() > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    dir.remove();
+}
+
+/// A host without a window refuses "show the window", so a second launch can
+/// say why nothing opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_without_a_window_refuses_to_show_one() {
+    let dir = tmpdir("no-window");
+    let h = host(&dir).await;
+    let r = h
+        .handle(AppReq::ShowUi {
+            add_url: None,
+            batch: false,
+            quit: false,
+        })
+        .await;
+    assert_eq!(r.unwrap_err().code, rdm_ipc::api::ErrorCode::Unsupported);
+    dir.remove();
+}
+
+/// A host started by rdm-cli quits once it is idle and no client is
+/// connected, and not before.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_host_with_no_clients_quits() {
+    use rdm_host::instance;
+    use rdm_ipc::local::Conn;
+    let dir = tmpdir("idle-quit");
+    let h = host(&dir).await;
+    let clients = instance::Clients::default();
+    tokio::spawn(instance::serve(h.clone(), dir.clone(), clients.clone()));
+    let conn = within(async {
+        loop {
+            if let Ok(c) = Conn::connect(&dir).await {
+                return c;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let quit = tokio::spawn({
+        let h = h.clone();
+        async move { h.quit_requested().await }
+    });
+    tokio::spawn(instance::quit_when_idle(
+        h.clone(),
+        clients.clone(),
+        Duration::from_millis(200),
+    ));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(!quit.is_finished(), "a connected client keeps it running");
+    drop(conn);
+    within(quit).await.unwrap();
     dir.remove();
 }
 
