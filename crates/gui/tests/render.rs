@@ -237,6 +237,7 @@ fn scenes() -> Vec<(&'static str, Scene)> {
             h.key_press_modifiers(Modifiers::COMMAND, Key::N);
             h.run();
         }),
+        ("names-scripts", names_scripts),
         ("delete", |h| {
             h.get_by_label("expired-link.zip").click();
             h.run();
@@ -245,6 +246,34 @@ fn scenes() -> Vec<(&'static str, Scene)> {
             h.run();
         }),
     ]
+}
+
+/// Names in other scripts: Persian (right to left, with digits), mixed Latin
+/// and Persian, Japanese, an emoji, and a decomposed accent (as macOS writes
+/// file names). Fonts come from the system.
+fn names_scripts(h: &mut Harness<'_, RdmApp>) {
+    let base = demo().items[0].clone();
+    let names = [
+        "گزارش نهایی.pdf",
+        "فیلم سفر شمال ۱۴۰۳.mp4",
+        "Final report - گزارش پروژه v2.docx",
+        "日本語ファイル.zip",
+        "🎵 mix.mp3",
+        "nai\u{308}ve.txt",
+    ];
+    for (id, n) in (900..).zip(names) {
+        push(rdm_ipc::api::Event::ItemAdded(rdm_ipc::api::ItemView {
+            id: ItemId(id),
+            name: n.to_string(),
+            ..base.clone()
+        }));
+    }
+    // Fallback fonts load on a thread of their own.
+    for _ in 0..20 {
+        h.run();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    park(h);
 }
 
 fn type_url(h: &mut Harness<'_, RdmApp>, url: &str) {

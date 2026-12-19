@@ -185,6 +185,14 @@ in `crates/gui/src/widgets`, and all colors and sizes come from
 `crates/gui/src/theme.rs`. The window doesn't redraw while nothing changes, so
 an idle rdm uses no CPU.
 
+The bundled fonts cover Latin, Greek and Cyrillic. When text has a character
+none of them has (a Persian or Japanese file name), `fallback.rs` finds a
+system font for it on a background thread (fontconfig on Linux, the fonts
+Windows ships per script) and adds it behind the UI font. Nothing is read
+until such text shows up. egui doesn't order text by direction, so `bidi.rs`
+lays out text that has right-to-left letters in reading order. Text fields
+keep egui's typing order.
+
 `RdmApp` holds the connection to the host, the store (what the host told it),
 the main window and a list of the other open windows. Each of those windows is
 a component (`crates/gui/src/win`): a struct with its own state that implements

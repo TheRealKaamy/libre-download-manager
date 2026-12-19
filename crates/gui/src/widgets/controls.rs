@@ -83,6 +83,8 @@ pub fn field(ui: &mut Ui, id: Id, text: &mut String, hint: &str) -> Response {
         egui::StrokeKind::Inside,
     );
     let inner = rect.shrink2(vec2(theme::SP3, 0.0));
+    // Typed or pasted text in any script gets a font.
+    crate::fallback::note(ui.ctx(), text);
     let mut child = ui.new_child(
         UiBuilder::new()
             .max_rect(inner)
@@ -182,17 +184,23 @@ pub fn disclosure(ui: &mut Ui, open: bool, open_text: &str, closed_text: &str) -
 /// A dialog's one-line question or a page heading.
 pub fn heading(ui: &mut Ui, text: &str) {
     let pal = theme::palette(ui.ctx());
-    ui.label(
-        egui::RichText::new(text)
-            .font(theme::font_bold(theme::HEADING))
-            .color(pal.text),
-    );
+    crate::fallback::note(ui.ctx(), text);
+    ui.label(crate::bidi::label(
+        text,
+        theme::font_bold(theme::HEADING),
+        pal.text,
+    ));
 }
 
 /// Secondary body text.
 pub fn muted(ui: &mut Ui, text: &str) {
     let pal = theme::palette(ui.ctx());
-    ui.label(egui::RichText::new(text).color(pal.text2));
+    crate::fallback::note(ui.ctx(), text);
+    ui.label(crate::bidi::label(
+        text,
+        theme::font(theme::BODY),
+        pal.text2,
+    ));
 }
 
 /// Painted inline message (error/info) with a glyph.
@@ -201,11 +209,12 @@ pub fn message(ui: &mut Ui, glyph: &str, text: &str, color: Color32) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = theme::SP1 + 2.0;
         ui.label(egui::RichText::new(glyph).size(theme::ICON_SM).color(color));
-        ui.label(
-            egui::RichText::new(text)
-                .size(theme::SMALL + 0.5)
-                .color(color),
-        );
+        crate::fallback::note(ui.ctx(), text);
+        ui.label(crate::bidi::label(
+            text,
+            theme::font(theme::SMALL + 0.5),
+            color,
+        ));
     });
 }
 

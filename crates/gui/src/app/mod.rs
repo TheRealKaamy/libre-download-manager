@@ -436,6 +436,7 @@ impl RdmApp {
         }
         if let Some(f) = self.pending_font.take() {
             ctx.set_fonts(crate::theme::fonts(f));
+            crate::fallback::reinstall(ctx);
             ctx.request_discard("font changed");
         }
     }

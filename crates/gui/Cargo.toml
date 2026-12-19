@@ -23,6 +23,9 @@ rdm-ipc.workspace = true
 eframe.workspace = true
 egui.workspace = true
 tracing.workspace = true
+# Right-to-left text (Persian, Arabic, Hebrew) in reading order: egui shapes
+# each run but doesn't order runs by direction yet.
+unicode-bidi.workspace = true
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["wgpu"] }

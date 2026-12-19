@@ -1,8 +1,8 @@
-//! Text in the list: laid out galleys, a cell's one or two lines, file type icons, and the status line of a download.
+//! Text in the list: laid out galleys (in reading order, with fonts found for
+//! any script, see `bidi` and `fallback`), a cell's one or two lines, file type icons, and the status line of a download.
 
 use std::sync::Arc;
 
-use egui::text::LayoutJob;
 use egui::{Color32, FontId, Galley, Painter, Rect, pos2};
 use egui_phosphor::regular as icon;
 use rdm_ipc::api::{ItemView, ProgressView};
@@ -18,7 +18,9 @@ pub(crate) fn galley(
     color: Color32,
     max_w: f32,
 ) -> Arc<Galley> {
-    let mut job = LayoutJob::simple_singleline(text.into(), font, color);
+    let text = text.into();
+    crate::fallback::note(painter.ctx(), &text);
+    let mut job = crate::bidi::job(text, font, color);
     job.wrap.max_width = max_w.max(0.0);
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;

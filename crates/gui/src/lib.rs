@@ -6,7 +6,9 @@
 )]
 
 mod app;
+mod bidi;
 pub mod chrome;
+mod fallback;
 pub mod fmt;
 mod list;
 mod sidebar;
