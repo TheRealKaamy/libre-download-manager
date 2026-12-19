@@ -3438,15 +3438,14 @@ dependencies = [
  "jiff",
  "rdm-catalog",
  "rdm-core",
+ "rdm-host",
  "rdm-ipc",
  "rdm-model",
  "rdm-platform",
- "rdm-sched",
- "rustls",
- "serde_json",
+ "rdm-testkit",
+ "rdm-testsrv",
  "tokio",
  "tracing-subscriber",
- "url",
 ]
 
 [[package]]

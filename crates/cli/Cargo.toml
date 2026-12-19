@@ -1,6 +1,6 @@
 [package]
 name = "rdm-cli"
-description = "rdm-cli: reference-compatible switches and modern subcommands"
+description = "rdm-cli: the command line client of the rdm app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,17 +15,19 @@ path = "src/main.rs"
 rdm-model = { workspace = true, features = ["schedule", "settings"] }
 anyhow.workspace = true
 clap.workspace = true
-rdm-catalog.workspace = true
-rdm-core.workspace = true
-rdm-ipc.workspace = true
+rdm-ipc = { workspace = true, features = ["client"] }
 rdm-platform.workspace = true
-rdm-sched.workspace = true
 jiff.workspace = true
-serde_json.workspace = true
-rustls.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true
-url.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# The tests run rdm-cli against an app in the test process, over the socket.
+rdm-catalog.workspace = true
+rdm-core.workspace = true
+rdm-host.workspace = true
+rdm-testkit.workspace = true
+rdm-testsrv.workspace = true

@@ -26,6 +26,7 @@ rdm-sched = { path = "crates/sched" }
 rdm-platform = { path = "crates/platform" }
 rdm-ipc = { path = "crates/ipc" }
 rdm-gui = { path = "crates/gui" }
+rdm-host = { path = "crates/host" }
 rdm-testsrv = { path = "crates/testsrv" }
 rdm-testkit = { path = "crates/testkit" }
 
