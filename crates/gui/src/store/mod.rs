@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use rdm_ipc::api::{
     CategoryView, CountdownView, DetailView, Event, EventMsg, HostInfo, ItemId, ItemStatus,
-    ItemView, ProgressView, QueueId, QueueView, Settings, Snapshot, WhenDone,
+    ItemView, ProgressView, QueueId, QueueView, Settings, Snapshot, UpdateView, WhenDone,
 };
 
 mod view;
@@ -28,6 +28,8 @@ pub struct Store {
     pub offline: bool,
     /// The global speed limit in force (bytes/s).
     pub global_limit: Option<u64>,
+    /// A newer version of rdm, while not skipped or dismissed.
+    pub update: Option<UpdateView>,
     /// The user's settings, as last read or changed.
     pub settings: Settings,
     snapshot_seq: u64,
@@ -104,6 +106,7 @@ impl Store {
         self.countdown = s.countdown;
         self.offline = !s.online;
         self.global_limit = s.global_limit;
+        self.update = s.update;
         self.ready = true;
         if let Some(View::Queue(q)) = &self.view
             && !self.queues.iter().any(|x| x.id == *q)
@@ -165,6 +168,7 @@ impl Store {
             Event::CountdownCancelled => self.countdown = None,
             Event::Network { online } => self.offline = !*online,
             Event::GlobalLimit(r) => self.global_limit = *r,
+            Event::UpdateAvailable(u) => self.update = Some(u.clone()),
             Event::SettingsChanged(s) => self.settings = (**s).clone(),
             Event::ShowUi { .. }
             | Event::Finished { .. }

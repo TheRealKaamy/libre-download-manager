@@ -214,6 +214,10 @@ settings! {
     columns: Columns = Columns::default(), "ui.columns";
     /// Addresses typed into Add URL, newest first.
     add_url_history: Vec<String> = Vec::new(), "ui.add_url_history";
+    /// Look for a newer version of rdm once a day.
+    check_updates: bool = true, "updates.check";
+    /// A version the user chose to skip; empty: none.
+    skip_version: String = String::new(), "updates.skip";
 }
 
 impl Settings {

@@ -108,6 +108,7 @@ impl Client for Fake {
                     page_opened: true,
                 }))
             }
+            Request::App(AppReq::CheckUpdates) => Ok(Reply::Update(None)),
             Request::App(AppReq::Snapshot) => Ok(Reply::Snapshot(Box::new((*self.snap).clone()))),
             Request::Settings(SettingsReq::Get) => Ok(Reply::Settings(Box::default())),
             Request::Settings(SettingsReq::FreeSpace { .. }) => {
@@ -163,6 +164,20 @@ impl Client for Fake {
     fn set_waker(&self, _w: Box<dyn Fn() + Send + Sync>) {
         self.wakes.fetch_add(1, Ordering::SeqCst);
         self.s.lock().unwrap().wakes += 1;
+    }
+}
+
+/// A newer version, as the host offers it.
+pub fn update_view() -> rdm_ipc::api::UpdateView {
+    rdm_ipc::api::UpdateView {
+        version: "0.15.0".into(),
+        summary: vec![
+            "Downloads that lost their connection resume faster.".into(),
+            "The menu bar follows the pointer once a menu is open.".into(),
+            "A new Updates section in Options.".into(),
+        ],
+        notes: "https://example.com/rdm/releases/v0.15.0".into(),
+        can_install: false,
     }
 }
 
@@ -240,6 +255,7 @@ pub fn snapshot(items: Vec<ItemView>, progress: Vec<ProgressView>) -> Snapshot {
             version: "test".into(),
             protocol: 1,
             default_dir: "/tmp".into(),
+            updates: true,
         },
         items,
         queues: vec![queue(1, "main", QueueKind::Download, true)],
@@ -248,6 +264,7 @@ pub fn snapshot(items: Vec<ItemView>, progress: Vec<ProgressView>) -> Snapshot {
         countdown: None,
         online: true,
         global_limit: None,
+        update: None,
     }
 }
 

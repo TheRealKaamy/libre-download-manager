@@ -58,6 +58,9 @@ pub struct HostConfig {
     /// The state folder and the log file, shown on the About page in Options.
     pub state_dir: Option<PathBuf>,
     pub log_file: Option<PathBuf>,
+    /// Where to look for a newer version; `None` (headless, tests, distro
+    /// packages) never looks.
+    pub updates: Option<crate::updates::UpdateSource>,
 }
 
 impl HostConfig {
@@ -73,6 +76,7 @@ impl HostConfig {
             countdown: crate::app::after::COUNTDOWN,
             state_dir: None,
             log_file: None,
+            updates: None,
         }
     }
 }
@@ -126,6 +130,7 @@ impl Host {
         tokio::spawn(crate::items::manager_events(host.clone()));
         tokio::spawn(crate::items::progress_fan_in(host.clone()));
         tokio::spawn(crate::queues::run_scheduler(host.clone()));
+        tokio::spawn(crate::updates::check_daily(host.clone()));
         // "When done" actions saved by the previous run.
         host.load_item_actions().await;
         // A batch whose last part finished while no desktop host ran.

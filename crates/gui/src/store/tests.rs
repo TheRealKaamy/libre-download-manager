@@ -43,6 +43,7 @@ pub fn snapshot(items: Vec<ItemView>) -> Snapshot {
             version: "0".into(),
             protocol: 1,
             default_dir: "/tmp".into(),
+            updates: false,
         },
         items,
         queues: vec![QueueView {
@@ -63,6 +64,7 @@ pub fn snapshot(items: Vec<ItemView>) -> Snapshot {
         countdown: None,
         online: true,
         global_limit: None,
+        update: None,
     }
 }
 

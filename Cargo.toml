@@ -45,6 +45,8 @@ rcgen = "0.14"
 httpdate = "1"
 rustls-platform-verifier = "0.7"
 url = "2.5"
+# Checks the signature of the update information (updater).
+minisign-verify = "0.3"
 unicode-bidi = "0.3"
 
 # data

@@ -123,6 +123,8 @@ fn app_method(r: &AppReq) -> &'static str {
         AppReq::RunCountdownNow => "app.run_countdown_now",
         AppReq::ShowUi { .. } => "app.show_ui",
         AppReq::Quit => "app.quit",
+        AppReq::CheckUpdates => "app.check_updates",
+        AppReq::SkipUpdate { .. } => "app.skip_update",
     }
 }
 
@@ -207,6 +209,7 @@ fn event_type(e: &Event) -> &'static str {
         Event::Captured => "captured",
         Event::Finished { .. } => "finished",
         Event::Notice { .. } => "notice",
+        Event::UpdateAvailable(_) => "update_available",
         Event::Resync => "resync",
         Event::Quitting => "quitting",
     }
@@ -231,6 +234,7 @@ fn reply_kind(r: &Reply) -> &'static str {
         Reply::Diagnostics(_) => "diagnostics",
         Reply::Items(_) => "items",
         Reply::Queues(_) => "queues",
+        Reply::Update(_) => "update",
     }
 }
 
@@ -262,6 +266,11 @@ fn every_request() -> Vec<Request> {
         }
         .into(),
         AppReq::Quit.into(),
+        AppReq::CheckUpdates.into(),
+        AppReq::SkipUpdate {
+            version: "0.15.0".into(),
+        }
+        .into(),
         ItemReq::Probe {
             url: "u".into(),
             referer: None,
@@ -332,7 +341,7 @@ fn every_request() -> Vec<Request> {
 #[test]
 fn every_method_keeps_its_frozen_name() {
     let all = every_request();
-    assert_eq!(all.len(), 41, "one sample per method");
+    assert_eq!(all.len(), 43, "one sample per method");
     let mut seen = std::collections::HashSet::new();
     for r in all {
         let v = serde_json::to_value(&r).unwrap();
@@ -365,6 +374,7 @@ fn every_event_and_answer_keeps_its_frozen_name() {
         },
         Event::Resync,
         Event::Quitting,
+        Event::UpdateAvailable(UpdateView::default()),
     ];
     for e in events {
         let v = serde_json::to_value(&e).unwrap();
@@ -384,6 +394,7 @@ fn every_event_and_answer_keeps_its_frozen_name() {
         Reply::Added(AddOutcome::Added(id)),
         Reply::Items(ItemsView::default()),
         Reply::Queues(QueuesView::default()),
+        Reply::Update(None),
     ];
     for r in replies {
         let v = serde_json::to_value(&r).unwrap();

@@ -58,7 +58,7 @@ impl Host {
     /// Check the values the patch sets, store the patch, then act on what
     /// changed. Only the patch is checked: a value stored out of range
     /// earlier must not block changing other settings.
-    async fn update_settings(&self, p: SettingsPatch) -> ApiResult<()> {
+    pub(crate) async fn update_settings(&self, p: SettingsPatch) -> ApiResult<()> {
         if p.is_empty() {
             return Ok(());
         }

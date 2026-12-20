@@ -18,6 +18,7 @@ name = "rdm"
 path = "src/main.rs"
 
 [dependencies]
+minisign-verify.workspace = true
 rdm-model = { workspace = true, features = ["schedule", "settings"] }
 anyhow.workspace = true
 interprocess.workspace = true

@@ -229,6 +229,10 @@ pub struct HostInfo {
     pub protocol: u32,
     /// The default download folder.
     pub default_dir: String,
+    /// It looks for newer versions (`app.check_updates` works). False in
+    /// builds a package manager updates.
+    #[serde(default)]
+    pub updates: bool,
 }
 
 /// The host's own state for the About page in Options (`system.diagnostics`).
@@ -292,6 +296,25 @@ pub struct Snapshot {
     /// The global speed limit in force now (bytes/s).
     #[serde(default)]
     pub global_limit: Option<u64>,
+    /// A newer version of rdm, when one was found and not skipped.
+    #[serde(default)]
+    pub update: Option<UpdateView>,
+}
+
+/// A newer version of rdm.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateView {
+    /// Its version, like `0.15.0`.
+    pub version: String,
+    /// A few lines on what changed, for the user.
+    #[serde(default)]
+    pub summary: Vec<String>,
+    /// The page with the full release notes and the downloads.
+    pub notes: String,
+    /// This copy of rdm can install it by itself; otherwise the user
+    /// downloads it from `notes`.
+    #[serde(default)]
+    pub can_install: bool,
 }
 
 /// Some downloads, read together with their live progress (the answer to
@@ -685,6 +708,17 @@ pub enum AppReq {
     /// Pause every download and quit the host.
     #[serde(rename = "app.quit")]
     Quit,
+    /// Look for a newer version now, also when checking is turned off or
+    /// the version was skipped. The answer is `update`: the newer version,
+    /// or `null` when this one is the newest.
+    #[serde(rename = "app.check_updates")]
+    CheckUpdates,
+    /// Don't offer this version again (a newer one is offered).
+    #[serde(rename = "app.skip_update")]
+    SkipUpdate {
+        /// The version to skip.
+        version: String,
+    },
 }
 
 /// Downloads.
@@ -934,6 +968,8 @@ pub enum Reply {
     Items(ItemsView),
     /// Answer to [`QueueReq::List`].
     Queues(QueuesView),
+    /// Answer to [`AppReq::CheckUpdates`]: the newer version, if any.
+    Update(Option<UpdateView>),
 }
 
 /// A failed request. `message` is user-facing.
@@ -1081,6 +1117,8 @@ pub enum Event {
         #[serde(default)]
         item: Option<ItemId>,
     },
+    /// A newer version of rdm was found.
+    UpdateAvailable(UpdateView),
     /// The subscriber fell behind; re-read the snapshot.
     Resync,
     /// The host is shutting down.

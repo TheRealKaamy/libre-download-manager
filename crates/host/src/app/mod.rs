@@ -19,6 +19,8 @@ use crate::views;
 
 pub(crate) struct App {
     after: Mutex<after::After>,
+    /// The newer version found last (see `updates.rs`).
+    pub(crate) update: Mutex<Option<rdm_ipc::api::UpdateView>>,
     quit: Notify,
     /// A quit was asked for (kept, so a request before anyone waits counts).
     quit_asked: AtomicBool,
@@ -32,6 +34,7 @@ impl Default for App {
     fn default() -> Self {
         Self {
             after: Mutex::default(),
+            update: Mutex::default(),
             quit: Notify::new(),
             quit_asked: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
@@ -85,6 +88,8 @@ impl Host {
                 self.request_quit();
                 Ok(Reply::Ok)
             }
+            AppReq::CheckUpdates => self.check_updates(true).await.map(Reply::Update),
+            AppReq::SkipUpdate { version } => self.skip_update(version).await.map(|()| Reply::Ok),
         }
     }
 
@@ -93,6 +98,7 @@ impl Host {
             version: env!("CARGO_PKG_VERSION").into(),
             protocol: rdm_ipc::PROTOCOL_VERSION,
             default_dir: self.ctx.default_dir().await.to_string_lossy().into_owned(),
+            updates: self.ctx.cfg.updates.is_some(),
         }
     }
 
@@ -148,6 +154,7 @@ impl Host {
             countdown: self.countdown(),
             online: !self.is_offline(),
             global_limit: self.ctx.manager.global_limit(),
+            update: self.update(),
         })
     }
 

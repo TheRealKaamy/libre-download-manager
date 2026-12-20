@@ -20,6 +20,7 @@ pub mod net;
 mod publish;
 pub mod queues;
 mod settings;
+pub mod updates;
 pub mod views;
 
 pub use app::after::{GroupFn, PowerFn};

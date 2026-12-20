@@ -249,11 +249,35 @@ fn host_config(
         group: (!a.headless).then(|| -> rdm_host::GroupFn { Arc::new(group_action) }),
         state_dir: Some(state_dir.to_path_buf()),
         log_file,
+        updates: update_source(a),
         ..HostConfig::new(
             rdm_platform::paths::download_dir(),
             rdm_core::download::Policy::default(),
         )
     }
+}
+
+/// The public half of the release signing key (see docs/RELEASING.md).
+const UPDATE_KEY: &str = include_str!("../../../packaging/update-key.pub");
+/// The newest release's update information.
+const UPDATE_URL: &str = "https://github.com/TheRealKaamy/rdm/releases/latest/download/update.json";
+
+/// Where to look for updates. Only with a window (not headless, not started
+/// by rdm-cli), only once a release key is built in, and never in a build
+/// made with `RDM_UPDATES=off` (distro packages: their package manager
+/// updates rdm).
+fn update_source(a: &Args) -> Option<rdm_host::updates::UpdateSource> {
+    let has_key = UPDATE_KEY.lines().filter(|l| !l.trim().is_empty()).count() >= 2;
+    if a.headless || !has_key || option_env!("RDM_UPDATES") == Some("off") {
+        return None;
+    }
+    Some(rdm_host::updates::UpdateSource {
+        url: UPDATE_URL.parse().ok()?,
+        public_key: UPDATE_KEY.into(),
+        current: env!("CARGO_PKG_VERSION").into(),
+        first: std::time::Duration::from_mins(1),
+        every: std::time::Duration::from_hours(24),
+    })
 }
 
 async fn start_queue_named(host: &Arc<Host>, name: &str) -> anyhow::Result<()> {

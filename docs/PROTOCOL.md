@@ -90,7 +90,7 @@ the list.
 
 | Method | Parameters | Answer |
 |---|---|---|
-| `app.hello` | `protocol` | `hello`: `version`, `protocol`, `default_dir` |
+| `app.hello` | `protocol` | `hello`: `version`, `protocol`, `default_dir`, `updates` (the host looks for new versions) |
 | `app.snapshot` | | `snapshot` |
 | `app.subscribe` | | `ok`, then events |
 | `app.diagnostics` | | `diagnostics`: version, OS, memory, threads, folders |
@@ -100,6 +100,12 @@ the list.
 | `app.run_countdown_now` | | `ok` |
 | `app.show_ui` | [`add_url`], [`batch`], [`quit`] | `ok`; refused (`unsupported`) when the host has no window |
 | `app.quit` | | `ok`; the host pauses its downloads and quits |
+| `app.check_updates` | | `update`: the newer version or `null`; refused (`unsupported`) when the host doesn't look for updates, `network` when it couldn't |
+| `app.skip_update` | `version` | `ok`; that version isn't offered again (`app.check_updates` still finds it) |
+
+A newer version is `version`, `summary` (a few lines of what's new), `notes`
+(the release page) and `can_install`. The host offers it in the event
+`update_available` and in the snapshot's `update`.
 
 ### items
 
@@ -188,6 +194,7 @@ An event is `{"type": ..., "data": ...}` inside `params.event`, with its
 | `captured` | | rdm took a download from the browser (`browser.take` fetches it). |
 | `finished` | `id`, `by_queue` | A download finished. |
 | `notice` | `level`, `text`, [`item`] | A message for the user. |
+| `update_available` | a newer version | The host found a newer version of rdm. |
 | `resync` | | This connection missed events: read the snapshot again. |
 | `quitting` | | The host is shutting down. |
 
@@ -223,6 +230,9 @@ for example), because an older client would fail to read the whole event.
 
 ## History
 
+- Version 3, later additions (rdm 0.14.0): `app.check_updates`,
+  `app.skip_update`, the event `update_available`, `update` in the snapshot,
+  `updates` in `hello`.
 - Version 3 (rdm 0.14.0): `items.get` and `queues.list`, frames up to
   64 MiB, and new connections closed while the host quits. It also marks the
   changes that went in after the first builds that said version 2 (between
