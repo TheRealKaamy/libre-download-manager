@@ -1,18 +1,38 @@
-<img src="packaging/icons/rdm.svg" width="96" height="96" alt="">
+<p align="center">
+  <img src="packaging/icons/rdm.svg" width="96" height="96" alt="">
+</p>
 
-# rdm
+<h1 align="center">rdm</h1>
 
-rdm is a download manager for Linux and Windows, written in Rust.
+<p align="center">
+  <b>A download manager for Linux and Windows, written in Rust.</b><br>
+  Fast downloads in parts, and downloads that resume after a crash, a lost
+  network or an expired link.
+</p>
 
-It does two things well:
+<p align="center">
+  <a href="https://github.com/TheRealKaamy/rdm/actions/workflows/ci.yml"><img src="https://github.com/TheRealKaamy/rdm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-informational" alt="Platforms: Linux, Windows">
+  <img src="https://img.shields.io/badge/status-early-yellow" alt="Status: early">
+</p>
 
-- **It is fast.** A file is split into parts that download at the same time over
-  several connections. When one part finishes, its connection helps with the
-  slowest part that is left, so a slow connection can't hold up the whole file.
-- **It can always resume.** rdm writes down what it has saved in a way that
-  survives crashes and power loss. When you resume, it checks that the file on
-  the server is still the same one. If a download link expires, you can give rdm
-  a new link and it carries on where it stopped.
+<p align="center">
+  <a href="https://github.com/TheRealKaamy/rdm/releases">Download</a> |
+  <a href="#build-from-source">Build from source</a> |
+  <a href="#documentation">Documentation</a> |
+  <a href="CHANGELOG.md">What's new</a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshot-dark.png">
+  <img src="docs/images/screenshot-light.png" alt="The rdm window with a list of downloads: some downloading over 16 connections each, some queued, finished, paused and failed">
+</picture>
+
+| | |
+|---|---|
+| **Fast.** A file is split into parts that download at the same time over several connections. When one part finishes, its connection helps with the slowest part left, so one slow connection can't hold up the file. | **It can always resume.** rdm writes down what it has saved in a way that survives crashes and power loss, and checks that the file on the server is still the same one. If a link expires, give rdm a new one and it carries on. |
+| **Works with your browser.** rdm takes over downloads from Chrome, Edge, Brave, Vivaldi, Chromium, Firefox and LibreWolf, with the site's login, so they can resume too. | **Runs on its own.** Queues with start and stop times, speed and data limits, and "when done" actions like sleep or shut down. |
 
 rdm is a hobby project and still early. It works well for daily use, but
 expect rough edges.
@@ -40,7 +60,9 @@ expect rough edges.
 
 ## Install
 
-Download a package from the releases page.
+Download a package from the
+[releases page](https://github.com/TheRealKaamy/rdm/releases). Each release
+has a `SHA256SUMS` file to check the downloads against.
 
 **Linux:** unpack the `.tar.gz` and run `./install.sh`. It installs for your
 user only, into `~/.local`, and needs no root. Add `--autostart` to start rdm in
@@ -49,10 +71,9 @@ the tray when you log in. `./uninstall.sh` removes it again.
 **Windows:** run the `.msi`. It installs rdm for your user only, needs no
 admin rights, and adds rdm to the Start menu. To update, run the newer `.msi`:
 it replaces the installed version and keeps your settings and download list.
-Remove rdm from Settings > Apps. If you'd rather not use an installer, unpack
-the `.zip` and double-click `Install rdm.cmd`, or run `rdm.exe` from the
-folder. Windows may warn that the app comes from an unknown publisher, because
-it isn't signed yet.
+Remove rdm from Settings > Apps. The `.zip` is the portable version: unpack it
+and run `rdm.exe` from the folder. Windows may warn that the app comes from an
+unknown publisher, because it isn't signed yet.
 
 macOS builds, but nobody tests it yet and some parts (tray, notifications) are
 missing there.
@@ -91,12 +112,23 @@ just test      # run the tests
 just --list    # everything else
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to help out,
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the code fits together,
-[docs/PROTOCOL.md](docs/PROTOCOL.md) to write your own client for rdm, and
-[docs/RELEASING.md](docs/RELEASING.md) for the steps of a release. What changed
-in each version is in [CHANGELOG.md](CHANGELOG.md).
+## Documentation
 
-## License
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to help, the rules and the commands
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the code fits together
+- [docs/PROTOCOL.md](docs/PROTOCOL.md): write your own client for rdm
+- [docs/RELEASING.md](docs/RELEASING.md): the steps of a release
+- [CHANGELOG.md](CHANGELOG.md): what changed in each version
 
-MIT. See [LICENSE](LICENSE).
+## Security
+
+Please report security problems privately, as described in
+[SECURITY.md](SECURITY.md), not in a public issue.
+
+## License and credits
+
+rdm is under the MIT license, see [LICENSE](LICENSE).
+
+It is built on many Rust crates; each release package has their licenses in
+its `licenses` folder. The fonts are Inter and Fira Sans, both under the SIL
+Open Font License. [NOTICE](NOTICE) lists what is bundled in this repository.
