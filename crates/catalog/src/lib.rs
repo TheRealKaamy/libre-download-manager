@@ -3,6 +3,7 @@
 //!
 //! [`Catalog`] implements [`rdm_core::journal::Journal`]. The app reaches it through
 //! [`Db`], which runs it on a thread of its own.
+#![warn(missing_docs)]
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
@@ -26,15 +27,24 @@ mod schema;
 pub use db::Db;
 pub use schema::SCHEMA_VERSION;
 
+/// Why the catalog couldn't be opened or used.
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
+    /// The database failed.
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    /// The file was made by a newer rdm, with a schema this build doesn't know.
     #[error("catalog schema version {found} is newer than this build ({SCHEMA_VERSION})")]
-    TooNew { found: i64 },
+    TooNew {
+        /// The schema version found in the file.
+        found: i64,
+    },
+    /// The catalog's folder couldn't be created.
     #[error("cannot create {path}: {source}")]
     Dir {
+        /// The folder.
         path: PathBuf,
+        /// What the system said.
         source: std::io::Error,
     },
 }
@@ -57,6 +67,7 @@ impl Catalog {
         Self::init(Connection::open(path)?)
     }
 
+    /// A catalog that lives in memory only (tests, a throwaway host).
     pub fn open_in_memory() -> Result<Self, CatalogError> {
         Self::init(Connection::open_in_memory()?)
     }

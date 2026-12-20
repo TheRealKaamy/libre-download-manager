@@ -13,12 +13,14 @@ use serde::{Deserialize, Serialize};
 pub enum Days {
     /// A single date.
     Once(Date),
+    /// Every day.
     Daily,
     /// Chosen weekdays (Monday is bit 0, Sunday is bit 6).
     Weekdays(u8),
 }
 
 impl Days {
+    /// Chosen weekdays from a list.
     pub fn weekdays(days: &[Weekday]) -> Self {
         Days::Weekdays(
             days.iter()

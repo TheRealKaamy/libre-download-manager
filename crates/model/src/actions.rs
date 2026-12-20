@@ -13,19 +13,28 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum CompletionAction {
+    /// Open a file with its default program.
     OpenFile {
+        /// The file.
         path: PathBuf,
     },
     /// `[File]` in `args` is replaced by the file path (as one argument).
     RunProgram {
+        /// The program, run without a shell.
         program: PathBuf,
+        /// Its arguments.
         args: Vec<String>,
     },
+    /// Quit rdm.
     ExitApp,
+    /// Shut the computer down.
     Shutdown {
+        /// Even if programs try to delay it.
         force: bool,
     },
+    /// Put the computer to sleep.
     Sleep,
+    /// Hibernate the computer.
     Hibernate,
 }
 
@@ -55,14 +64,18 @@ impl CompletionAction {
 pub enum WhenDone {
     /// Quit rdm (downloads are paused first).
     Exit,
+    /// Put the computer to sleep.
     Sleep,
+    /// Hibernate the computer.
     Hibernate,
+    /// Shut the computer down.
     Shutdown,
     /// Shut down even if programs try to delay it.
     ForceShutdown,
 }
 
 impl WhenDone {
+    /// Every choice, in the order menus list them.
     pub const ALL: [Self; 5] = [
         Self::Exit,
         Self::Sleep,

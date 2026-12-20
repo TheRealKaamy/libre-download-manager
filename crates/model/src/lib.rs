@@ -3,6 +3,7 @@
 //! the engine included. Queue schedules need jiff and sit behind the
 //! `schedule` feature; the user's settings need `serde_json` and sit behind the
 //! `settings` feature.
+#![warn(missing_docs)]
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)

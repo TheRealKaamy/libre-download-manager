@@ -25,22 +25,32 @@ pub enum Phase {
     /// Started but waiting for a free slot (global cap).
     #[default]
     Waiting,
+    /// Asking the server about the file.
     Probing,
+    /// Receiving data.
     Downloading,
+    /// Checking the file and moving it into place.
     Finalizing,
+    /// Waiting before the next try, after an error.
     Retrying,
+    /// The disk is full: it goes on by itself once there is room.
     WaitingForSpace,
+    /// Done.
     Completed,
+    /// Stopped; it can resume.
     Paused,
 }
 
 /// One download in the list. Live numbers come separately ([`ProgressView`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ItemView {
+    /// The download's id.
     pub id: ItemId,
+    /// Where it downloads from.
     pub url: String,
     /// Display name: chosen name, server name, or the last URL path segment.
     pub name: String,
+    /// The folder it saves into.
     pub dest_dir: String,
     /// Final file path once known (after the probe).
     #[serde(default)]
@@ -54,26 +64,35 @@ pub struct ItemView {
     /// Where `checksum` came from: `None` when the user typed it.
     #[serde(default)]
     pub checksum_source: Option<ChecksumSource>,
+    /// The category name.
     #[serde(default)]
     pub category: Option<String>,
+    /// The user's note.
     #[serde(default)]
     pub description: Option<String>,
+    /// Where it stands.
     pub status: ItemStatus,
+    /// The size in bytes, once known.
     #[serde(default)]
     pub total: Option<u64>,
     /// Bytes safely on disk.
     #[serde(default)]
     pub done: u64,
+    /// The server allows resuming.
     #[serde(default)]
     pub resumable: bool,
+    /// When it was added, unix seconds.
     pub added_unix: i64,
+    /// When it last ran, unix seconds.
     #[serde(default)]
     pub last_try_unix: Option<i64>,
+    /// Why the last run failed, for the user.
     #[serde(default)]
     pub last_error: Option<String>,
     /// Queue membership (an item is in at most one queue).
     #[serde(default)]
     pub queue: Option<QueueId>,
+    /// The page it came from, sent as the referrer.
     #[serde(default)]
     pub referer: Option<String>,
     /// Speed limit in bytes/s.
@@ -87,9 +106,11 @@ pub struct ItemView {
 /// A pending "when done" action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountdownView {
+    /// The action.
     pub action: WhenDone,
     /// Why, for the user ("Queue Main finished").
     pub reason: String,
+    /// When it runs, unix seconds.
     pub deadline_unix: i64,
 }
 
@@ -97,9 +118,13 @@ pub struct CountdownView {
 /// up to `durable`. Joined up by the host (at most 64 per item in list updates).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span {
+    /// First byte.
     pub start: u64,
+    /// One past the last byte.
     pub end: u64,
+    /// Received up to here.
     pub cursor: u64,
+    /// Safely on disk up to here.
     pub durable: u64,
     /// Number of connections writing this span (0 = idle, 2 = endgame race).
     #[serde(default)]
@@ -110,42 +135,62 @@ pub struct Span {
 /// something changes).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProgressView {
+    /// The download's id.
     pub id: ItemId,
+    /// What it is doing.
     pub phase: Phase,
+    /// The file name, once known.
     #[serde(default)]
     pub name: Option<String>,
+    /// The size in bytes, once known.
     #[serde(default)]
     pub total: Option<u64>,
+    /// Bytes received.
     pub received: u64,
+    /// Bytes safely on disk.
     pub durable: u64,
     /// Bytes per second.
     pub speed: f64,
+    /// Seconds left at the current speed.
     #[serde(default)]
     pub eta_secs: Option<u64>,
+    /// The server allows resuming.
     #[serde(default)]
     pub resumable: bool,
     /// Live connections.
     #[serde(default)]
     pub live: u32,
+    /// The try this run is on (counts the tries that saved nothing new).
     #[serde(default)]
     pub attempt: u32,
+    /// The progress map (see [`Span`]).
     #[serde(default)]
     pub spans: Vec<Span>,
 }
 
+/// A queue and its downloads.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueueView {
+    /// The queue's id.
     pub id: QueueId,
+    /// Its stored name (the built-in ones: `main` and `sync`).
     pub name: String,
+    /// Download queue or synchronization queue.
     pub kind: QueueKind,
+    /// Made by rdm: it can't be deleted.
     pub builtin: bool,
+    /// How many of its downloads run at once.
     pub max_parallel: u32,
+    /// How many times one download is tried before the queue moves on.
     #[serde(default)]
     pub retry_cap: Option<u32>,
+    /// When it starts and stops by itself.
     #[serde(default)]
     pub schedule: Option<Schedule>,
+    /// What to do when it finishes.
     #[serde(default)]
     pub actions: Vec<CompletionAction>,
+    /// It is running now.
     pub running: bool,
     /// Items in queue order.
     #[serde(default)]
@@ -163,27 +208,37 @@ impl QueueView {
     }
 }
 
+/// A download category.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CategoryView {
+    /// The name shown in the sidebar.
     pub name: String,
+    /// File extensions in lower case, without the dot.
     pub extensions: Vec<String>,
+    /// Where such files go; `None`: the default folder.
     #[serde(default)]
     pub folder: Option<String>,
 }
 
+/// The answer to `app.hello`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostInfo {
+    /// The host's version.
     pub version: String,
+    /// The protocol version it speaks.
     pub protocol: u32,
+    /// The default download folder.
     pub default_dir: String,
 }
 
 /// The host's own state for the About page in Options (`system.diagnostics`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagnosticsView {
+    /// The host's version.
     pub version: String,
     /// `linux`, `windows`, `macos` and so on.
     pub os: String,
+    /// `x86_64`, `aarch64` and so on.
     pub arch: String,
     /// Seconds since the host started.
     pub uptime_secs: u64,
@@ -193,6 +248,7 @@ pub struct DiagnosticsView {
     /// rdm's own memory (bytes): heap, buffers, driver allocations.
     #[serde(default)]
     pub private_bytes: Option<u64>,
+    /// Threads in the host process.
     #[serde(default)]
     pub threads: Option<u32>,
     /// Download write buffers reserved now (bytes).
@@ -215,11 +271,17 @@ pub struct DiagnosticsView {
 /// Everything a client needs to draw the list; events after `seq` follow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// The sequence number of the last event before this snapshot.
     pub seq: u64,
+    /// The host's version and folders.
     pub info: HostInfo,
+    /// Every download.
     pub items: Vec<ItemView>,
+    /// Every queue.
     pub queues: Vec<QueueView>,
+    /// Every category.
     pub categories: Vec<CategoryView>,
+    /// Live progress of the running downloads.
     pub progress: Vec<ProgressView>,
     /// A countdown in progress.
     #[serde(default)]
@@ -237,10 +299,14 @@ pub struct Snapshot {
 pub struct ProbeView {
     /// After redirects.
     pub final_url: String,
+    /// The name rdm would save it as.
     pub file_name: String,
+    /// The size in bytes, when the server says.
     #[serde(default)]
     pub size: Option<u64>,
+    /// The server allows resuming.
     pub resumable: bool,
+    /// The MIME type the server sent.
     #[serde(default)]
     pub content_type: Option<String>,
     /// Category from the site rules / extension, if any.
@@ -252,6 +318,7 @@ pub struct ProbeView {
     /// "checksum-file").
     #[serde(default)]
     pub checksum: Option<String>,
+    /// Where `checksum` came from.
     #[serde(default)]
     pub checksum_source: Option<ChecksumSource>,
 }
@@ -268,23 +335,30 @@ pub enum DuplicateChoice {
     ShowExisting,
 }
 
+/// A download to add.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AddRequest {
+    /// Where to download from.
     pub url: String,
     /// Default: the category folder, then the default download folder.
     #[serde(default)]
     pub dest_dir: Option<String>,
+    /// The name to save as; default: the server's name.
     #[serde(default)]
     pub file_name: Option<String>,
+    /// The user's note.
     #[serde(default)]
     pub description: Option<String>,
+    /// The page it came from, sent as the referrer.
     #[serde(default)]
     pub referer: Option<String>,
+    /// The category; default: from the site rules and the extension.
     #[serde(default)]
     pub category: Option<String>,
     /// Put into this queue ("Download later"); `None` with `start` = download now.
     #[serde(default)]
     pub queue: Option<QueueId>,
+    /// Start at once.
     #[serde(default)]
     pub start: bool,
     /// Answer to a previous [`AddOutcome::Duplicate`].
@@ -311,6 +385,7 @@ pub struct AddRequest {
 pub struct BrowserView {
     /// `chrome`, `edge`, `brave`, `vivaldi`, `chromium`, `firefox`, `librewolf`.
     pub id: String,
+    /// The browser's name for the user.
     pub name: String,
     /// Firefox family (else Chromium family): the steps differ.
     #[serde(default)]
@@ -326,6 +401,7 @@ pub struct BrowserView {
 /// Result of [`BrowserReq::Setup`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserSetup {
+    /// The browser, after the setup.
     pub browser: BrowserView,
     /// The extension's folder (load it as an unpacked extension).
     pub extension_dir: String,
@@ -346,14 +422,17 @@ pub struct LinkBatch {
     /// The page the links are on (sent as the referrer).
     #[serde(default)]
     pub page: Option<String>,
+    /// The browser's User-Agent.
     #[serde(default)]
     pub user_agent: Option<String>,
+    /// The links, in page order.
     pub links: Vec<BrowserLink>,
 }
 
 /// One link of a [`LinkBatch`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserLink {
+    /// The link's address.
     pub url: String,
     /// The link's text on the page.
     #[serde(default)]
@@ -366,6 +445,7 @@ pub struct BrowserLink {
 /// A download offered by the browser extension.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capture {
+    /// The download's address.
     pub url: String,
     /// The page the download came from.
     #[serde(default)]
@@ -373,6 +453,7 @@ pub struct Capture {
     /// The browser's cookies for the address (`name=value; ...`).
     #[serde(default)]
     pub cookies: Option<String>,
+    /// The browser's User-Agent.
     #[serde(default)]
     pub user_agent: Option<String>,
     /// The name the browser chose.
@@ -381,6 +462,7 @@ pub struct Capture {
     /// Bytes, when the browser knows.
     #[serde(default)]
     pub size: Option<u64>,
+    /// The MIME type, when the browser knows.
     #[serde(default)]
     pub mime: Option<String>,
     /// From "Download with rdm" in a link's menu: taken whatever the file type.
@@ -388,9 +470,11 @@ pub struct Capture {
     pub forced: bool,
 }
 
+/// The answer to `items.add`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AddOutcome {
+    /// Added with this id.
     Added(ItemId),
     /// Ask the user, then re-send with `on_duplicate`.
     Duplicate {
@@ -408,12 +492,16 @@ pub enum AddOutcome {
 /// Editable item fields (`None` = unchanged).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ItemPatch {
+    /// The new address (a fresh link for the same file).
     #[serde(default)]
     pub url: Option<String>,
+    /// The new note.
     #[serde(default)]
     pub description: Option<String>,
+    /// The new referrer.
     #[serde(default)]
     pub referer: Option<String>,
+    /// The new category.
     #[serde(default)]
     pub category: Option<String>,
     /// `Some("")` removes it. A finished download is checked at once.
@@ -424,8 +512,10 @@ pub struct ItemPatch {
 /// Queue settings (`None` = unchanged).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct QueuePatch {
+    /// The new name.
     #[serde(default)]
     pub name: Option<String>,
+    /// How many downloads run at once.
     #[serde(default)]
     pub max_parallel: Option<u32>,
     /// `Some(None)` clears the cap.
@@ -442,6 +532,7 @@ pub struct QueuePatch {
         deserialize_with = "rdm_model::patch::present"
     )]
     pub schedule: Option<Option<Schedule>>,
+    /// What to do when the queue finishes.
     #[serde(default)]
     pub actions: Option<Vec<CompletionAction>>,
 }
@@ -454,10 +545,15 @@ pub struct QueuePatch {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Request {
+    /// `app.*`
     App(AppReq),
+    /// `items.*`
     Items(ItemReq),
+    /// `queues.*`
     Queues(QueueReq),
+    /// `browser.*`
     Browser(BrowserReq),
+    /// `settings.*`
     Settings(SettingsReq),
 }
 
@@ -506,8 +602,12 @@ into_request!(AppReq => App, ItemReq => Items, QueueReq => Queues, BrowserReq =>
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
 pub enum AppReq {
+    /// The first request of a connection: compare protocol versions.
     #[serde(rename = "app.hello")]
-    Hello { protocol: u32 },
+    Hello {
+        /// The client's [`crate::PROTOCOL_VERSION`].
+        protocol: u32,
+    },
     /// Everything a client shows: downloads, queues, categories, live progress.
     #[serde(rename = "app.snapshot")]
     Snapshot,
@@ -525,7 +625,9 @@ pub enum AppReq {
     /// setting it here clears it everywhere else (queues' too).
     #[serde(rename = "app.set_when_done")]
     SetWhenDone {
+        /// The download.
         id: ItemId,
+        /// The action; `None` clears it.
         action: Option<WhenDone>,
     },
     /// When every download in `ids` has finished, do `action` once. `ids[0]` is
@@ -533,9 +635,12 @@ pub enum AppReq {
     /// takes it out of the batch.
     #[serde(rename = "app.set_group_action")]
     SetGroupAction {
+        /// The downloads; the first one is the "first file".
         ids: Vec<ItemId>,
+        /// What to do.
         action: GroupAction,
     },
+    /// Stop the countdown; the action doesn't run.
     #[serde(rename = "app.cancel_countdown")]
     CancelCountdown,
     /// Run the counting-down action now.
@@ -545,14 +650,17 @@ pub enum AppReq {
     /// that text (empty: blank), `batch` the batch window.
     #[serde(rename = "app.show_ui")]
     ShowUi {
+        /// Open Add URL with this text (empty: blank).
         #[serde(default)]
         add_url: Option<String>,
+        /// Open the batch window.
         #[serde(default)]
         batch: bool,
         /// Ask "Quit rdm?" (the tray's Quit while downloads run).
         #[serde(default)]
         quit: bool,
     },
+    /// Pause every download and quit the host.
     #[serde(rename = "app.quit")]
     Quit,
 }
@@ -564,66 +672,129 @@ pub enum ItemReq {
     /// Ask the server about a URL without adding it (the File Info dialog).
     #[serde(rename = "items.probe")]
     Probe {
+        /// The address.
         url: String,
+        /// The page it came from, sent as the referrer.
         #[serde(default)]
         referer: Option<String>,
         /// The browser's cookies for the address (`name=value; ...`), when the
         /// download came from the browser.
         #[serde(default)]
         cookies: Option<String>,
+        /// The browser's User-Agent.
         #[serde(default)]
         user_agent: Option<String>,
     },
+    /// Add a download.
     #[serde(rename = "items.add")]
     Add(AddRequest),
+    /// Start or resume downloads.
     #[serde(rename = "items.start")]
-    Start { ids: Vec<ItemId> },
+    Start {
+        /// The downloads.
+        ids: Vec<ItemId>,
+    },
+    /// Pause downloads.
     #[serde(rename = "items.pause")]
-    Pause { ids: Vec<ItemId> },
+    Pause {
+        /// The downloads.
+        ids: Vec<ItemId>,
+    },
+    /// Pause every running download.
     #[serde(rename = "items.pause_all")]
     PauseAll,
+    /// Remove downloads from the list.
     #[serde(rename = "items.remove")]
     Remove {
+        /// The downloads.
         ids: Vec<ItemId>,
         /// Also move finished files to the trash.
         #[serde(default)]
         delete_files: bool,
     },
+    /// Remove every completed download from the list (files stay).
     #[serde(rename = "items.remove_completed")]
     RemoveCompleted,
+    /// Change a download's address, note, referrer, category or checksum.
     #[serde(rename = "items.update")]
-    Update { id: ItemId, patch: ItemPatch },
+    Update {
+        /// The download.
+        id: ItemId,
+        /// The changes.
+        patch: ItemPatch,
+    },
     /// Set (`Some`) or clear a download's speed limit in bytes/s; applies at once
     /// if it is running and is kept for later runs.
     #[serde(rename = "items.set_speed_limit")]
-    SetSpeedLimit { id: ItemId, limit: Option<u64> },
+    SetSpeedLimit {
+        /// The download.
+        id: ItemId,
+        /// Bytes per second; `None`: no limit.
+        limit: Option<u64>,
+    },
     /// Send detailed progress (connections, disk map) for this download.
     #[serde(rename = "items.watch_detail")]
-    WatchDetail { id: Option<ItemId> },
+    WatchDetail {
+        /// The download; `None` stops.
+        id: Option<ItemId>,
+    },
 }
 
 /// Queues and categories.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
 pub enum QueueReq {
+    /// Make an empty queue.
     #[serde(rename = "queues.create")]
-    Create { name: String, kind: QueueKind },
+    Create {
+        /// Its name, unique among queues.
+        name: String,
+        /// Download queue or synchronization queue.
+        kind: QueueKind,
+    },
+    /// Change a queue's settings.
     #[serde(rename = "queues.update")]
-    Update { id: QueueId, patch: QueuePatch },
+    Update {
+        /// The queue.
+        id: QueueId,
+        /// The changes.
+        patch: QueuePatch,
+    },
+    /// Delete a queue (not a built-in one). Its downloads stay in the list.
     #[serde(rename = "queues.delete")]
-    Delete { id: QueueId },
+    Delete {
+        /// The queue.
+        id: QueueId,
+    },
+    /// Start a queue now.
     #[serde(rename = "queues.start")]
-    Start { id: QueueId },
+    Start {
+        /// The queue.
+        id: QueueId,
+    },
+    /// Stop a queue: its running downloads pause.
     #[serde(rename = "queues.stop")]
-    Stop { id: QueueId },
+    Stop {
+        /// The queue.
+        id: QueueId,
+    },
+    /// Put a queue's downloads in this order.
     #[serde(rename = "queues.set_order")]
-    SetOrder { id: QueueId, ids: Vec<ItemId> },
+    SetOrder {
+        /// The queue.
+        id: QueueId,
+        /// Its downloads in the new order (ids not in the queue are ignored).
+        ids: Vec<ItemId>,
+    },
     /// Move items into a queue (`None` = out of any queue).
     #[serde(rename = "queues.move_items")]
     MoveItems {
+        /// The downloads.
         ids: Vec<ItemId>,
+        /// The queue; `None`: out of any queue.
         to: Option<QueueId>,
     },
+    /// Add a category, or replace the one with the same name.
     #[serde(rename = "queues.set_category")]
     SetCategory(CategoryView),
 }
@@ -654,7 +825,10 @@ pub enum BrowserReq {
     /// Set up one browser (Options > Browsers): register `rdm-nmh` with it, put the
     /// extension in rdm's folder and open the browser's extensions page.
     #[serde(rename = "browser.setup")]
-    Setup { id: String },
+    Setup {
+        /// The browser's id, as [`BrowserView::id`].
+        id: String,
+    },
 }
 
 /// Settings, and the system settings Options shows next to them.
@@ -673,27 +847,41 @@ pub enum SettingsReq {
     Autostart,
     /// Turn starting at sign-in (minimized, in the tray) on or off.
     #[serde(rename = "settings.set_autostart")]
-    SetAutostart { on: bool },
+    SetAutostart {
+        /// On or off.
+        on: bool,
+    },
     /// Free bytes where `dir` is (a missing folder: its nearest parent).
     #[serde(rename = "settings.free_space")]
-    FreeSpace { dir: String },
+    FreeSpace {
+        /// The folder.
+        dir: String,
+    },
 }
 
 /// A successful answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
+    /// Done; nothing to say.
     Ok,
+    /// Answer to [`AppReq::Hello`].
     Hello(HostInfo),
+    /// Answer to [`AppReq::Snapshot`].
     Snapshot(Box<Snapshot>),
+    /// Answer to [`ItemReq::Add`].
     Added(AddOutcome),
+    /// Answer to [`ItemReq::Probe`].
     Probed(ProbeView),
+    /// Answer to [`QueueReq::Create`]: the new queue's id.
     QueueCreated(QueueId),
     /// Answer to [`SettingsReq::Get`].
     Settings(Box<Settings>),
     /// Answer to [`SettingsReq::Autostart`].
     Autostart {
+        /// This system lets rdm start at sign-in.
         supported: bool,
+        /// It is turned on.
         on: bool,
     },
     /// Answer to [`SettingsReq::FreeSpace`]: `None` when unknown.
@@ -705,8 +893,11 @@ pub enum Reply {
     Captures(Vec<Capture>),
     /// Answer to [`BrowserReq::TakeLinks`], oldest first.
     LinkBatches(Vec<LinkBatch>),
+    /// Answer to [`BrowserReq::List`].
     Browsers(Vec<BrowserView>),
+    /// Answer to [`BrowserReq::Setup`].
     BrowserSetup(BrowserSetup),
+    /// Answer to [`AppReq::Diagnostics`].
     Diagnostics(DiagnosticsView),
 }
 
@@ -714,17 +905,25 @@ pub enum Reply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[error("{message}")]
 pub struct ApiError {
+    /// The kind of failure.
     pub code: ErrorCode,
+    /// What went wrong, for the user.
     pub message: String,
 }
 
+/// The kind of failure. Each has a fixed number on the wire ([`ErrorCode::rpc_code`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    /// The request was wrong.
     InvalidRequest,
+    /// No such download, queue or browser.
     NotFound,
+    /// It can't be done in this state (a queue name that is taken, for example).
     Conflict,
+    /// Something failed inside rdm.
     Internal,
+    /// Not possible here (a window from a host without one, for example).
     Unsupported,
     /// The server couldn't be reached or answered with an error.
     Network,
@@ -758,6 +957,7 @@ impl ErrorCode {
 }
 
 impl ApiError {
+    /// An error with this code and message.
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -766,11 +966,15 @@ impl ApiError {
     }
 }
 
+/// How much a notice matters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeLevel {
+    /// For information.
     Info,
+    /// Something the user may want to fix.
     Warning,
+    /// Something failed.
     Error,
 }
 
@@ -778,16 +982,23 @@ pub enum NoticeLevel {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Event {
+    /// A download was added.
     ItemAdded(ItemView),
+    /// A download changed.
     ItemChanged(ItemView),
+    /// A download was removed.
     ItemRemoved(ItemId),
+    /// Live progress of running downloads.
     Progress(Vec<ProgressView>),
     /// The item stopped running: drop its live progress.
     Idle(ItemId),
     /// Full detail (all spans, connections) for the watched item.
     Detail(DetailView),
+    /// A queue was created or changed, started or stopped.
     QueueChanged(QueueView),
+    /// A queue was deleted.
     QueueRemoved(QueueId),
+    /// The categories after a change.
     CategoriesChanged(Vec<CategoryView>),
     /// The settings after a change.
     SettingsChanged(Box<Settings>),
@@ -797,14 +1008,17 @@ pub enum Event {
     CountdownCancelled,
     /// The network went away (downloads paused) or came back (resumed).
     Network {
+        /// Downloads can run.
         online: bool,
     },
     /// The global speed limit in force changed (bytes/s; `None`: no limit).
     GlobalLimit(Option<u64>),
     /// A client asked for the main window ([`AppReq::ShowUi`]).
     ShowUi {
+        /// Open Add URL with this text (empty: blank).
         #[serde(default)]
         add_url: Option<String>,
+        /// Open the batch window.
         #[serde(default)]
         batch: bool,
         /// Ask "Quit rdm?" (the tray's Quit while downloads run).
@@ -816,14 +1030,19 @@ pub enum Event {
     Captured,
     /// A download finished; the GUI decides whether to show the completion dialog.
     Finished {
+        /// The download.
         id: ItemId,
         /// Started by a queue or the scheduler: show no dialogs.
         #[serde(default)]
         by_queue: bool,
     },
+    /// A message for the user.
     Notice {
+        /// How much it matters.
         level: NoticeLevel,
+        /// The message.
         text: String,
+        /// The download it is about.
         #[serde(default)]
         item: Option<ItemId>,
     },
@@ -836,35 +1055,48 @@ pub enum Event {
 /// Details for the download window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DetailView {
+    /// Live progress, with every span.
     pub progress: ProgressView,
+    /// The open connections.
     pub connections: Vec<ConnectionView>,
     /// Average speed since this run started.
     #[serde(default)]
     pub avg_speed: f64,
 }
 
+/// One open connection of a download.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionView {
+    /// The connection's number within the download.
     pub id: u32,
+    /// The server's address and port.
     pub peer: String,
+    /// Bytes it received in this run.
     pub bytes: u64,
+    /// Bytes per second.
     pub speed: f64,
 }
 
 /// An event with its sequence number.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventMsg {
+    /// Counts up by one for each event.
     pub seq: u64,
+    /// The event.
     pub event: Event,
 }
 
 /// Everything a client receives, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Incoming {
+    /// The answer to a request.
     Reply {
+        /// The `tag` the request was sent with.
         tag: u64,
+        /// The answer or the error.
         result: Result<Reply, ApiError>,
     },
+    /// An event.
     Event(Box<EventMsg>),
 }
 
@@ -873,8 +1105,11 @@ pub enum Incoming {
 /// Implementations call the waker whenever something becomes available, so an
 /// immediate-mode UI can sleep until then.
 pub trait Client: Send + Sync {
+    /// Send a request; its answer comes back with the same `tag`.
     fn send(&self, tag: u64, req: Request);
+    /// The next reply or event, if one is waiting.
     fn try_recv(&self) -> Option<Incoming>;
+    /// Call `waker` whenever something new is waiting.
     fn set_waker(&self, waker: Box<dyn Fn() + Send + Sync>);
 }
 
@@ -889,7 +1124,12 @@ pub enum GroupAction {
     OpenFirst,
     /// Run a program (no shell); `[File]` in `args` becomes the first file, and
     /// with no args the file is the only argument.
-    RunProgram { program: String, args: Vec<String> },
+    RunProgram {
+        /// The program.
+        program: String,
+        /// Its arguments.
+        args: Vec<String>,
+    },
 }
 
 /// Split a command line into arguments: spaces separate them, double quotes

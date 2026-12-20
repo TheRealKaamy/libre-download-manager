@@ -3,6 +3,7 @@
 //! Transport: local socket (Unix domain socket / Windows named pipe) carrying
 //! length-prefixed JSON-RPC 2.0. Each frame is a 4-byte big-endian length followed by
 //! a UTF-8 JSON body. The protocol is versioned by [`PROTOCOL_VERSION`].
+#![warn(missing_docs)]
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
@@ -27,9 +28,13 @@ pub const MAX_FRAME_BYTES: u32 = 1024 * 1024;
 /// JSON-RPC 2.0 request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
+    /// Always `"2.0"`.
     pub jsonrpc: String,
+    /// Matches the answer to the request; `None` for a notification.
     pub id: Option<u64>,
+    /// Like `items.add`.
     pub method: String,
+    /// The method's parameters; `null` when it has none.
     #[serde(default)]
     pub params: serde_json::Value,
 }
@@ -37,10 +42,14 @@ pub struct Request {
 /// JSON-RPC 2.0 response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Response {
+    /// Always `"2.0"`.
     pub jsonrpc: String,
+    /// The request's id.
     pub id: Option<u64>,
+    /// The answer, on success.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<serde_json::Value>,
+    /// The error, on failure.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<RpcError>,
 }
@@ -49,7 +58,9 @@ pub struct Response {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[error("rpc error {code}: {message}")]
 pub struct RpcError {
+    /// The error code (see [`api::ErrorCode::rpc_code`]).
     pub code: i64,
+    /// What went wrong, for the user.
     pub message: String,
 }
 
@@ -69,8 +80,10 @@ pub fn encode_frame<T: Serialize>(msg: &T) -> Result<Vec<u8>, FrameError> {
 /// Frame encoding/decoding errors.
 #[derive(Debug, thiserror::Error)]
 pub enum FrameError {
+    /// The body is over [`MAX_FRAME_BYTES`].
     #[error("frame exceeds {MAX_FRAME_BYTES} bytes")]
     TooLarge,
+    /// The value couldn't be turned into JSON.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }

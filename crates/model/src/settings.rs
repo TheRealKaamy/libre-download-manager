@@ -34,6 +34,7 @@ pub const MAX_WINDOW_SECS: i64 = 720 * 3600;
 /// some hours (for example limited by day, full speed at night).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GlobalLimit {
+    /// The limit is turned on.
     pub on: bool,
     /// Bytes per second.
     pub rate: u64,
@@ -62,7 +63,9 @@ impl GlobalLimit {
 /// At most `limit_bytes` downloaded in any `window_secs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quota {
+    /// The most bytes in one window.
     pub limit_bytes: u64,
+    /// The window's length, seconds.
     pub window_secs: i64,
 }
 
@@ -77,8 +80,10 @@ impl Quota {
 /// the column's key.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Columns {
+    /// The keys of the shown columns, in order.
     #[serde(default)]
     pub visible: Vec<String>,
+    /// Widths in points, by key.
     #[serde(default)]
     pub widths: BTreeMap<String, f32>,
 }
@@ -105,6 +110,7 @@ macro_rules! settings {
         #[serde(default)]
         pub struct SettingsPatch {
             $(
+                $(#[doc = $doc])*
                 #[serde(
                     skip_serializing_if = "Option::is_none",
                     deserialize_with = "crate::patch::present"
@@ -114,6 +120,7 @@ macro_rules! settings {
         }
 
         impl SettingsPatch {
+            /// Nothing would change.
             pub fn is_empty(&self) -> bool {
                 true $( && self.$field.is_none() )*
             }

@@ -13,36 +13,56 @@ use serde::de::DeserializeOwned;
 
 use crate::{Catalog, now_unix, st};
 
+/// Catalog results: rows and journal records share one error type.
 pub type Result<T> = std::result::Result<T, JournalError>;
 
 pub use rdm_model::{ChecksumSource, ItemId, ItemStatus, QueueId, QueueKind};
 
+/// A download to add to the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewItem {
+    /// Where to download from.
     pub url: String,
+    /// The folder to save into.
     pub dest_dir: PathBuf,
+    /// The name to save as; `None` takes the server's name.
     pub file_name: Option<String>,
+    /// Extra request headers (cookies, User-Agent, referrer and the user's own).
     pub headers: Vec<(String, String)>,
+    /// The user's note.
     pub description: Option<String>,
+    /// The category name, if one was chosen or matched.
     pub category: Option<String>,
     /// Replace an existing file at the destination instead of numbering the name.
     pub overwrite: bool,
 }
 
+/// A download in the list, as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
+    /// The row id.
     pub id: ItemId,
     /// Journal key of the download.
     pub key: String,
+    /// Where to download from.
     pub url: String,
+    /// The folder to save into.
     pub dest_dir: PathBuf,
+    /// The name to save as; `None` takes the server's name.
     pub file_name: Option<String>,
+    /// Extra request headers, sent with every request.
     pub headers: Vec<(String, String)>,
+    /// The user's note.
     pub description: Option<String>,
+    /// The category name.
     pub category: Option<String>,
+    /// Where the download stands.
     pub status: ItemStatus,
+    /// When it was added, unix seconds.
     pub added_unix: i64,
+    /// When it last ran, unix seconds.
     pub last_try_unix: Option<i64>,
+    /// Why the last run failed, for the user.
     pub last_error: Option<String>,
     /// Replace an existing file at the destination (the user chose "Overwrite").
     pub overwrite: bool,
@@ -56,13 +76,20 @@ pub struct Item {
     pub checksum_source: Option<ChecksumSource>,
 }
 
+/// A queue, as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueRow {
+    /// The row id.
     pub id: QueueId,
+    /// The name, unique among queues.
     pub name: String,
+    /// Download queue or synchronization queue.
     pub kind: QueueKind,
+    /// Made by rdm (the main queue and the synchronization queue): it can't be deleted.
     pub builtin: bool,
+    /// How many of its downloads run at once.
     pub max_parallel: u32,
+    /// How many times one download is tried before the queue moves on; `None`: no cap.
     pub retry_cap: Option<u32>,
     /// `rdm_model::schedule::Schedule` as JSON.
     pub schedule_json: Option<String>,
@@ -70,34 +97,46 @@ pub struct QueueRow {
     pub actions_json: String,
 }
 
+/// A download category: file extensions and where such files go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Category {
+    /// The name shown in the sidebar.
     pub name: String,
+    /// Extensions in lower case, without the dot.
     pub extensions: Vec<String>,
+    /// The folder for these files; `None`: the default folder.
     pub folder: Option<PathBuf>,
 }
 
 /// Engine-side facts about an item, from its journal record (if any).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemFacts {
+    /// The file size, once known.
     pub total: Option<u64>,
     /// Bytes durable on disk.
     pub durable: u64,
     /// Final destination path (known after the probe).
     pub dest_path: Option<PathBuf>,
+    /// The server allows resuming (it answers range requests).
     pub resumable: bool,
     /// Journal record state.
     pub state: Option<RecordState>,
+    /// When the journal record last changed, unix seconds.
     pub updated_unix: Option<i64>,
 }
 
 /// Editable item fields (`None` = unchanged).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemEdit {
+    /// The new address.
     pub url: Option<String>,
+    /// The new note.
     pub description: Option<String>,
+    /// The new category.
     pub category: Option<String>,
+    /// The new request headers.
     pub headers: Option<Vec<(String, String)>>,
+    /// The new file name; `Some(None)` goes back to the server's name.
     pub file_name: Option<Option<String>>,
 }
 
@@ -153,9 +192,11 @@ fn queue_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
 /// A batch with an action for when all of its items are done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Batch {
+    /// The row id.
     pub id: i64,
     /// Item ids in order; the first is the first file.
     pub items: Vec<ItemId>,
+    /// The action as JSON (an `rdm_ipc` group action).
     pub action_json: String,
 }
 
@@ -241,6 +282,7 @@ impl Catalog {
         Ok(())
     }
 
+    /// The download with this id.
     pub fn item(&self, id: ItemId) -> Result<Option<Item>> {
         let conn = self.lock()?;
         let row = conn
@@ -254,6 +296,7 @@ impl Catalog {
         row.map(finish_item).transpose()
     }
 
+    /// The download with this journal key.
     pub fn item_by_key(&self, key: &str) -> Result<Option<Item>> {
         let conn = self.lock()?;
         let row = conn
@@ -267,6 +310,7 @@ impl Catalog {
         row.map(finish_item).transpose()
     }
 
+    /// Every download, in the order they were added.
     pub fn items(&self) -> Result<Vec<Item>> {
         let conn = self.lock()?;
         let mut q = conn
@@ -486,6 +530,7 @@ impl Catalog {
 
     // -- queues --------------------------------------------------------------
 
+    /// Every queue, in the order they were made (the built-in ones first).
     pub fn queues(&self) -> Result<Vec<QueueRow>> {
         let conn = self.lock()?;
         let mut q = conn
@@ -495,6 +540,7 @@ impl Catalog {
         rows.map(|r| r.map_err(st)).collect()
     }
 
+    /// The queue with this name.
     pub fn queue_by_name(&self, name: &str) -> Result<Option<QueueRow>> {
         let conn = self.lock()?;
         conn.query_row(
@@ -506,6 +552,7 @@ impl Catalog {
         .map_err(st)
     }
 
+    /// Add an empty queue and return its id. Fails when the name is taken.
     pub fn create_queue(&self, name: &str, kind: QueueKind) -> Result<QueueId> {
         let conn = self.lock()?;
         conn.query_row(
@@ -516,6 +563,7 @@ impl Catalog {
         .map_err(st)
     }
 
+    /// Save a queue's settings. A built-in queue keeps its kind.
     pub fn update_queue(&self, q: &QueueRow) -> Result<()> {
         let conn = self.lock()?;
         conn.execute(
@@ -586,6 +634,7 @@ impl Catalog {
         tx.commit().map_err(st)
     }
 
+    /// Take a download out of whatever queue holds it.
     pub fn dequeue(&self, item_id: ItemId) -> Result<()> {
         let conn = self.lock()?;
         conn.execute(
@@ -612,6 +661,7 @@ impl Catalog {
 
     // -- categories and settings ---------------------------------------------
 
+    /// Every category, in its saved order.
     pub fn categories(&self) -> Result<Vec<Category>> {
         let conn = self.lock()?;
         let mut q = conn
@@ -633,6 +683,7 @@ impl Catalog {
         rows.map(|r| r.map_err(st)).collect()
     }
 
+    /// Add a category or replace the one with the same name.
     pub fn set_category(&self, c: &Category) -> Result<()> {
         let conn = self.lock()?;
         conn.execute(
@@ -649,6 +700,7 @@ impl Catalog {
         Ok(())
     }
 
+    /// A stored setting; `None` when it was never set.
     pub fn setting<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
         let conn = self.lock()?;
         let v: Option<String> = conn
@@ -666,6 +718,7 @@ impl Catalog {
         .transpose()
     }
 
+    /// Store a setting, replacing the old value.
     pub fn set_setting<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
         let conn = self.lock()?;
         let v = serde_json::to_string(value).map_err(st)?;

@@ -25,17 +25,23 @@ pub struct Match {
     pub extensions: Vec<String>,
     /// MIME type prefix (`video/`).
     pub mime_prefix: Option<String>,
+    /// Smallest file size, bytes.
     pub min_size: Option<u64>,
+    /// Largest file size, bytes.
     pub max_size: Option<u64>,
     /// browser / manual / clipboard / cli.
     pub origin: Option<String>,
 }
 
+/// Whether rdm takes a download the browser started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capture {
+    /// Take it when the other settings allow.
     Auto,
+    /// Leave it to the browser.
     Never,
+    /// Ask the user.
     Ask,
 }
 
@@ -43,12 +49,19 @@ pub enum Capture {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Actions {
+    /// The folder to save into.
     pub folder: Option<PathBuf>,
+    /// The queue (by name) to put the download in.
     pub queue: Option<String>,
+    /// The category.
     pub category: Option<String>,
+    /// The most connections for one download.
     pub max_connections: Option<u32>,
+    /// Speed limit, bytes per second.
     pub speed_limit: Option<u64>,
+    /// The User-Agent to send.
     pub user_agent: Option<String>,
+    /// Whether to take downloads from the browser.
     pub capture: Option<Capture>,
     /// Keychain item id for credentials (never the secret itself).
     pub credentials_ref: Option<String>,
@@ -72,22 +85,33 @@ impl Actions {
     }
 }
 
+/// One site rule: when a download matches, what it sets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
+    /// The row id; -1 for rules made from categories.
     pub id: i64,
+    /// The user's name for it.
     pub name: Option<String>,
+    /// A rule that is turned off matches nothing.
     pub enabled: bool,
+    /// What it matches.
     pub when: Match,
+    /// What it sets.
     pub then: Actions,
 }
 
 /// Facts about a download for rule evaluation.
 #[derive(Debug, Clone, Default)]
 pub struct Context<'a> {
+    /// The server's host name.
     pub host: &'a str,
+    /// The file name (its extension is matched).
     pub file_name: &'a str,
+    /// The MIME type, once the server sent it.
     pub mime: Option<&'a str>,
+    /// The size in bytes, once known.
     pub size: Option<u64>,
+    /// Where the download came from: browser, manual, clipboard or cli.
     pub origin: Option<&'a str>,
 }
 
@@ -124,6 +148,8 @@ fn extension(name: &str) -> Option<String> {
 }
 
 impl Match {
+    /// Whether a download with these facts matches. A field that needs a fact
+    /// not known yet doesn't match.
     pub fn matches(&self, cx: &Context<'_>) -> bool {
         if let Some(h) = &self.host
             && !glob_match(h, cx.host)
@@ -236,6 +262,7 @@ impl Catalog {
         .map_err(st)
     }
 
+    /// Delete a rule.
     pub fn remove_rule(&self, id: i64) -> Result<()> {
         let conn = self.lock()?;
         conn.execute("DELETE FROM rules WHERE id = ?1", params![id])

@@ -54,15 +54,21 @@ word_enum!(
     /// Where a download stands, as the user sees it. The engine's own state
     /// lives in the journal.
     ItemStatus, fallback Queued {
+        /// Waiting to start (in a queue, or for a free slot).
         Queued = "queued",
+        /// Running now.
         Downloading = "downloading",
+        /// Stopped by the user or by rdm; it can resume.
         Paused = "paused",
+        /// The file is complete and in place.
         Completed = "completed",
+        /// Stopped by an error it couldn't get past.
         Failed = "failed",
     }
 );
 
 impl ItemStatus {
+    /// The download is done (completed).
     pub fn is_finished(self) -> bool {
         self == Self::Completed
     }

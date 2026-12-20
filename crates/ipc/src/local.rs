@@ -41,6 +41,7 @@ pub fn socket_path(state_dir: &Path) -> PathBuf {
         .join(file)
 }
 
+/// The socket's name for the host of `state_dir`, as the socket library wants it.
 pub fn name(state_dir: &Path) -> io::Result<Name<'static>> {
     let p = socket_path(state_dir);
     if cfg!(windows) {
@@ -133,6 +134,7 @@ pub enum ConnError {
     /// The host closed the connection (it quit or crashed).
     #[error("rdm closed the connection")]
     Closed,
+    /// The socket failed.
     #[error(transparent)]
     Io(#[from] io::Error),
 }
