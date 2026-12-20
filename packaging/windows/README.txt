@@ -1,17 +1,11 @@
-rdm @VERSION@ for Windows (test build)
-=========================================
+rdm @VERSION@ for Windows (portable)
+====================================
 
-rdm is a download manager. This is an early test build.
+rdm is a download manager.
 
-Install
-  Double-click "Install rdm.cmd". It copies rdm to
-  %LOCALAPPDATA%\Programs\rdm and adds rdm to the Start menu.
-  No admin rights are needed.
-  Options (run install.ps1 from PowerShell):
-    -Desktop     also add a desktop shortcut
-    -Autostart   start rdm when you sign in
-
-  You can also run rdm.exe from this folder without installing.
+This zip is the portable version: run rdm.exe from this folder, nothing gets
+installed. To install rdm with a Start menu entry and updates that replace
+the old version, use the .msi from the same release instead.
 
 Use
   Paste an address with Ctrl+V, or click Add URL.
@@ -35,13 +29,13 @@ Where things go
 While a file downloads, it is saved next to the final file as "name.rdm-part".
 rdm only deletes its own .rdm-part / .rdm-tmp files, nothing else.
 
-Uninstall
-  Double-click "Uninstall rdm.cmd" (in this folder or in the install folder).
-  Your settings and download list in %LOCALAPPDATA%\rdm stay.
+Remove
+  Run "rdm.exe --uninstall" from a terminal in this folder. It closes rdm,
+  turns off starting at sign-in and removes rdm's browser registrations. Then
+  delete this folder. Your settings and download list in %LOCALAPPDATA%\rdm
+  stay; delete that folder too if you don't want them.
 
 rdm-cli.exe is the command-line version: rdm-cli get <address>
 
-New in this build, please tell us how they work for you: the tray icon
-(closing the window keeps rdm running there), keeping the computer awake while
-downloading, pausing when the network is gone, and the browser add-on.
 Windows may warn that the app is from an unknown publisher (it isn't signed).
+Third-party licenses are in the licenses folder.

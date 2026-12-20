@@ -197,13 +197,23 @@ package-linux MODE="portable": extension
     cp -r target/extension/chromium target/extension/firefox "$out/extension/"
     cp packaging/icons/rdm-*.png packaging/icons/rdm.svg packaging/icons/rdm-symbolic.svg "$out/icons/"
     cp packaging/linux/rdm.desktop packaging/linux/install.sh packaging/linux/uninstall.sh "$out/"
-    cp LICENSE "$out/licenses/LICENSE-rdm.txt"
-    cp crates/gui/assets/fonts/OFL-Inter.txt crates/gui/assets/fonts/OFL-FiraSans.txt "$out/licenses/"
+    just licenses x86_64-unknown-linux-gnu "$out/licenses"
     glibc=$(objdump -T "$out/bin/rdm" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
     sed "s/@VERSION@/{{version}}/; s/@GLIBC@/$glibc/" packaging/linux/README.txt > "$out/README.txt"
     tar -C dist -czf "dist/$name.tar.gz" "$name"
     echo "needs glibc $glibc or newer"
     ls -lh "dist/$name.tar.gz"
+
+# License files for a package: rdm's, the fonts', the Rust standard library's
+# and every crate built into the programs for TARGET (`cargo xtask licenses`).
+licenses TARGET DIR:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "{{DIR}}"
+    cp LICENSE "{{DIR}}/LICENSE-rdm.txt"
+    cp crates/gui/assets/fonts/OFL-Inter.txt crates/gui/assets/fonts/OFL-FiraSans.txt "{{DIR}}/"
+    cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "{{DIR}}/rust-std-COPYRIGHT.html"
+    {{low}} cargo xtask licenses --target {{TARGET}} --out "{{DIR}}/THIRD-PARTY-LICENSES.txt"
 
 # Install for this user into ~/.local (`just install --autostart`: tray at login).
 install *ARGS: (package-linux "native")
@@ -218,7 +228,8 @@ build-windows:
     {{low}} cargo build -p rdm-host -p rdm-cli -p rdm-nmh --profile dist --target {{windows_target}}
 
 # Fails if an exe needs a runtime DLL that Windows doesn't ship.
-# Windows package: dist/rdm-<version>-windows-x86_64.zip (installer script, exe with icon).
+# Windows package: dist/rdm-<version>-windows-x86_64.zip (portable: the programs,
+# the browser add-on, the licenses; the .msi is built from this folder).
 package-windows: build-windows extension
     #!/usr/bin/env bash
     set -euo pipefail
@@ -228,10 +239,7 @@ package-windows: build-windows extension
     cp target/{{windows_target}}/dist/rdm.exe target/{{windows_target}}/dist/rdm-cli.exe target/{{windows_target}}/dist/rdm-nmh.exe "$out/"
     mkdir -p "$out/extension"
     cp -r target/extension/chromium target/extension/firefox "$out/extension/"
-    cp packaging/windows/install.ps1 packaging/windows/uninstall.ps1 "$out/"
-    cp "packaging/windows/Install rdm.cmd" "packaging/windows/Uninstall rdm.cmd" "$out/"
-    cp LICENSE "$out/licenses/LICENSE-rdm.txt"
-    cp crates/gui/assets/fonts/OFL-Inter.txt crates/gui/assets/fonts/OFL-FiraSans.txt "$out/licenses/"
+    just licenses {{windows_target}} "$out/licenses"
     sed 's/@VERSION@/{{version}}/; s/$/\r/' packaging/windows/README.txt > "$out/README.txt"
     for exe in rdm.exe rdm-cli.exe rdm-nmh.exe; do
         deps=$(x86_64-w64-mingw32-objdump -p "$out/$exe" | sed -n 's/.*DLL Name: //p' | tr 'A-Z' 'a-z' | sort -u | tr '\n' ' ')

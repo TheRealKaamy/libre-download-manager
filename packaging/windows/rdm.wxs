@@ -3,7 +3,7 @@
   The Windows installer (built with wixl from msitools: `just package-msi`).
 
   For this user only, no admin rights: rdm goes to %LOCALAPPDATA%\Programs\rdm
-  (the same place as install.ps1) with a Start menu shortcut.
+  with a Start menu shortcut.
 
   Upgrades: every version shares the UpgradeCode below and gets a new product
   code, so a newer MSI removes the older version and installs itself. An older
