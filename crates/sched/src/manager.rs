@@ -35,6 +35,7 @@ use crate::quota::{QUOTA_WINDOW_KEY, Quota, QuotaWindow};
 /// How one run of an item ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Done {
+    /// The engine stopped: how, and the error message when it failed.
     Finished(ItemOutcome, Option<String>),
     /// Sync pass: the remote is unchanged; nothing was downloaded.
     Unchanged,
@@ -43,7 +44,9 @@ pub enum Done {
 /// Who asked for a run (decides the final catalog status and which dialogs show).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
+    /// The user started it.
     Manual,
+    /// A queue run started it.
     Queue,
 }
 
@@ -54,15 +57,18 @@ pub struct Handle {
     pub run: u64,
     stop: Arc<watch::Sender<bool>>,
     limiter: Limiter,
+    /// Live progress from the engine.
     pub progress: watch::Receiver<DownloadView>,
     /// `true` once the download holds a slot and is transferring.
     pub has_slot: watch::Receiver<bool>,
     /// Set when the run ends.
     pub done: watch::Receiver<Option<Done>>,
+    /// Who started this run.
     pub origin: Origin,
 }
 
 impl Handle {
+    /// Ask the run to stop. It pauses: the download can resume later.
     pub fn stop(&self) {
         let _ = self.stop.send(true);
     }
@@ -86,23 +92,41 @@ impl Handle {
     }
 }
 
+/// What the manager tells its listeners.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManagerEvent {
     /// A run was created (it may still wait for a slot).
-    Started { id: ItemId, origin: Origin },
+    Started {
+        /// The download.
+        id: ItemId,
+        /// Who started the run.
+        origin: Origin,
+    },
     /// It got a slot and is transferring.
-    Active { id: ItemId },
+    Active {
+        /// The download.
+        id: ItemId,
+    },
     /// The run ended; the item's status is already recorded. `replaced`: a new run
     /// of the same item is already waiting behind it.
     Finished {
+        /// The download.
         id: ItemId,
+        /// How it ended.
         done: Done,
+        /// Who started the run.
         origin: Origin,
+        /// A new run of it is already waiting.
         replaced: bool,
     },
     /// A queue session changed the item or its queue in the catalog (dequeued a
     /// finished item, reordered, marked it failed).
-    Changed { id: ItemId, queue: Option<QueueId> },
+    Changed {
+        /// The download.
+        id: ItemId,
+        /// The queue it is in now.
+        queue: Option<QueueId>,
+    },
 }
 
 /// The shared download-limit window and whether it has unsaved changes.
@@ -112,6 +136,8 @@ struct Ledger {
     dirty: bool,
 }
 
+/// Runs downloads: at most one run per download, at most `max_total`
+/// transferring at once, all under one speed limit and one download quota.
 pub struct Manager {
     db: Db,
     journal: Arc<dyn Journal>,
@@ -138,6 +164,7 @@ impl std::fmt::Debug for Manager {
 pub const UNLIMITED: u32 = 1 << 16;
 
 impl Manager {
+    /// A manager over this catalog with room for `max_total` downloads at once.
     pub async fn new(db: Db, max_total: u32) -> Arc<Self> {
         let max_total = max_total.clamp(1, UNLIMITED);
         let journal: Arc<dyn Journal> = Arc::new(db.clone());
@@ -168,14 +195,17 @@ impl Manager {
         })
     }
 
+    /// The catalog.
     pub fn db(&self) -> &Db {
         &self.db
     }
 
+    /// Listen to what happens to runs.
     pub fn subscribe(&self) -> broadcast::Receiver<ManagerEvent> {
         self.events.subscribe()
     }
 
+    /// How many downloads may transfer at once.
     pub fn max_total(&self) -> u32 {
         self.max_total.lock().map_or(1, |g| *g)
     }
@@ -200,6 +230,7 @@ impl Manager {
         *cur = n;
     }
 
+    /// The downloads with a run now (transferring or waiting for a slot).
     pub fn running_ids(&self) -> Vec<ItemId> {
         self.running
             .lock()
@@ -207,10 +238,12 @@ impl Manager {
             .unwrap_or_default()
     }
 
+    /// The run of this download, if it has one.
     pub fn handle(&self, id: ItemId) -> Option<Handle> {
         self.running.lock().ok().and_then(|m| m.get(&id).cloned())
     }
 
+    /// Every run, with its download.
     pub fn handles(&self) -> Vec<(ItemId, Handle)> {
         self.running
             .lock()
@@ -218,6 +251,7 @@ impl Manager {
             .unwrap_or_default()
     }
 
+    /// The download has a run now.
     pub fn is_running(&self, id: ItemId) -> bool {
         self.handle(id).is_some()
     }
@@ -286,6 +320,7 @@ impl Manager {
         }
     }
 
+    /// Ask every run to stop.
     pub fn stop_all(&self) {
         for (_, h) in self.handles() {
             h.stop();
@@ -488,6 +523,7 @@ impl Manager {
         self.global.set_rate(rate);
     }
 
+    /// The global speed limit in force, bytes per second; `None`: no limit.
     pub fn global_limit(&self) -> Option<u64> {
         self.global.own_rate()
     }

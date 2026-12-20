@@ -18,9 +18,12 @@ pub use rdm_model::{ItemId, QueueKind};
 /// retried it for about a minute).
 pub const LONE_RETRY: Duration = Duration::from_secs(15);
 
+/// How a queue runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueConfig {
+    /// Download queue or synchronization queue.
     pub kind: QueueKind,
+    /// How many of its downloads run at once.
     pub max_parallel: u32,
     /// Failed attempts allowed per item (None = unlimited).
     pub retry_cap: Option<u32>,
@@ -39,6 +42,7 @@ impl Default for QueueConfig {
 /// How a started item ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemOutcome {
+    /// The file is complete.
     Completed,
     /// Paused by us (stop) or by the user: back to pending, no retry counted.
     Paused,
@@ -48,35 +52,48 @@ pub enum ItemOutcome {
     Permanent,
 }
 
+/// Why a queue run stopped before it drained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
+    /// The user stopped it.
     Manual,
+    /// Its schedule reached the stop time.
     Scheduled,
     /// A condition (metered network, battery, quota) is not met.
     Condition,
 }
 
+/// What the runner asks its caller to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    /// Start this download.
     Start(ItemId),
+    /// Pause this download.
     Pause(ItemId),
     /// The queue drained. `run_actions` is true only for a natural finish.
     Finished {
+        /// Run the queue's completion actions.
         run_actions: bool,
     },
 }
 
+/// Where one download stands in a queue run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemState {
+    /// Waiting for its turn.
     Pending,
+    /// Running now.
     Active,
+    /// Done in this run.
     Completed,
+    /// Gave up: it failed for good, or used up its tries.
     Failed,
 }
 
 /// One queue's runtime state.
 #[derive(Debug, Clone)]
 pub struct QueueRunner {
+    /// How the queue runs.
     pub cfg: QueueConfig,
     order: VecDeque<ItemId>,
     active: BTreeSet<ItemId>,
@@ -88,6 +105,7 @@ pub struct QueueRunner {
 }
 
 impl QueueRunner {
+    /// An empty runner, not running.
     pub fn new(cfg: QueueConfig) -> Self {
         Self {
             cfg,
@@ -101,6 +119,7 @@ impl QueueRunner {
         }
     }
 
+    /// The queue is running.
     pub fn is_running(&self) -> bool {
         self.running
     }
@@ -110,6 +129,7 @@ impl QueueRunner {
         self.order.iter().copied()
     }
 
+    /// Where a download stands; `None` when it isn't in the queue.
     pub fn state(&self, id: ItemId) -> Option<ItemState> {
         if self.active.contains(&id) {
             Some(ItemState::Active)
@@ -124,12 +144,14 @@ impl QueueRunner {
         }
     }
 
+    /// Failed tries of a download in this run.
     pub fn attempts(&self, id: ItemId) -> u32 {
         self.attempts.get(&id).copied().unwrap_or(0)
     }
 
     // -- editing ----------------------------------------------------------------
 
+    /// Add a download at the end (a fresh start if it had finished or failed).
     pub fn push(&mut self, id: ItemId) {
         if !self.order.contains(&id) {
             self.order.push_back(id);
@@ -170,6 +192,7 @@ impl QueueRunner {
 
     // -- running ------------------------------------------------------------------
 
+    /// Start running; returns the downloads to start now.
     pub fn start(&mut self, now: Instant) -> Vec<Command> {
         self.running = true;
         self.tick(now)

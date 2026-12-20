@@ -38,10 +38,12 @@ pub struct QuotaWindow {
 }
 
 impl QuotaWindow {
+    /// Minutes with bytes recorded.
     pub fn len(&self) -> usize {
         self.buckets.len()
     }
 
+    /// Nothing recorded.
     pub fn is_empty(&self) -> bool {
         self.buckets.is_empty()
     }

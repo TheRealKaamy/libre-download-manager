@@ -27,12 +27,16 @@ use crate::queue::{Command, ItemId, ItemOutcome, QueueConfig, QueueKind, QueueRu
 pub use crate::quota::QUOTA_WINDOW_KEY;
 use crate::quota::Quota;
 
+/// Why a queue run couldn't start.
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
+    /// There's no queue with this name.
     #[error("no queue named {0:?}")]
     NoQueue(String),
+    /// The catalog failed.
     #[error(transparent)]
     Catalog(#[from] JournalError),
+    /// The queue's stored settings can't be read.
     #[error("bad queue configuration: {0}")]
     Config(String),
 }
@@ -68,10 +72,14 @@ impl Default for RunOptions {
     }
 }
 
+/// How a queue run ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunSummary {
+    /// Downloads that completed.
     pub completed: Vec<ItemId>,
+    /// Synchronization downloads whose file hadn't changed.
     pub unchanged: Vec<ItemId>,
+    /// Downloads that failed for good, with why.
     pub failed: Vec<(ItemId, String)>,
     /// True only when the queue drained by itself.
     pub finished_naturally: bool,
