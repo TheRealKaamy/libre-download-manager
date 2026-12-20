@@ -63,19 +63,23 @@ pub fn stop_running(state_dir: &Path, wait: Duration) -> io::Result<bool> {
     }
     let step = Duration::from_millis(200);
     let mut waited = Duration::ZERO;
-    let mut asked = false;
+    let mut since_ask: Option<Duration> = None;
     while waited < wait {
         if matches!(claim(state_dir)?, Claim::Host(_)) {
             return Ok(true);
         }
-        // Ask again until a request gets through (a host still starting has no
-        // socket yet). The answer itself may not come: a quitting host can
+        // Ask until a request gets through (a host still starting has no
+        // socket yet), and again every second after that: a host that is
+        // still starting can answer before it listens for the quit, and then
+        // misses it. The answer itself may not come: a quitting host can
         // close the socket first, and asking twice does no harm.
-        if !asked {
-            asked = call(state_dir, &AppReq::Quit.into(), step).is_ok_and(|r| r.is_ok());
+        if since_ask.is_none_or(|t| t >= Duration::from_secs(1)) {
+            let asked = call(state_dir, &AppReq::Quit.into(), step).is_ok_and(|r| r.is_ok());
+            since_ask = asked.then_some(Duration::ZERO);
         }
         std::thread::sleep(step);
         waited += step;
+        since_ask = since_ask.map(|t| t + step);
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,

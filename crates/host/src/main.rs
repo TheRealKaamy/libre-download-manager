@@ -185,17 +185,27 @@ fn main() -> anyhow::Result<()> {
 const INSTALLER_WAIT_SECS: u64 = 30;
 
 /// `--quit` and `--uninstall`: never start rdm, never create its folder.
+/// Uninstalling does every step even when one fails (the installer goes on
+/// anyway, so a step skipped here would stay undone), then reports the first
+/// failure.
 fn installer_step(step: InstallerStep, state_dir: &std::path::Path) -> anyhow::Result<()> {
+    let mut result = Ok(());
     if state_dir.is_dir() {
         let wait = std::time::Duration::from_secs(INSTALLER_WAIT_SECS);
-        instance::stop_running(state_dir, wait).context("closing the running rdm")?;
+        result = instance::stop_running(state_dir, wait)
+            .map(|_| ())
+            .context("closing the running rdm");
     }
     if let InstallerStep::Uninstall = step {
-        let exe = std::env::current_exe().context("finding rdm")?;
-        rdm_platform::autostart::set(false, &exe).context("turning off starting at sign-in")?;
+        let off = std::env::current_exe()
+            .context("finding rdm")
+            .and_then(|exe| {
+                rdm_platform::autostart::set(false, &exe).context("turning off starting at sign-in")
+            });
         rdm_host::browsers::unregister_all(&state_dir.join("browser"));
+        result = result.and(off);
     }
-    Ok(())
+    result
 }
 
 /// Logs to stderr or to `rdm.log` (see [`log_target`]); returns the log file.
