@@ -182,14 +182,26 @@ async fn follow(conn: &mut Conn, id: ItemId, show: bool, quiet: bool) -> anyhow:
 /// "paused" and "failed" count only once the run has stopped: the host sends
 /// [`Event::Idle`] right before the item's final status. A pause asked for
 /// here also counts (it may come before any run).
+///
+/// The run can also end before the snapshot is read (a quick failure): then
+/// its events are older than the snapshot, so the snapshot itself must end
+/// the wait.
 async fn watch(conn: &mut Conn, id: ItemId, ticker: &mut Ticker) -> anyhow::Result<End> {
-    let snap = snapshot(conn).await?;
+    let mut snap = snapshot(conn).await?;
+    let mut stopped = !snap.progress.iter().any(|p| p.id == id);
+    if stopped {
+        // The snapshot reads the list before the runs, so a run that ended
+        // in between can show its old status. Its final status is saved
+        // before it stops showing as running: a second read has it.
+        snap = snapshot(conn).await?;
+        stopped = !snap.progress.iter().any(|p| p.id == id);
+    }
     let now = item(&snap, id).context("the download is not in rdm's list")?;
-    if now.status == ItemStatus::Completed {
-        return Ok(End::Done(now.clone()));
+    if let Some(end) = ended(now.clone(), stopped) {
+        return Ok(end);
     }
     let mut seen = snap.seq;
-    let (mut stopped, mut paused_here) = (false, false);
+    let mut paused_here = false;
     let stop = ctrl_c();
     tokio::pin!(stop);
     loop {
