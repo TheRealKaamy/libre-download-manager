@@ -157,7 +157,8 @@ sends the host requests and listens to its events, all defined in `ipc`. A
 request belongs to one group, and its method name says which:
 `app.*`, `items.*`, `queues.*`, `browser.*` or `settings.*`. The first request
 of a client is `app.hello`, which checks that both sides speak the same
-protocol version.
+protocol version. `docs/PROTOCOL.md` describes the socket protocol for
+writers of other clients.
 
 `host/src/host.rs` hands each request to the service of its group. Each
 service is a module that keeps its own state and its own background tasks:

@@ -84,7 +84,7 @@ mod tests {
         let req = Request {
             jsonrpc: "2.0".into(),
             id: Some(1),
-            method: "host.version".into(),
+            method: "app.snapshot".into(),
             params: serde_json::Value::Null,
         };
         let f = encode_frame(&req).unwrap();

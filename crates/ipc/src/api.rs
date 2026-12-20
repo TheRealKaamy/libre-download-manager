@@ -1,10 +1,12 @@
 //! Typed host API: the requests, replies, events and views shared by the host
 //! and its clients.
 //!
-//! The same values travel in-process (GUI ↔ host, no serialization) and over the
-//! socket (JSON-RPC 2.0: `Request` serializes to `{"method": ..., "params": ...}`).
-//! New fields must be `#[serde(default)]` so older peers keep working; anything else
-//! bumps [`crate::PROTOCOL_VERSION`].
+//! The same values travel in-process (GUI and host, no serialization) and over
+//! the socket (JSON-RPC 2.0: `Request` serializes to `{"method": ..., "params": ...}`).
+//! `docs/PROTOCOL.md` describes the wire form. Version 2 is frozen: new fields
+//! must be `#[serde(default)]` so older peers keep working, and anything that
+//! isn't an addition bumps [`crate::PROTOCOL_VERSION`]. The tests pin every
+//! method, event and answer name.
 
 use serde::{Deserialize, Serialize};
 
@@ -925,108 +927,4 @@ fn yes() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn command_lines_split_on_spaces_outside_quotes() {
-        assert_eq!(
-            split_args(r#"x [File] -o"C:\My Files" "#),
-            ["x", "[File]", r"-oC:\My Files"]
-        );
-        assert_eq!(split_args(r#"a "" b"#), ["a", "", "b"]);
-        assert_eq!(split_args("   "), [] as [std::string::String; 0]);
-    }
-
-    /// "Clear it" (`Some(None)`) must not turn into "leave it alone" on the
-    /// way through JSON.
-    #[test]
-    fn patches_keep_clear_apart_from_unchanged() {
-        fn round<T: Serialize + serde::de::DeserializeOwned>(v: &T) -> T {
-            serde_json::from_str(&serde_json::to_string(v).unwrap()).unwrap()
-        }
-        let clear = QueuePatch {
-            retry_cap: Some(None),
-            schedule: Some(None),
-            ..QueuePatch::default()
-        };
-        assert_eq!(round(&clear), clear);
-        assert_eq!(round(&QueuePatch::default()), QueuePatch::default());
-        let set = QueuePatch {
-            retry_cap: Some(Some(3)),
-            ..QueuePatch::default()
-        };
-        assert_eq!(round(&set), set);
-        let clear = SettingsPatch {
-            quota: Some(None),
-            ..SettingsPatch::default()
-        };
-        assert_eq!(round(&clear), clear);
-        assert!(round(&SettingsPatch::default()).is_empty());
-    }
-
-    #[test]
-    fn request_is_jsonrpc_method_params() {
-        let v = serde_json::to_value(Request::from(ItemReq::Start {
-            ids: vec![ItemId(3)],
-        }))
-        .unwrap();
-        assert_eq!(
-            v,
-            serde_json::json!({"method": "items.start", "params": {"ids": [3]}})
-        );
-        let back: Request = serde_json::from_value(v).unwrap();
-        assert_eq!(
-            back,
-            ItemReq::Start {
-                ids: vec![ItemId(3)]
-            }
-            .into()
-        );
-        let v = serde_json::to_value(Request::from(AppReq::Snapshot)).unwrap();
-        assert_eq!(v, serde_json::json!({"method": "app.snapshot"}));
-        let back: Request = serde_json::from_value(v).unwrap();
-        assert_eq!(back, AppReq::Snapshot.into());
-        // A null params, as a JSON-RPC peer may send for a method without any.
-        let back: Request =
-            serde_json::from_value(serde_json::json!({"method": "app.snapshot", "params": null}))
-                .unwrap();
-        assert_eq!(back, AppReq::Snapshot.into());
-    }
-
-    #[test]
-    fn unknown_methods_and_bad_params_are_refused() {
-        for v in [
-            serde_json::json!({"method": "nothing.here"}),
-            serde_json::json!({"method": "items.nothing"}),
-            serde_json::json!({"method": "items.start", "params": {"ids": "x"}}),
-        ] {
-            assert!(serde_json::from_value::<Request>(v).is_err());
-        }
-    }
-
-    #[test]
-    fn additive_fields_default() {
-        let v = serde_json::json!({
-            "id": 1, "url": "http://x/a", "name": "a", "dest_dir": "/d",
-            "status": "paused", "added_unix": 5
-        });
-        let it: ItemView = serde_json::from_value(v).unwrap();
-        assert_eq!(it.status, ItemStatus::Paused);
-        assert_eq!(it.total, None);
-        assert_eq!(it.queue, None);
-    }
-
-    #[test]
-    fn event_roundtrip() {
-        let e = EventMsg {
-            seq: 9,
-            event: Event::Finished {
-                id: ItemId(2),
-                by_queue: true,
-            },
-        };
-        let s = serde_json::to_string(&e).unwrap();
-        assert_eq!(serde_json::from_str::<EventMsg>(&s).unwrap(), e);
-    }
-}
+mod tests;
