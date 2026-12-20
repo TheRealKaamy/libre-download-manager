@@ -231,9 +231,10 @@ impl Settings {
         }
         let g = &self.global_limit;
         if g.on && g.rate < MIN_RATE {
+            // Rounded up: 1 KB/s (1000 bytes) is below the lowest rate.
             return Err(format!(
                 "The speed limit must be at least {} KB/s.",
-                MIN_RATE / 1000
+                MIN_RATE.div_ceil(1000)
             ));
         }
         if g.between.is_some_and(|(a, b)| a >= 1440 || b >= 1440) {
@@ -248,6 +249,16 @@ impl Settings {
             return Err("Zoom must be 50% to 300%.".into());
         }
         Ok(())
+    }
+
+    /// [`Settings::check`] for the fields `p` sets, and only those. A value
+    /// stored before its range got narrower (or by an older version) then
+    /// doesn't block changing other settings. Each check looks at one field,
+    /// so the others can stay at their defaults, which are in range.
+    pub fn check_patch(p: &SettingsPatch) -> Result<(), String> {
+        let mut s = Self::default();
+        s.apply(p.clone());
+        s.check()
     }
 }
 
@@ -367,6 +378,30 @@ mod tests {
         for s in bad {
             assert!(s.check().is_err(), "{s:?}");
         }
+    }
+
+    #[test]
+    fn a_bad_stored_value_does_not_block_other_changes() {
+        // Stored by an older version: no quota amount, 40 downloads at once.
+        let stored = Settings {
+            quota: Some(Quota {
+                limit_bytes: 0,
+                window_secs: 3600,
+            }),
+            max_total: 40,
+            ..Settings::default()
+        };
+        assert!(stored.check().is_err());
+        let zoom = SettingsPatch {
+            zoom: Some(1.25),
+            ..SettingsPatch::default()
+        };
+        assert_eq!(Settings::check_patch(&zoom), Ok(()));
+        let bad = SettingsPatch {
+            max_total: Some(40),
+            ..SettingsPatch::default()
+        };
+        assert!(Settings::check_patch(&bad).is_err());
     }
 
     #[test]

@@ -55,26 +55,24 @@ impl Host {
         }
     }
 
-    /// Check the settings with the patch applied, store the patch, then act on
-    /// what changed.
+    /// Check the values the patch sets, store the patch, then act on what
+    /// changed. Only the patch is checked: a value stored out of range
+    /// earlier must not block changing other settings.
     async fn update_settings(&self, p: SettingsPatch) -> ApiResult<()> {
         if p.is_empty() {
             return Ok(());
         }
+        Settings::check_patch(&p).map_err(|why| err(ErrorCode::InvalidRequest, why))?;
         let (old, new) = self
             .ctx
             .call(move |c| {
                 let old = c.settings()?;
                 let mut new = old.clone();
                 new.apply(p.clone());
-                if let Err(why) = new.check() {
-                    return Ok(Err(why));
-                }
                 c.update_settings(&p)?;
-                Ok(Ok((old, new)))
+                Ok((old, new))
             })
-            .await?
-            .map_err(|why| err(ErrorCode::InvalidRequest, why))?;
+            .await?;
         if new.max_total != old.max_total {
             self.ctx.manager.set_max_total(new.max_total);
         }

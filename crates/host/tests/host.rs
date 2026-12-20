@@ -2138,6 +2138,22 @@ async fn settings_are_checked_together_stored_and_announced() {
         panic!("expected settings");
     };
     assert_eq!(*s, *changed);
+    // A value stored out of range by an older version doesn't block changing
+    // other settings.
+    h.manager()
+        .db()
+        .call(|c| c.set_setting("downloads.max_total", &40u32))
+        .await
+        .unwrap();
+    let zoom = SettingsPatch {
+        zoom: Some(1.25),
+        ..SettingsPatch::default()
+    };
+    call(&h, SettingsReq::Update(Box::new(zoom))).await;
+    let Reply::Settings(s) = call(&h, SettingsReq::Get).await else {
+        panic!("expected settings");
+    };
+    assert!((s.zoom - 1.25).abs() < f32::EPSILON);
     h.shutdown().await;
     dir.remove();
 }
