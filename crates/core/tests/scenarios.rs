@@ -6,13 +6,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rdm_core::download::DownloadError;
 use rdm_core::journal::{Journal, MemJournal};
 use rdm_testkit::TmpDir;
 use rdm_testkit::download::{Fetch, Run};
 use rdm_testkit::sha256_file;
 use rdm_testsrv::{Faults, Script, TestServer, content};
-use url::Url;
 
 fn tmpdir(tag: &str) -> TmpDir {
     TmpDir::new("rdm-sc-", tag)
@@ -130,7 +128,9 @@ async fn many_downloads_at_once_all_finish_correctly() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_only_folder_fails_at_once_with_a_clear_error() {
+    use rdm_core::download::DownloadError;
     use std::os::unix::fs::PermissionsExt;
+    use url::Url;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("readonly");
     let ro = dir.join("ro");

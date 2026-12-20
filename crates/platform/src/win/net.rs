@@ -14,7 +14,7 @@ pub fn has_route() -> bool {
     // 1.1.1.1 in network byte order (the bytes as they are in memory).
     let v4 = u32::from_ne_bytes([1, 1, 1, 1]);
     // SAFETY: plain value in, a valid `&mut u32` out.
-    if unsafe { GetBestInterface(v4, &mut index) } == NO_ERROR {
+    if unsafe { GetBestInterface(v4, &raw mut index) } == NO_ERROR {
         return true;
     }
     // 2606:4700:4700::1111
@@ -32,10 +32,5 @@ pub fn has_route() -> bool {
     // SAFETY: `addr` is a complete SOCKADDR_IN6 (family set), which is what
     // GetBestInterfaceEx reads through the SOCKADDR pointer; `index` is a valid out
     // pointer. Both outlive the call.
-    unsafe {
-        GetBestInterfaceEx(
-            (&addr as *const SOCKADDR_IN6).cast::<SOCKADDR>(),
-            &mut index,
-        ) == NO_ERROR
-    }
+    unsafe { GetBestInterfaceEx((&raw const addr).cast::<SOCKADDR>(), &raw mut index) == NO_ERROR }
 }

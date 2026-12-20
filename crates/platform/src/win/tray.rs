@@ -155,7 +155,8 @@ pub fn notify(summary: &str, body: &str) -> Result<(), String> {
 /// The icon at the small-icon size, from the same drawing as everywhere else.
 fn make_icon(active: bool) -> HICON {
     // SAFETY: no pointers; a system metric.
-    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64) as u32;
+    let metric = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64);
+    let size = u32::try_from(metric).unwrap_or(16);
     let rgba = crate::icon::rgba(size, crate::icon::Icon::Tray { active });
     // Windows wants BGRA.
     let bgra: Vec<u8> = rgba
@@ -166,7 +167,7 @@ fn make_icon(active: bool) -> HICON {
         .collect();
     // 1 bpp mask, rows padded to 16 bits; all zero: the alpha channel decides.
     let mask = vec![0u8; size.div_ceil(16) as usize * 2 * size as usize];
-    let n = size as i32;
+    let n = metric;
     // SAFETY: both buffers hold exactly `size` rows of the stated depth and outlive
     // the calls; CreateIconIndirect copies the bitmaps, which are deleted right
     // after.
@@ -179,7 +180,7 @@ fn make_icon(active: bool) -> HICON {
             hbmColor: color,
             ..ICONINFO::default()
         };
-        let icon = CreateIconIndirect(&info);
+        let icon = CreateIconIndirect(&raw const info);
         DeleteObject(color);
         DeleteObject(mask_bm);
         icon
@@ -203,7 +204,7 @@ fn icon_data(hwnd: HWND, ctx: &Ctx) -> NOTIFYICONDATAW {
         .map(|s| s.clone())
         .unwrap_or_default();
     let mut d = NOTIFYICONDATAW {
-        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        cbSize: u32::try_from(std::mem::size_of::<NOTIFYICONDATAW>()).unwrap_or(u32::MAX),
         hWnd: hwnd,
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
@@ -235,7 +236,7 @@ fn run(shared: Arc<Shared>, on: OnCmd, ready: tokio::sync::oneshot::Sender<Resul
             lpszClassName: class.as_ptr(),
             ..WNDCLASSW::default()
         };
-        if RegisterClassW(&wc) == 0 {
+        if RegisterClassW(&raw const wc) == 0 {
             let _ = ready.send(Err("couldn't register the tray window".into()));
             return;
         }
@@ -268,16 +269,16 @@ fn run(shared: Arc<Shared>, on: OnCmd, ready: tokio::sync::oneshot::Sender<Resul
         };
         let data = icon_data(hwnd, &ctx);
         CTX.with(|c| *c.borrow_mut() = Some(ctx));
-        if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
+        if Shell_NotifyIconW(NIM_ADD, &raw const data) == 0 {
             DestroyWindow(hwnd);
             let _ = ready.send(Err("the taskbar refused the icon".into()));
             return;
         }
         let _ = ready.send(Ok(hwnd as isize));
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        while GetMessageW(&raw mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&raw const msg);
+            DispatchMessageW(&raw const msg);
         }
         if let Some(ctx) = CTX.with(|c| c.borrow_mut().take()) {
             for i in ctx.icons {
@@ -315,7 +316,7 @@ unsafe fn show_menu(hwnd: HWND) {
             }
         }
         let mut pt = POINT::default();
-        GetCursorPos(&mut pt);
+        GetCursorPos(&raw mut pt);
         // Documented: foreground first so the menu closes on an outside click, and
         // a null message after it.
         SetForegroundWindow(hwnd);
@@ -332,7 +333,7 @@ unsafe fn show_menu(hwnd: HWND) {
         DestroyMenu(menu);
         if let Some(cmd) = MENU
             .iter()
-            .find(|(id, _, _)| *id != 0 && *id as i32 == chosen)
+            .find(|(id, _, _)| *id != 0 && i32::try_from(*id).is_ok_and(|v| v == chosen))
             .and_then(|(_, _, c)| *c)
         {
             command(cmd);
@@ -344,7 +345,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_TRAY => {
             // Without NOTIFYICON_VERSION_4 the low word of lParam is the mouse message.
-            match (lp as u32) & 0xffff {
+            match u32::try_from(lp & 0xffff).unwrap_or(0) {
                 WM_LBUTTONUP => command(TrayCmd::Open),
                 WM_RBUTTONUP | WM_CONTEXTMENU => {
                     // SAFETY: we are on the tray thread and `hwnd` is its window.
@@ -357,7 +358,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_UPDATE => {
             if let Some(d) = with_ctx(|c| icon_data(hwnd, c)) {
                 // SAFETY: `d` is a complete NOTIFYICONDATAW for our icon.
-                unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
+                unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const d) };
             }
             0
         }
@@ -371,7 +372,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 fill(&mut d.szInfoTitle, &title);
                 fill(&mut d.szInfo, &body);
                 // SAFETY: as above.
-                unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
+                unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const d) };
             }
             0
         }
@@ -379,7 +380,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if let Some(d) = with_ctx(|c| icon_data(hwnd, c)) {
                 // SAFETY: removes our icon; then our window, on its own thread.
                 unsafe {
-                    Shell_NotifyIconW(NIM_DELETE, &d);
+                    Shell_NotifyIconW(NIM_DELETE, &raw const d);
                     DestroyWindow(hwnd);
                 }
             }
@@ -394,7 +395,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // Explorer restarted: the icon is gone; add it again.
             if let Some(d) = with_ctx(|c| icon_data(hwnd, c)) {
                 // SAFETY: as above.
-                unsafe { Shell_NotifyIconW(NIM_ADD, &d) };
+                unsafe { Shell_NotifyIconW(NIM_ADD, &raw const d) };
             }
             0
         }

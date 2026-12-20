@@ -35,7 +35,7 @@ impl PowerRequest {
         };
         // SAFETY: `ctx` and the string it points to live for the whole call;
         // Windows copies the reason string.
-        let h: HANDLE = unsafe { PowerCreateRequest(&ctx) };
+        let h: HANDLE = unsafe { PowerCreateRequest(&raw const ctx) };
         if h.is_null() || h == INVALID_HANDLE_VALUE {
             return None;
         }

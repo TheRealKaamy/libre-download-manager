@@ -5,6 +5,10 @@
 //! does nothing).
 
 /// Show a notification. Best effort: errors are returned for logging only.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(clippy::unused_async, reason = "only the Linux side waits (D-Bus)")
+)]
 pub async fn show(summary: &str, body: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {

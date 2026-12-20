@@ -44,8 +44,13 @@ t CRATE *FILTER:
     {{low}} cargo nextest run --release -p {{CRATE}} {{FILTER}}
 
 # Clippy with warnings as errors.
-lint:
+lint: lint-windows
     {{low}} cargo clippy --workspace --all-targets --release -- -D warnings
+
+# Clippy for the Windows build too, so Windows-only code can't rot unseen (from
+# Linux; needs the x86_64-pc-windows-gnu target, see `just setup`).
+lint-windows:
+    {{ if os() == "linux" { low + " cargo clippy --workspace --all-targets --release --target " + windows_target + " -- -D warnings" } else { "true" } }}
 
 # Format the code.
 fmt:
@@ -55,10 +60,12 @@ fmt:
 deny:
     cargo deny --offline check
 
-# Everything CI would run: fmt check, clippy, tests, doc tests, deny, short crash run.
+# Everything CI would run: fmt check, clippy (also for Windows), tests, doc tests,
+# deny, short crash run.
 check:
     cargo fmt --all --check
     {{low}} cargo clippy --workspace --all-targets --release -- -D warnings
+    @just lint-windows
     {{low}} cargo nextest run --workspace --release
     {{low}} cargo test --workspace --doc --release -q
     cargo deny --offline check

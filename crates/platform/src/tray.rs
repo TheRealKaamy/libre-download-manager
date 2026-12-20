@@ -80,6 +80,10 @@ pub async fn spawn(state: TrayState, on: OnCmd) -> Result<Tray, TrayError> {
 
 impl Tray {
     /// Change what the tray shows.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(clippy::unused_async, reason = "only the Linux side waits (D-Bus)")
+    )]
     pub async fn update(&self, f: impl FnOnce(&mut TrayState) + Send) {
         #[cfg(target_os = "linux")]
         {
@@ -92,6 +96,10 @@ impl Tray {
     }
 
     /// Remove the icon.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(clippy::unused_async, reason = "only the Linux side waits (D-Bus)")
+    )]
     pub async fn shutdown(&self) {
         #[cfg(target_os = "linux")]
         self.handle.shutdown().await;
