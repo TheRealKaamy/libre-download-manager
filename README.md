@@ -91,8 +91,11 @@ just test      # run the tests
 just --list    # everything else
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to help out, and
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the code fits together.
+See [CONTRIBUTING.md](CONTRIBUTING.md) to help out,
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the code fits together,
+[docs/PROTOCOL.md](docs/PROTOCOL.md) to write your own client for rdm, and
+[docs/RELEASING.md](docs/RELEASING.md) for the steps of a release. What changed
+in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
