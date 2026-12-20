@@ -3418,7 +3418,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-catalog"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "rdm-core",
  "rdm-model",
@@ -3431,7 +3431,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-cli"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3450,7 +3450,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "bytes",
  "fs4",
@@ -3478,7 +3478,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-gui"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "eframe",
  "egui",
@@ -3498,7 +3498,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-host"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "interprocess",
@@ -3524,7 +3524,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-ipc"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "interprocess",
  "rdm-model",
@@ -3536,7 +3536,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-model"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "jiff",
  "rusqlite",
@@ -3546,7 +3546,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-nmh"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "rdm-ipc",
  "rdm-platform",
@@ -3555,7 +3555,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-platform"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "arboard",
  "ksni",
@@ -3571,7 +3571,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-sched"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "jiff",
  "rdm-catalog",
@@ -3589,7 +3589,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-testkit"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "rdm-core",
  "sha2",
@@ -3599,7 +3599,7 @@ dependencies = [
 
 [[package]]
 name = "rdm-testsrv"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -5593,7 +5593,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "png",
