@@ -63,14 +63,16 @@ impl RdmApp {
     }
 
     fn menus(&mut self, ui: &mut Ui) {
-        ui.menu_button("File", |ui| self.file_menu(ui));
-        ui.menu_button("Downloads", |ui| self.downloads_menu(ui));
-        ui.menu_button("Queues", |ui| self.queues_menu(ui));
-        ui.menu_button("View", |ui| self.view_menu(ui));
-        ui.menu_button("Help", |ui| {
+        let mut bar = crate::widgets::menubar::Bar::begin(ui, "titles");
+        bar.menu(ui, "File", |ui| self.file_menu(ui));
+        bar.menu(ui, "Downloads", |ui| self.downloads_menu(ui));
+        bar.menu(ui, "Queues", |ui| self.queues_menu(ui));
+        bar.menu(ui, "View", |ui| self.view_menu(ui));
+        bar.menu(ui, "Help", |ui| {
             menu::note(ui, &format!("rdm {}", env!("CARGO_PKG_VERSION")));
             menu::note(ui, "MIT license");
         });
+        bar.end(ui);
     }
 
     /// A menu item that does `a` when clicked.

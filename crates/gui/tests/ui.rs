@@ -1382,3 +1382,37 @@ fn batch_action_is_set_for_the_new_downloads_in_list_order_before_they_start() {
             .all(|r| !matches!(r, Request::Items(ItemReq::Add(a)) if a.start))
     );
 }
+
+/// Like a desktop menu bar: with a menu open, moving to another title opens
+/// that one. With none open, hovering a title opens nothing.
+#[test]
+fn an_open_menu_follows_the_pointer_to_the_next_title() {
+    let (mut h, _f) = harness(three());
+    h.get_by_label("File").click();
+    h.run();
+    assert!(h.query_by_label("Add many downloads...").is_some());
+    h.get_by_label("Downloads").hover();
+    steps(&mut h, 3);
+    assert!(
+        h.query_by_label("Select all").is_some(),
+        "the next menu opens"
+    );
+    assert!(
+        h.query_by_label("Add many downloads...").is_none(),
+        "the first one closes"
+    );
+    h.get_by_label("View").hover();
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Follow the system").is_some());
+    h.key_press(egui::Key::Escape);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Follow the system").is_none());
+    h.get_by_label("Queues").hover();
+    steps(&mut h, 3);
+    h.get_by_label("File").hover();
+    steps(&mut h, 3);
+    assert!(
+        h.query_by_label("Add many downloads...").is_none(),
+        "hovering alone opens nothing"
+    );
+}

@@ -288,6 +288,19 @@ fn type_url(h: &mut Harness<'_, RdmApp>, url: &str) {
 
 const TALK: &str = "https://media.example.com/files/conference-talk-2026-keynote.mp4";
 
+/// The menu bar in motion.
+fn menu_scenes() -> Vec<(&'static str, Scene)> {
+    vec![("menu-switch", |h| {
+        // File opened, then the pointer moved to Queues: its menu took over.
+        h.get_by_label("File").click();
+        h.run();
+        h.get_by_label("Queues").hover();
+        for _ in 0..20 {
+            h.run();
+        }
+    })]
+}
+
 /// Dialog scenes: run with the main window, then shrink to the dialog's window size.
 #[expect(clippy::too_many_lines, reason = "a table of render scenes")]
 fn dialog_scenes() -> Vec<(&'static str, Scene)> {
@@ -640,7 +653,7 @@ fn render_dialogs() {
 fn render_screens() {
     let only = std::env::var("RDM_RENDER_ONLY").ok();
     for (theme, t) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
-        for (name, scene) in scenes() {
+        for (name, scene) in scenes().into_iter().chain(menu_scenes()) {
             if only.as_deref().is_some_and(|o| !name.contains(o)) {
                 continue;
             }

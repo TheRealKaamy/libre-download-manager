@@ -6,4 +6,5 @@ pub mod diskmap;
 pub mod form;
 pub mod graph;
 pub mod menu;
+pub mod menubar;
 pub mod segbar;

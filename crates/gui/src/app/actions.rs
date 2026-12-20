@@ -320,7 +320,8 @@ impl RdmApp {
         if cmd(Key::Num0) {
             self.act(Action::Zoom(0));
         }
-        if !typing && !modal {
+        // An open menu owns the arrows, Enter and Escape.
+        if !typing && !modal && !egui::Popup::is_any_open(ctx) {
             self.list_keys(ctx);
         }
     }
@@ -369,7 +370,7 @@ impl RdmApp {
         {
             self.activate(id);
         }
-        if ctx.input_mut(|i| i.consume_key(plain, Key::Escape)) && !self.filter_text.is_empty() {
+        if !self.filter_text.is_empty() && ctx.input_mut(|i| i.consume_key(plain, Key::Escape)) {
             self.filter_text.clear();
             self.store.set_filter("", false);
         }
