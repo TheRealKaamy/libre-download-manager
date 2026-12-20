@@ -296,20 +296,6 @@ impl Catalog {
         row.map(finish_item).transpose()
     }
 
-    /// The download with this journal key.
-    pub fn item_by_key(&self, key: &str) -> Result<Option<Item>> {
-        let conn = self.lock()?;
-        let row = conn
-            .query_row(
-                &format!("SELECT {ITEM_COLS} FROM items WHERE key = ?1"),
-                params![key],
-                item_row,
-            )
-            .optional()
-            .map_err(st)?;
-        row.map(finish_item).transpose()
-    }
-
     /// Every download, in the order they were added.
     pub fn items(&self) -> Result<Vec<Item>> {
         let conn = self.lock()?;

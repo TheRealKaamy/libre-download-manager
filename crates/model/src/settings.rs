@@ -127,9 +127,6 @@ macro_rules! settings {
         }
 
         impl Settings {
-            /// Every stored key.
-            pub const KEYS: &[&str] = &[$( $key ),*];
-
             /// Read the settings from their stored keys. A missing key keeps
             /// its default; so does a value that doesn't read as its type,
             /// and its key is returned so the caller can log it.

@@ -67,16 +67,6 @@ pub fn run_program(program: &Path, args: &[String], file: Option<&Path>) -> std:
         .spawn()
 }
 
-/// OS power and app actions, implemented by `rdm-platform`. Tests use a recorder.
-pub trait SystemActions: Send + Sync {
-    /// Open a file or folder with its default program.
-    fn open(&self, path: &Path) -> std::io::Result<()>;
-    /// Quit rdm.
-    fn exit_app(&self);
-    /// Shut down, sleep or hibernate.
-    fn power(&self, action: &CompletionAction) -> std::io::Result<()>;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

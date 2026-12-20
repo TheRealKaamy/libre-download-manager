@@ -66,18 +66,6 @@ pub fn parse_user_dirs(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Per-session runtime directory for the IPC socket: L `$XDG_RUNTIME_DIR/rdm`,
-/// otherwise inside the data dir.
-pub fn runtime_dir() -> PathBuf {
-    if !cfg!(windows)
-        && !cfg!(target_os = "macos")
-        && let Some(d) = env_dir("XDG_RUNTIME_DIR")
-    {
-        return d.join("rdm");
-    }
-    data_dir().join("run")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

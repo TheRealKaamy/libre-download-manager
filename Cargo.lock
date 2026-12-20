@@ -3490,7 +3490,6 @@ dependencies = [
  "rdm-ipc",
  "rdm-model",
  "rfd",
- "serde",
  "serde_json",
  "tracing",
  "unicode-bidi",
@@ -3514,7 +3513,6 @@ dependencies = [
  "rdm-sched",
  "rdm-testkit",
  "rdm-testsrv",
- "serde",
  "serde_json",
  "sha2",
  "tokio",
@@ -3620,7 +3618,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
- "tracing",
  "tracing-subscriber",
 ]
 

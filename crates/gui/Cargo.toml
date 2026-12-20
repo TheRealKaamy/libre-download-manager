@@ -17,7 +17,6 @@ rfd.workspace = true
 jiff.workspace = true
 open.workspace = true
 url.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 rdm-ipc.workspace = true
 eframe.workspace = true

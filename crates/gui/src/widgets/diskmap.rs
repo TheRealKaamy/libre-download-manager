@@ -5,7 +5,7 @@
 //! (on progress events).
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
-use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rdm_ipc::api::Span;
 use rdm_model::num;
 
@@ -292,20 +292,6 @@ pub fn swatch(ui: &mut Ui, c: Color32, outline: Option<Color32>) {
             egui::StrokeKind::Outside,
         );
     }
-}
-
-/// Centre of the block that holds `off` (tests).
-#[doc(hidden)]
-pub fn block_center(rect: Rect, off: u64, total: u64) -> Pos2 {
-    let Layout { cols, rows, cw, ch } = layout(rect);
-    let n = (cols * rows)
-        .min(usize::try_from(total).unwrap_or(usize::MAX))
-        .max(1);
-    let i = block_of(off, n, total);
-    pos2(
-        rect.left() + (i % cols) as f32 * (cw + GAP) + cw / 2.0,
-        rect.top() + (i / cols) as f32 * (ch + GAP) + ch / 2.0,
-    )
 }
 
 #[cfg(test)]
