@@ -279,6 +279,17 @@ impl TestServer {
         self.state.forget(key);
     }
 
+    /// Serve fixed bytes at `/blob/NAME` (always 200, no faults), for small
+    /// files a test controls: update information and its signature.
+    pub fn put(&self, name: &str, bytes: impl Into<Vec<u8>>) {
+        self.state.set_blob(name, Some(bytes.into()));
+    }
+
+    /// Stop serving `/blob/NAME` (404 from now on).
+    pub fn unput(&self, name: &str) {
+        self.state.set_blob(name, None);
+    }
+
     /// Bump a key's content version (changes `ETag`, Last-Modified and bytes).
     pub fn bump(&self, key: &str) -> u64 {
         self.state.bump(key)

@@ -102,6 +102,8 @@ pub(crate) struct Inner {
     pub digests: HashMap<(u64, u64, u64), [u8; 32]>,
     pub global: GlobalStats,
     pub ftp_active: u32,
+    /// Fixed files served at `/blob/NAME`.
+    pub blobs: HashMap<String, Vec<u8>>,
 }
 
 /// FTP server options fixed at start.
@@ -171,6 +173,19 @@ impl State {
 
     pub fn set_script(&self, key: &str, script: Script) {
         self.lock().keys.entry(key.to_string()).or_default().script = script;
+    }
+
+    /// Serve `bytes` at `/blob/NAME` (`None` removes it).
+    pub fn set_blob(&self, name: &str, bytes: Option<Vec<u8>>) {
+        let mut g = self.lock();
+        match bytes {
+            Some(b) => g.blobs.insert(name.to_string(), b),
+            None => g.blobs.remove(name),
+        };
+    }
+
+    pub(crate) fn blob(&self, name: &str) -> Option<Vec<u8>> {
+        self.lock().blobs.get(name).cloned()
     }
 
     pub fn bump(&self, key: &str) -> u64 {

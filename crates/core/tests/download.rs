@@ -1026,3 +1026,19 @@ async fn a_file_that_keeps_changing_stops() {
     let n = srv.stats("k.bin").requests;
     assert!(n < 100, "{n} requests");
 }
+
+/// Small files are read whole, through redirects; a larger body than
+/// allowed and a status other than 200 are refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn small_files_are_read_whole_and_capped() {
+    let srv = TestServer::start().await.unwrap();
+    srv.put("u.json", b"{\"v\":1}".to_vec());
+    let at = |p: &str| Url::parse(&srv.url(p)).unwrap();
+    let body = download::fetch_small(&policy(), &at("/redirect/2/blob/u.json"), 100).await;
+    assert_eq!(body.unwrap(), b"{\"v\":1}");
+    let r = download::fetch_small(&policy(), &at("/blob/u.json"), 3).await;
+    assert!(matches!(r, Err(DownloadError::Protocol(_))), "{r:?}");
+    srv.unput("u.json");
+    let r = download::fetch_small(&policy(), &at("/blob/u.json"), 100).await;
+    assert!(matches!(r, Err(DownloadError::Http(404))), "{r:?}");
+}

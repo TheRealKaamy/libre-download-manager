@@ -39,9 +39,11 @@ mod fresh;
 mod journal_io;
 mod probe;
 mod resume;
+mod small;
 mod worker;
 
 pub use probe::{ProbeInfo, RemoteState, check_remote, probe};
+pub use small::fetch_small;
 
 /// Size of the sample of saved bytes that a resume asks for again, to check
 /// the file is still the same.

@@ -142,6 +142,19 @@ async fn route(req: Request<Incoming>, ctx: ConnCtx, st: Arc<State>) -> Response
     if let Some(rest) = path.strip_prefix("/signed/") {
         return signed(&req, ctx, &st, rest, faults).await;
     }
+    if let Some(name) = path.strip_prefix("/blob/") {
+        return match st.blob(&percent_decode(name)) {
+            Some(b) => {
+                let mut r = Response::new(full(Bytes::from(b)));
+                r.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/octet-stream"),
+                );
+                r
+            }
+            None => text(StatusCode::NOT_FOUND, "not found"),
+        };
+    }
     text(StatusCode::NOT_FOUND, "not found")
 }
 
