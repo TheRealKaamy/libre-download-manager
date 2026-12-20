@@ -156,7 +156,7 @@ pub fn notify(summary: &str, body: &str) -> Result<(), String> {
 fn make_icon(active: bool) -> HICON {
     // SAFETY: no pointers; a system metric.
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64) as u32;
-    let rgba = crate::icon::rgba(size, active);
+    let rgba = crate::icon::rgba(size, crate::icon::Icon::Tray { active });
     // Windows wants BGRA.
     let bgra: Vec<u8> = rgba
         .as_chunks::<4>()

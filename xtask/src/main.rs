@@ -30,7 +30,10 @@ fn icon_png(size: u32) -> anyhow::Result<Vec<u8>> {
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         let mut w = enc.write_header()?;
-        w.write_image_data(&rdm_platform::icon::rgba(size, true))?;
+        w.write_image_data(&rdm_platform::icon::rgba(
+            size,
+            rdm_platform::icon::Icon::App,
+        ))?;
     }
     Ok(out)
 }
@@ -44,7 +47,7 @@ fn icons(dir: Option<PathBuf>) -> anyhow::Result<()> {
     for size in [16, 24, 32, 48, 64, 128, 256, 512] {
         std::fs::write(dir.join(format!("rdm-{size}.png")), icon_png(size)?)?;
     }
-    let sizes = [16u32, 24, 32, 48, 64, 256];
+    let sizes = [16u32, 20, 24, 32, 40, 48, 64, 256];
     let pngs: Vec<Vec<u8>> = sizes
         .iter()
         .map(|s| icon_png(*s))

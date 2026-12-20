@@ -1,3 +1,5 @@
+<img src="packaging/icons/rdm.svg" width="96" height="96" alt="">
+
 # rdm
 
 rdm is a download manager for Linux and Windows, written in Rust.

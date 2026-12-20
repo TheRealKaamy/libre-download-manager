@@ -26,6 +26,8 @@ done
 for s in 16 24 32 48 64 128 256 512; do
     install -Dm644 "$here/icons/rdm-$s.png" "$prefix/share/icons/hicolor/${s}x${s}/apps/rdm.png"
 done
+install -Dm644 "$here/icons/rdm.svg" "$prefix/share/icons/hicolor/scalable/apps/rdm.svg"
+install -Dm644 "$here/icons/rdm-symbolic.svg" "$prefix/share/icons/hicolor/symbolic/apps/rdm-symbolic.svg"
 mkdir -p "$prefix/share/applications"
 sed "s|@BIN@|$prefix/bin/rdm|" "$here/rdm.desktop" > "$prefix/share/applications/rdm.desktop"
 chmod 644 "$prefix/share/applications/rdm.desktop"

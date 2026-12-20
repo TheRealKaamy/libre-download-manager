@@ -106,7 +106,7 @@ mod linux {
     use ksni::{Icon, MenuItem, ToolTip};
 
     use super::{OnCmd, TrayCmd, TrayState};
-    use crate::icon::argb as icon_argb;
+    use crate::icon::{Icon as AppIcon, argb as icon_argb};
 
     pub struct Sni {
         pub state: TrayState,
@@ -138,7 +138,7 @@ mod linux {
                 .map(|s: u16| Icon {
                     width: i32::from(s),
                     height: i32::from(s),
-                    data: icon_argb(u32::from(s), active),
+                    data: icon_argb(u32::from(s), AppIcon::Tray { active }),
                 })
                 .collect()
         }

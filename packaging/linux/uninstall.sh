@@ -22,5 +22,7 @@ rm -f "$HOME/.mozilla/native-messaging-hosts/rdm_bridge.json" \
 for s in 16 24 32 48 64 128 256 512; do
     rm -f "$prefix/share/icons/hicolor/${s}x${s}/apps/rdm.png"
 done
+rm -f "$prefix/share/icons/hicolor/scalable/apps/rdm.svg" \
+      "$prefix/share/icons/hicolor/symbolic/apps/rdm-symbolic.svg"
 rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/rdm.desktop"
 echo "rdm is removed. Your settings and download list are still in ~/.local/share/rdm."

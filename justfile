@@ -182,7 +182,7 @@ package-linux MODE="portable": extension
     cp "$bin/rdm" "$bin/rdm-cli" "$bin/rdm-nmh" "$out/bin/"
     mkdir -p "$out/extension"
     cp -r target/extension/chromium target/extension/firefox "$out/extension/"
-    cp packaging/icons/rdm-*.png "$out/icons/"
+    cp packaging/icons/rdm-*.png packaging/icons/rdm.svg packaging/icons/rdm-symbolic.svg "$out/icons/"
     cp packaging/linux/rdm.desktop packaging/linux/install.sh packaging/linux/uninstall.sh "$out/"
     cp LICENSE "$out/licenses/LICENSE-rdm.txt"
     cp crates/gui/assets/fonts/OFL-Inter.txt crates/gui/assets/fonts/OFL-FiraSans.txt "$out/licenses/"

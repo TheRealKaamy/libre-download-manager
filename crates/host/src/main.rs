@@ -339,7 +339,10 @@ fn run_desktop(a: &Args, rt: &tokio::runtime::Runtime, host: &Arc<Host>) -> anyh
                 batch,
                 quit,
                 quit_on_close: tray.is_none(),
-                icon: Some((rdm_platform::icon::rgba(64, true), 64)),
+                icon: Some((
+                    rdm_platform::icon::rgba(64, rdm_platform::icon::Icon::App),
+                    64,
+                )),
             },
         );
         gui_open.store(false, Ordering::SeqCst);
