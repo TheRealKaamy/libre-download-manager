@@ -79,6 +79,7 @@ pub mod size {
     pub const PROPERTIES: (f32, f32) = (600.0, 610.0);
     pub const COUNTDOWN: (f32, f32) = (460.0, 170.0);
     pub const NEW_ADDRESS: (f32, f32) = (560.0, 150.0);
+    pub const UPDATE: (f32, f32) = (480.0, 220.0);
 }
 
 /// How windows are framed, and what the frames measured.

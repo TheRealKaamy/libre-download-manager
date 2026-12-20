@@ -26,6 +26,7 @@ impl RdmApp {
                     ui.spacing_mut().item_spacing.x = theme::SP2;
                     self.speed_and_counts(ui, pal);
                     self.flags(ui, pal);
+                    self.update_note(ui, pal);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.last_notice(ui, pal);
                     });
@@ -129,6 +130,21 @@ impl RdmApp {
             egui::Popup::menu(&r).style(menu::style()).show(|ui| {
                 self.when_done_items(ui, armed.holder);
             });
+        }
+    }
+
+    /// "Update available" while a newer version is offered.
+    fn update_note(&mut self, ui: &mut Ui, pal: &Palette) {
+        let Some(u) = &self.store.update else {
+            return;
+        };
+        ui.add_space(theme::SP2);
+        let text = format!("{}  rdm {} is out", icon::ARROW_CIRCLE_UP, u.version);
+        let r = ui
+            .add(egui::Label::new(small(text, pal.accent_a)).sense(Sense::click()))
+            .on_hover_text("See what's new");
+        if r.clicked() {
+            self.act(crate::app::Action::ShowUpdate);
         }
     }
 

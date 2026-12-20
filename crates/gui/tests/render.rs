@@ -612,6 +612,12 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             });
             h.run();
         }),
+        ("dlg-update", |h| {
+            push(rdm_ipc::api::Event::UpdateAvailable(common::update_view()));
+            h.run();
+            h.get_by_label_contains("rdm 0.15.0 is out").click();
+            h.run();
+        }),
         ("dlg-properties", |h| {
             h.get_by_label("lecture-notes-week-9.pdf").click_secondary();
             h.run();

@@ -60,6 +60,12 @@ pub enum Action {
     /// Set (or clear) the "when done" action of a download or a queue; the host
     /// takes it away from wherever else it was.
     SetWhenDone(crate::store::Holder, Option<rdm_ipc::api::WhenDone>),
+    /// Help > Check for updates.
+    CheckUpdates,
+    /// The update window, for the newer version found.
+    ShowUpdate,
+    /// Don't offer this version again.
+    SkipUpdate(String),
     /// Quit rdm (the host too, not only this window).
     Quit,
     /// Close the window (the host is quitting).

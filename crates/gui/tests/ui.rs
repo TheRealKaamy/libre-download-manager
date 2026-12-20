@@ -1416,3 +1416,41 @@ fn an_open_menu_follows_the_pointer_to_the_next_title() {
         "hovering alone opens nothing"
     );
 }
+
+/// The host found a newer version: the status bar says so, its window shows
+/// what's new, and "Skip this version" tells the host and hides the note.
+#[test]
+fn an_offered_update_can_be_skipped() {
+    use rdm_ipc::api::Event;
+    let (mut h, f) = harness(three());
+    f.push_event(Event::UpdateAvailable(common::update_view()));
+    h.run();
+    h.get_by_label_contains("rdm 0.15.0 is out").click();
+    h.run();
+    assert!(h.query_by_label_contains("resume faster").is_some());
+    h.get_by_label("Skip this version").click();
+    h.run();
+    assert!(sent(&f).iter().any(|r| matches!(
+        r,
+        Request::App(AppReq::SkipUpdate { version }) if version == "0.15.0"
+    )));
+    assert!(h.query_by_label_contains("rdm 0.15.0 is out").is_none());
+    assert!(h.query_by_label("Skip this version").is_none());
+}
+
+/// Help, Check for updates asks the host; "none newer" is a short notice.
+#[test]
+fn check_for_updates_asks_the_host() {
+    let (mut h, f) = harness(three());
+    h.get_by_label("Help").click();
+    h.run();
+    h.get_by_label("Check for updates").click();
+    h.run();
+    assert!(
+        sent(&f)
+            .iter()
+            .any(|r| matches!(r, Request::App(AppReq::CheckUpdates)))
+    );
+    h.run();
+    assert!(h.query_by_label_contains("is the newest version").is_some());
+}

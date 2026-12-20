@@ -69,6 +69,17 @@ impl RdmApp {
         bar.menu(ui, "Queues", |ui| self.queues_menu(ui));
         bar.menu(ui, "View", |ui| self.view_menu(ui));
         bar.menu(ui, "Help", |ui| {
+            if self.store.info.as_ref().is_some_and(|i| i.updates) {
+                self.entry(
+                    ui,
+                    Lead::Icon(icon::ARROW_CIRCLE_UP),
+                    "Check for updates",
+                    None,
+                    true,
+                    Action::CheckUpdates,
+                );
+                ui.separator();
+            }
             menu::note(ui, &format!("rdm {}", env!("CARGO_PKG_VERSION")));
             menu::note(ui, "MIT license");
         });

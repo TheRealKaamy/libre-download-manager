@@ -26,6 +26,7 @@ pub(crate) mod options;
 pub(crate) mod progress;
 mod properties;
 pub(crate) mod queues;
+mod update;
 
 pub use options::GraphicsInfo;
 use std::time::Duration;
@@ -44,6 +45,7 @@ pub(crate) use file_info::FileInfo;
 pub(crate) use frame::{Frames, Spec, WindowMode};
 pub(crate) use new_address::NewAddress;
 pub(crate) use properties::Properties;
+pub(crate) use update::Update;
 
 use crate::app::{Action, Density, Flow};
 use crate::store::Store;
@@ -183,6 +185,7 @@ pub(crate) fn failure_text(req: &Request) -> Option<&'static str> {
             AppReq::SetGroupAction { .. } => "Couldn't set the batch action",
             AppReq::CancelCountdown => "Couldn't cancel",
             AppReq::RunCountdownNow => "Couldn't do that",
+            AppReq::SkipUpdate { .. } => "Couldn't skip that version",
             _ => return None,
         },
         Request::Settings(rdm_ipc::api::SettingsReq::Update(_)) => "Couldn't save the setting",
@@ -224,6 +227,7 @@ pub(crate) enum Win {
     Queues(Box<QueuesWin>),
     Options(Box<OptionsWin>),
     Countdown(Countdown),
+    Update(Update),
 }
 
 impl Win {
@@ -250,6 +254,7 @@ impl Win {
             Win::Queues(_) => crate::win::queues::KEY,
             Win::Options(_) => crate::win::options::KEY,
             Win::Countdown(_) => countdown::KEY,
+            Win::Update(_) => update::KEY,
             Win::Progress(_) | Win::Complete(_) => "",
         }
     }
@@ -270,6 +275,7 @@ impl Win {
             Win::Complete(_) => 10,
             Win::Progress(_) => 11,
             Win::Countdown(_) => 12,
+            Win::Update(_) => 13,
         }
     }
 
@@ -339,6 +345,7 @@ impl Win {
             Win::Queues(w) => w.as_mut(),
             Win::Options(w) => w.as_mut(),
             Win::Countdown(w) => w,
+            Win::Update(w) => w,
         }
     }
 

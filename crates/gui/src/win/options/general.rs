@@ -1,7 +1,7 @@
 //! The General page: look, list rows, font, start at sign-in.
 
 use egui::Ui;
-use rdm_ipc::api::SettingsReq;
+use rdm_ipc::api::{SettingsPatch, SettingsReq};
 
 use crate::app::Density;
 use crate::theme;
@@ -69,6 +69,7 @@ impl OptionsWin {
                 acts.push(Act::Font(f));
             }
         });
+        updates_group(ui, sh, acts);
         let mut autostart = self.autostart;
         if let Some(on) = autostart.as_mut() {
             ui.add_space(theme::SP3);
@@ -91,5 +92,34 @@ impl OptionsWin {
                 acts.push(Act::Send((SettingsReq::SetAutostart { on }).into()));
             }
         }
+    }
+}
+
+/// "Look for a newer version", when this copy of rdm can.
+fn updates_group(ui: &mut Ui, sh: &Shared, acts: &mut Vec<Act>) {
+    if !sh.store.info.as_ref().is_some_and(|i| i.updates) {
+        return;
+    }
+    ui.add_space(theme::SP3);
+    form::group(ui, "Updates");
+    let mut on = sh.store.settings.check_updates;
+    let changed = ui
+        .horizontal(|ui| {
+            let c = controls::checkbox(ui, &mut on, "Look for a new version once a day").changed();
+            form::info(
+                ui,
+                "rdm asks GitHub once a day whether a new version is out, and shows \
+                 it in the status bar. It sends nothing about you or your downloads. \
+                 The answer is signed, so nobody else can fake an update. Help, \
+                 Check for updates works also when this is off.",
+            );
+            c
+        })
+        .inner;
+    if changed {
+        acts.push(Act::Settings(SettingsPatch {
+            check_updates: Some(on),
+            ..SettingsPatch::default()
+        }));
     }
 }

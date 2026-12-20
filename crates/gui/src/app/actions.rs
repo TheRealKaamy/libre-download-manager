@@ -80,6 +80,16 @@ impl RdmApp {
             }
             Action::Queues(q) => self.open_queues(q),
             Action::Options => self.open_options(None),
+            Action::CheckUpdates => self.request(rdm_ipc::api::AppReq::CheckUpdates),
+            Action::ShowUpdate => {
+                if let Some(view) = self.store.update.clone() {
+                    self.open(crate::win::Win::Update(crate::win::Update { view }));
+                }
+            }
+            Action::SkipUpdate(version) => {
+                self.store.update = None;
+                self.request(rdm_ipc::api::AppReq::SkipUpdate { version });
+            }
             Action::SelectAll => {
                 self.sel = self.store.index().iter().copied().collect();
             }

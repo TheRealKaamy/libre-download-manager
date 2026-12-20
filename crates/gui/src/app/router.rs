@@ -156,6 +156,7 @@ impl RdmApp {
                 self.sel.retain(|id| items.contains_key(id));
             }
             (_, Ok(Reply::Captures(c))) => self.captures.extend(c),
+            (_, Ok(Reply::Update(found))) => self.update_checked(found),
             (_, Ok(Reply::LinkBatches(b))) => self.link_batches.extend(b),
             (_, Err(e)) => self.notify(NoticeLevel::Error, failure_message(req, &e)),
             _ => {}
@@ -525,5 +526,21 @@ impl RdmApp {
             }
         }
         self.send(from, QueueReq::Update { id, patch }.into());
+    }
+}
+
+impl RdmApp {
+    /// The answer to Help > Check for updates.
+    fn update_checked(&mut self, found: Option<rdm_ipc::api::UpdateView>) {
+        match found {
+            Some(view) => {
+                self.store.update = Some(view.clone());
+                self.open(Win::Update(crate::win::Update { view }));
+            }
+            None => self.notify(
+                NoticeLevel::Info,
+                format!("rdm {} is the newest version", env!("CARGO_PKG_VERSION")),
+            ),
+        }
     }
 }
