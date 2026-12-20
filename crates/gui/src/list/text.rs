@@ -20,12 +20,36 @@ pub(crate) fn galley(
 ) -> Arc<Galley> {
     let text = text.into();
     crate::fallback::note(painter.ctx(), &text);
-    let mut job = crate::bidi::job(text, font, color);
-    job.wrap.max_width = max_w.max(0.0);
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    job.wrap.overflow_character = Some('…');
-    painter.layout_job(job)
+    let line = move |t: String| {
+        let mut job = crate::bidi::job(t, font.clone(), color);
+        job.wrap.max_width = max_w.max(0.0);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        painter.layout_job(job)
+    };
+    if !crate::bidi::has_rtl(&text) {
+        return line(text);
+    }
+    let whole = line(text.clone());
+    if !whole.elided {
+        return whole;
+    }
+    // egui cuts what doesn't fit on the right, and in right-to-left text that
+    // is the beginning. Cut the end in reading order instead: the longest
+    // start that fits with an ellipsis after it.
+    let cuts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let cut = |n: usize| format!("{}…", &text[..cuts[n]]);
+    let (mut fits, mut too_long) = (0, cuts.len());
+    while fits + 1 < too_long {
+        let mid = usize::midpoint(fits, too_long);
+        if line(cut(mid)).elided {
+            too_long = mid;
+        } else {
+            fits = mid;
+        }
+    }
+    line(cut(fits))
 }
 
 /// Draw `text` inside `cell`, vertically centred, aligned left or right.
@@ -173,5 +197,30 @@ pub(crate) fn bar_state(s: Shown) -> BarState {
         Shown::Paused | Shown::Queued => BarState::Paused,
         Shown::Waiting => BarState::Waiting,
         _ => BarState::Active,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_right_to_left_name_loses_its_end_not_its_start() {
+        let ctx = egui::Context::default();
+        let name = "گزارش نهایی پروژه سال گذشته با همه پیوست‌ها.pdf";
+        let mut shown = String::new();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let g = galley(
+                ui.painter(),
+                name,
+                FontId::proportional(14.0),
+                Color32::WHITE,
+                120.0,
+            );
+            shown = g.text().to_string();
+        });
+        assert!(shown.contains("گزارش"), "{shown}");
+        assert!(shown.contains('…'), "{shown}");
+        assert!(!shown.contains("pdf"), "{shown}");
     }
 }

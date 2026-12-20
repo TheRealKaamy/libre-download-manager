@@ -99,17 +99,21 @@ pub fn note(ctx: &egui::Context, text: &str) {
 /// Find, read and add fonts for `chars` (on a background thread).
 fn load(ctx: &egui::Context, st: &Shared, chars: &[char]) {
     // One lookup per 128-character block is enough: a script's letters sit
-    // together, and the next text checks again for any still missing.
+    // together. The others of a block are not marked as looked up, so the
+    // next text checks them again if the font found doesn't have them.
     let mut blocks = HashSet::new();
+    let mut skipped = Vec::new();
     for &c in chars {
         if !blocks.insert(u32::from(c) >> 7) {
+            skipped.push(c);
             continue;
         }
         let Some((path, index)) = font_for(c) else {
             continue;
         };
         let file = (path.clone(), index);
-        if st.lock().map_or(true, |s| s.files.contains(&file)) {
+        // Taken here, before reading: two lookups at once read a file once.
+        if !st.lock().is_ok_and(|mut s| s.files.insert(file.clone())) {
             continue;
         }
         let bytes = match std::fs::read(&path) {
@@ -124,13 +128,22 @@ fn load(ctx: &egui::Context, st: &Shared, chars: &[char]) {
         let name = format!("fallback:{}#{index}", path.display());
         let data = Arc::new(data);
         if let Ok(mut s) = st.lock() {
-            s.files.insert(file);
             s.added.push((name.clone(), data.clone()));
             // Texts checked before this font came may now draw; check again.
             s.seen.clear();
         }
         tracing::info!(font = %path.display(), "added a fallback font");
         add(ctx, name, &data);
+    }
+    if !skipped.is_empty()
+        && let Ok(mut s) = st.lock()
+    {
+        for c in skipped {
+            s.asked.remove(&c);
+        }
+        // Check the texts again: a skipped character still missing gets a
+        // lookup of its own.
+        s.seen.clear();
     }
     ctx.request_repaint();
 }
@@ -150,16 +163,22 @@ fn add(ctx: &egui::Context, name: String, data: &FontData) {
     });
 }
 
-/// After the fonts were rebuilt (another UI font chosen): add the fallback
-/// fonts found so far again.
-pub fn reinstall(ctx: &egui::Context) {
+/// `defs` (another UI font was chosen) with the fallback fonts found so far
+/// behind its text families. They must go into the new definitions:
+/// `Context::add_font` skips a font the current fonts already have, and the
+/// new definitions then replace the current fonts, fallbacks and all.
+pub fn with_found(ctx: &egui::Context, mut defs: egui::FontDefinitions) -> egui::FontDefinitions {
     let added = state(ctx)
         .lock()
         .map(|s| s.added.clone())
         .unwrap_or_default();
     for (name, data) in added {
-        add(ctx, name, &data);
+        for family in [FontFamily::Proportional, crate::theme::bold()] {
+            defs.families.entry(family).or_default().push(name.clone());
+        }
+        defs.font_data.insert(name, data);
     }
+    defs
 }
 
 /// A font file on this system that has `c`, and its face index.
@@ -259,5 +278,21 @@ mod tests {
         assert!(invisible('\u{200C}'));
         assert!(invisible('\u{2067}'));
         assert!(!invisible('گ'));
+    }
+
+    #[test]
+    fn fonts_found_stay_when_the_ui_font_changes() {
+        let ctx = egui::Context::default();
+        let name = "fallback:test#0".to_string();
+        state(&ctx)
+            .lock()
+            .unwrap()
+            .added
+            .push((name.clone(), Arc::new(FontData::from_static(&[]))));
+        let defs = with_found(&ctx, crate::theme::fonts(crate::theme::UiFont::default()));
+        assert!(defs.font_data.contains_key(&name));
+        for family in [FontFamily::Proportional, crate::theme::bold()] {
+            assert_eq!(defs.families[&family].last(), Some(&name), "{family:?}");
+        }
     }
 }

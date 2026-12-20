@@ -435,8 +435,7 @@ impl RdmApp {
             ctx.set_zoom_factor(z);
         }
         if let Some(f) = self.pending_font.take() {
-            ctx.set_fonts(crate::theme::fonts(f));
-            crate::fallback::reinstall(ctx);
+            ctx.set_fonts(crate::fallback::with_found(ctx, crate::theme::fonts(f)));
             ctx.request_discard("font changed");
         }
     }

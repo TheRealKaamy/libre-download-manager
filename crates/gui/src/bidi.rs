@@ -69,10 +69,21 @@ pub(crate) fn pieces(text: &str) -> Vec<String> {
     let info = BidiInfo::new(text, None);
     let mut out = Vec::new();
     for para in &info.paragraphs {
-        let (levels, runs) = info.visual_runs(para, para.range.clone());
-        for run in runs {
-            let rtl = levels[run.start].is_rtl();
-            run_pieces(&text[run], rtl, &mut out);
+        // The line break that ends a paragraph stays at its end. Inside a
+        // right-to-left run it would be turned around to the front, and the
+        // paragraph would join the next line.
+        let range = para.range.clone();
+        let body = text[range.clone()].trim_end_matches(|c| bidi_class(c) == BidiClass::B);
+        let end = range.start + body.len();
+        if end > range.start {
+            let (levels, runs) = info.visual_runs(para, range.start..end);
+            for run in runs {
+                let rtl = levels[run.start].is_rtl();
+                run_pieces(&text[run], rtl, &mut out);
+            }
+        }
+        if end < range.end {
+            out.push(text[end..range.end].to_string());
         }
     }
     out
@@ -209,6 +220,12 @@ mod tests {
         // as an opening and a closing bracket.
         let flipped: String = "فیلم".chars().rev().collect();
         assert_eq!(drawn(&pieces("فیلم (۲)")), format!("(۲) {flipped}"));
+    }
+
+    #[test]
+    fn a_line_break_stays_at_the_end_of_its_line() {
+        assert_eq!(pieces("سلام\nدنیا"), ["سلام", "\n", "دنیا"]);
+        assert_eq!(pieces("سلام\r\nدنیا").concat(), "سلام\r\nدنیا");
     }
 
     #[test]
