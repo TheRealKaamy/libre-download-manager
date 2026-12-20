@@ -3422,6 +3422,7 @@ version = "0.12.0"
 dependencies = [
  "rdm-core",
  "rdm-model",
+ "rdm-testkit",
  "rusqlite",
  "serde",
  "serde_json",

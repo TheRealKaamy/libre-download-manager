@@ -18,6 +18,8 @@ tokio = { workspace = true, default-features = false, features = ["sync"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+rdm-model = { workspace = true, features = ["schedule"] }
+rdm-testkit.workspace = true
 
 [lints]
 workspace = true
