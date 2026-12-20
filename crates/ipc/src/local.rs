@@ -146,6 +146,25 @@ pub enum ConnError {
     Io(#[from] io::Error),
 }
 
+impl ConnError {
+    /// The host closed the connection, whichever side noticed first: the
+    /// reply never came, or sending the request failed. A host that has
+    /// started to quit closes new connections like this.
+    pub fn is_closed(&self) -> bool {
+        match self {
+            Self::Closed => true,
+            Self::Io(e) => matches!(
+                e.kind(),
+                io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::UnexpectedEof
+            ),
+            Self::Api(_) => false,
+        }
+    }
+}
+
 /// What the reader task hands over.
 enum Frame {
     Reply(Response),

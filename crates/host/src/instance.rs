@@ -11,8 +11,7 @@
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rdm_ipc::api::{ApiError, AppReq, Event, EventMsg, Request};
@@ -87,27 +86,62 @@ pub fn stop_running(state_dir: &Path, wait: Duration) -> io::Result<bool> {
     ))
 }
 
-/// How many socket clients are connected now.
+/// The socket's clients, and whether the host still takes new ones. One lock
+/// decides between a client joining and the host deciding to quit: a client
+/// either counts before that decision or is turned away after it, so it never
+/// gets answers from a host that is already on its way out.
 #[derive(Debug, Clone, Default)]
-pub struct Clients(Arc<AtomicUsize>);
+pub struct Clients(Arc<Mutex<Gate>>);
+
+#[derive(Debug, Default)]
+struct Gate {
+    count: usize,
+    closed: bool,
+}
 
 impl Clients {
-    pub fn count(&self) -> usize {
-        self.0.load(Ordering::SeqCst)
+    fn gate(&self) -> std::sync::MutexGuard<'_, Gate> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Counts one client until the guard is dropped.
-    fn join(&self) -> ClientGuard {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        ClientGuard(self.0.clone())
+    /// How many clients are connected now.
+    pub fn count(&self) -> usize {
+        self.gate().count
+    }
+
+    /// Counts one client until the guard is dropped; `None` once closed.
+    fn join(&self) -> Option<ClientGuard> {
+        let mut g = self.gate();
+        if g.closed {
+            return None;
+        }
+        g.count += 1;
+        Some(ClientGuard(self.0.clone()))
+    }
+
+    /// Take no new clients (the host is quitting). Connected ones stay.
+    pub fn close(&self) {
+        self.gate().closed = true;
+    }
+
+    /// Close if no client is connected and `idle` says there is nothing to
+    /// do, in one step; true when it closed.
+    pub fn close_if_idle(&self, idle: impl FnOnce() -> bool) -> bool {
+        let mut g = self.gate();
+        if g.count == 0 && !g.closed && idle() {
+            g.closed = true;
+            return true;
+        }
+        false
     }
 }
 
-struct ClientGuard(Arc<AtomicUsize>);
+struct ClientGuard(Arc<Mutex<Gate>>);
 
 impl Drop for ClientGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        let mut g = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        g.count = g.count.saturating_sub(1);
     }
 }
 
@@ -251,7 +285,8 @@ where
 
 /// Listen on the socket until the process ends. Call only while holding the
 /// [`HostLock`]: a stale socket left by a crash is replaced. `clients` counts
-/// the connections.
+/// the connections; once it is closed, a new connection is closed at once,
+/// before anything is answered (the client then starts a new host).
 pub async fn serve(host: Arc<Host>, state_dir: PathBuf, clients: Clients) -> io::Result<()> {
     use interprocess::local_socket::ListenerOptions;
     use interprocess::local_socket::tokio::prelude::*;
@@ -264,8 +299,13 @@ pub async fn serve(host: Arc<Host>, state_dir: PathBuf, clients: Clients) -> io:
     loop {
         match listener.accept().await {
             Ok(s) => {
-                debug!("local socket: client connected");
-                tokio::spawn(connection(host.clone(), s, clients.join()));
+                if let Some(guard) = clients.join() {
+                    debug!("local socket: client connected");
+                    tokio::spawn(connection(host.clone(), s, guard));
+                } else {
+                    debug!("local socket: quitting, a new client is turned away");
+                    drop(s);
+                }
             }
             Err(e) => {
                 warn!(%e, "local socket: accept failed");
@@ -287,7 +327,9 @@ pub async fn quit_when_idle(host: Arc<Host>, clients: Clients, grace: Duration) 
         } else {
             idle = Duration::ZERO;
         }
-        if idle >= grace {
+        // Checked again under the clients' lock: a client that connected
+        // since keeps the host running.
+        if idle >= grace && clients.close_if_idle(|| host.is_idle()) {
             info!("idle with no clients: quitting");
             host.request_quit();
             return;

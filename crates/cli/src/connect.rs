@@ -8,21 +8,51 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use rdm_ipc::PROTOCOL_VERSION;
 use rdm_ipc::api::{AppReq, Reply};
-use rdm_ipc::local::Conn;
+use rdm_ipc::local::{Conn, ConnError};
 
-/// How long a freshly started app may take to listen.
+/// How long it may take to reach an app: one that is quitting to go away,
+/// and a freshly started one to listen.
 const START_WAIT: Duration = Duration::from_secs(15);
+
+/// Between tries while an app quits or starts.
+const RETRY: Duration = Duration::from_millis(50);
+
+/// Between starts of a new app while another one still holds the folder.
+const RESTART: Duration = Duration::from_millis(500);
 
 /// A connection to the app for `state_dir`, started if needed, that speaks our
 /// protocol version.
+///
+/// An app that has started to quit (one this command or an earlier one
+/// started, now idle) closes new connections before it answers anything.
+/// Then this waits until it is gone and starts a new one.
 pub async fn connect(state_dir: &Path) -> anyhow::Result<Conn> {
     std::fs::create_dir_all(state_dir)
         .with_context(|| format!("creating {}", state_dir.display()))?;
     let state_dir = std::fs::canonicalize(state_dir)?;
-    let mut conn = match Conn::connect(&state_dir).await {
-        Ok(c) => c,
-        Err(_) => start_and_connect(&state_dir).await?,
-    };
+    let deadline = Instant::now() + START_WAIT;
+    loop {
+        let conn = match Conn::connect(&state_dir).await {
+            Ok(c) => c,
+            Err(_) => start_and_connect(&state_dir, deadline).await?,
+        };
+        match hello(conn).await {
+            Err(e) if Instant::now() < deadline && turned_away(&e) => {
+                tokio::time::sleep(RETRY).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// The app closed the connection before it answered: it is quitting.
+fn turned_away(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ConnError>()
+        .is_some_and(ConnError::is_closed)
+}
+
+/// Check that the app speaks our protocol version.
+async fn hello(mut conn: Conn) -> anyhow::Result<Conn> {
     let reply = conn
         .call(AppReq::Hello {
             protocol: PROTOCOL_VERSION,
@@ -59,17 +89,9 @@ fn app_path() -> anyhow::Result<PathBuf> {
 }
 
 /// Start `rdm --exit-when-idle` for `state_dir` and wait until it listens.
-async fn start_and_connect(state_dir: &Path) -> anyhow::Result<Conn> {
-    let mut cmd = Command::new(app_path()?);
-    cmd.arg("--exit-when-idle")
-        .arg("--state-dir")
-        .arg(state_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    detach(&mut cmd);
-    let mut child = cmd.spawn().context("starting rdm")?;
-    let deadline = Instant::now() + START_WAIT;
+async fn start_and_connect(state_dir: &Path, deadline: Instant) -> anyhow::Result<Conn> {
+    let mut child = start(state_dir)?;
+    let mut started = Instant::now();
     loop {
         match Conn::connect(state_dir).await {
             Ok(c) => return Ok(c),
@@ -78,18 +100,36 @@ async fn start_and_connect(state_dir: &Path) -> anyhow::Result<Conn> {
             }
             Err(_) => {}
         }
-        // It lost the race to another rdm (which then answers soon), or it
-        // failed: then say so instead of waiting.
         if let Ok(Some(status)) = child.try_wait()
-            && !status.success()
+            && (!status.success() || started.elapsed() >= RESTART)
         {
-            bail!(
-                "rdm stopped right after starting ({status}); see rdm.log in {}",
-                state_dir.display()
-            );
+            if !status.success() {
+                bail!(
+                    "rdm stopped right after starting ({status}); see rdm.log in {}",
+                    state_dir.display()
+                );
+            }
+            // It found another rdm holding the folder and left. That one
+            // answers soon, or it was quitting: then nobody will, and a new
+            // one must try once the folder is free.
+            child = start(state_dir)?;
+            started = Instant::now();
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(RETRY).await;
     }
+}
+
+/// `rdm --exit-when-idle` for `state_dir`, in the background.
+fn start(state_dir: &Path) -> anyhow::Result<std::process::Child> {
+    let mut cmd = Command::new(app_path()?);
+    cmd.arg("--exit-when-idle")
+        .arg("--state-dir")
+        .arg(state_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach(&mut cmd);
+    cmd.spawn().context("starting rdm")
 }
 
 /// The app keeps running after this program ends, and Ctrl-C in the terminal

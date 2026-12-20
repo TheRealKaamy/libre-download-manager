@@ -1297,6 +1297,65 @@ async fn an_idle_host_with_no_clients_quits() {
     assert!(!quit.is_finished(), "a connected client keeps it running");
     drop(conn);
     within(quit).await.unwrap();
+    // Once it decided to quit, a new client is closed before any answer
+    // (rdm-cli then starts a new app).
+    let mut late = within(Conn::connect(&dir)).await.unwrap();
+    let r = within(late.call(AppReq::Hello { protocol: 3 })).await;
+    assert!(
+        r.as_ref().is_err_and(rdm_ipc::local::ConnError::is_closed),
+        "{r:?}"
+    );
+    dir.remove();
+}
+
+/// The quit decision and a client joining can't cross: while a client is
+/// connected the gate stays open, and after it closed no client gets in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_and_the_quit_decision_dont_cross() {
+    use rdm_host::instance;
+    use rdm_ipc::local::Conn;
+    let dir = tmpdir("quit-gate");
+    let h = host(&dir).await;
+    let clients = instance::Clients::default();
+    tokio::spawn(instance::serve(h.clone(), dir.clone(), clients.clone()));
+    let mut conn = within(async {
+        loop {
+            if let Ok(c) = Conn::connect(&dir).await {
+                return c;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    conn.call(AppReq::Hello { protocol: 3 }).await.unwrap();
+    assert!(!clients.close_if_idle(|| true), "a client is connected");
+    drop(conn);
+    within(async {
+        while clients.count() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(!clients.close_if_idle(|| false), "busy: stays open");
+    assert!(clients.close_if_idle(|| true));
+    let mut late = within(Conn::connect(&dir)).await.unwrap();
+    let r = within(late.call(AppReq::Snapshot)).await;
+    assert!(
+        r.as_ref().is_err_and(rdm_ipc::local::ConnError::is_closed),
+        "{r:?}"
+    );
+    assert_eq!(clients.count(), 0);
+    dir.remove();
+}
+
+/// A quit asked for before anyone waits for it isn't lost (the installer's
+/// `rdm --quit` can reach a host that is still starting).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quit_asked_for_early_is_kept() {
+    let dir = tmpdir("early-quit");
+    let h = host(&dir).await;
+    call(&h, AppReq::Quit).await;
+    within(h.quit_requested()).await;
     dir.remove();
 }
 

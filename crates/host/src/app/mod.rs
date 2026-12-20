@@ -20,6 +20,8 @@ use crate::views;
 pub(crate) struct App {
     after: Mutex<after::After>,
     quit: Notify,
+    /// A quit was asked for (kept, so a request before anyone waits counts).
+    quit_asked: AtomicBool,
     quitting: AtomicBool,
     /// True while any download runs (sleep inhibitor, tray icon).
     activity: watch::Sender<bool>,
@@ -31,6 +33,7 @@ impl Default for App {
         Self {
             after: Mutex::default(),
             quit: Notify::new(),
+            quit_asked: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
             activity: watch::channel(false).0,
             started: Instant::now(),
@@ -169,13 +172,22 @@ impl Host {
         }
     }
 
-    /// Resolves when a client asked the host to quit.
+    /// Resolves when a client asked the host to quit, also when it asked
+    /// before this was called.
     pub async fn quit_requested(&self) {
-        self.app.quit.notified().await;
+        let notified = self.app.quit.notified();
+        tokio::pin!(notified);
+        // Registered before the flag is read: a request in between still wakes it.
+        notified.as_mut().enable();
+        if self.app.quit_asked.load(Ordering::SeqCst) {
+            return;
+        }
+        notified.await;
     }
 
     /// Ask whoever runs the host to quit (resolves [`Host::quit_requested`]).
     pub(crate) fn request_quit(&self) {
+        self.app.quit_asked.store(true, Ordering::SeqCst);
         self.app.quit.notify_waiters();
     }
 

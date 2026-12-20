@@ -157,26 +157,30 @@ fn main() -> anyhow::Result<()> {
     if a.exit_when_idle {
         rt.spawn(instance::quit_when_idle(
             host.clone(),
-            clients,
+            clients.clone(),
             std::time::Duration::from_secs(IDLE_GRACE_SECS),
         ));
     }
 
+    // Ctrl-C / SIGTERM / a client's Quit: take no new clients (they start or
+    // find the next host instead), then pause everything (commits the
+    // journal), which also tells the GUI to close.
     if a.headless {
         rt.block_on(async {
             quit_signal(&host).await;
+            clients.close();
             host.shutdown().await;
         });
         return Ok(());
     }
-    // Ctrl-C / SIGTERM / a client's Quit: pause everything (commits the journal),
-    // which also tells the GUI to close.
-    let h2 = host.clone();
+    let (h2, c2) = (host.clone(), clients.clone());
     rt.spawn(async move {
         quit_signal(&h2).await;
+        c2.close();
         h2.shutdown().await;
     });
     let result = run_desktop(&a, &rt, &host);
+    clients.close();
     rt.block_on(host.shutdown());
     result
 }
