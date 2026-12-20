@@ -3,6 +3,23 @@
 What changed in each version, for people who use rdm. Versions before 0.12.0
 are in the git history.
 
+## 0.14.0
+
+- `rdm-cli` works with long download lists. Before, every command failed once
+  the list held about a thousand downloads with long addresses.
+- `rdm-cli` no longer fails when it reaches an rdm that is just quitting
+  because it had nothing to do. It waits for that one to go and starts a new
+  one.
+- A download whose file changed on the server, started over with your
+  consent, no longer gives up too early. Retries count the new file's
+  progress, not what the old file had reached.
+- A file that changes again and again on the server is started over at most 3
+  times in a row, then it stops with "the file changed".
+- Protocol version 3. Builds of rdm between 0.9.0 and 0.10.0 said they used
+  version 2, but they didn't understand later builds. Now they say so on
+  connecting. Two new requests: `items.get` (only some downloads) and
+  `queues.list`.
+
 ## 0.13.0
 
 - A new app icon: download streams that join into an arrowhead, in the app's
