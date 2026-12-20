@@ -1,9 +1,13 @@
 name: Release
 
 # Pushing a tag like v0.14.0 builds every package with `just dist` and puts
-# them, with their checksums, on a draft release. Check the draft, then
-# publish it by hand. Started by hand, it only builds (the packages are kept
-# with the run).
+# them, with their checksums and the signed update information, on a draft
+# release. Check the draft, then publish it by hand: only a published release
+# is offered to running copies of rdm. Started by hand, it only builds (the
+# packages are kept with the run).
+#
+# Secrets: MINISIGN_KEY, the release signing key (minisign's secret key file,
+# made without a password; see "Update signing" in docs/RELEASING.md).
 
 on:
   push:
@@ -12,6 +16,10 @@ on:
 
 permissions:
   contents: write
+  # Build attestations: anyone can check that a package was built here
+  # (`gh attestation verify <file> --repo TheRealKaamy/rdm`).
+  id-token: write
+  attestations: write
 
 jobs:
   packages:
@@ -28,7 +36,7 @@ jobs:
       - name: Tools for the Windows packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 msitools zip
+          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 msitools zip minisign
       - name: The tag matches the version
         if: github.ref_type == 'tag'
         run: test "${GITHUB_REF_NAME#v}" = "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
@@ -36,9 +44,29 @@ jobs:
       - run: cargo fetch --locked
       - run: just build-image
       - run: just dist
-      - name: Checksums
-        working-directory: dist
-        run: sha256sum *.tar.gz *.zip *.msi > SHA256SUMS
+      - name: Checksums and update information
+        run: |
+          (cd dist && sha256sum *.tar.gz *.zip *.msi > SHA256SUMS)
+          cargo xtask update-info
+      - name: Sign
+        if: github.ref_type == 'tag'
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+        run: |
+          test -n "$MINISIGN_KEY" || { echo "MINISIGN_KEY is not set" >&2; exit 1; }
+          key="$RUNNER_TEMP/rdm-release.key"
+          printf '%s\n' "$MINISIGN_KEY" > "$key"
+          minisign -S -s "$key" -m dist/update.json -t "rdm $GITHUB_REF_NAME update information"
+          minisign -S -s "$key" -m dist/SHA256SUMS -t "rdm $GITHUB_REF_NAME checksums"
+          minisign -V -p packaging/update-key.pub -m dist/update.json
+          shred -u "$key"
+      - uses: actions/attest-build-provenance@v2
+        if: github.ref_type == 'tag'
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.msi
       - uses: actions/upload-artifact@v4
         with:
           name: packages
@@ -46,7 +74,8 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/*.msi
-            dist/SHA256SUMS
+            dist/SHA256SUMS*
+            dist/update.json*
       - name: Draft release
         if: github.ref_type == 'tag'
         env:
@@ -55,4 +84,5 @@ jobs:
           v="${GITHUB_REF_NAME#v}"
           awk -v h="## $v" '$0 == h {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
           gh release create "$GITHUB_REF_NAME" --draft --title "rdm $v" --notes-file notes.md \
-            dist/*.tar.gz dist/*.zip dist/*.msi dist/SHA256SUMS
+            dist/*.tar.gz dist/*.zip dist/*.msi dist/SHA256SUMS dist/SHA256SUMS.minisig \
+            dist/update.json dist/update.json.minisig

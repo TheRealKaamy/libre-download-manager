@@ -5,6 +5,7 @@
 //! - `bench`: speed benchmark against curl and aria2c, on loopback
 //! - `icons`: app icon files for packaging (`packaging/icons/`)
 //! - `licenses`: the third-party license file for the packages
+//! - `update-info`: `dist/update.json` for the updater
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
@@ -12,6 +13,7 @@
 
 mod apps;
 mod licenses;
+mod update_info;
 
 use std::fmt::Write as _;
 use std::io::Read;
@@ -88,10 +90,11 @@ fn main() -> anyhow::Result<()> {
         Some("icons") => icons(args.get(1).map(PathBuf::from)),
         Some("clean-tmp") => clean_tmp(),
         Some("licenses") => licenses::run(&args[1..]),
+        Some("update-info") => update_info::run(&args[1..]),
         Some(other) => bail!("unknown xtask command: {other}"),
         None => {
             eprintln!(
-                "usage: cargo xtask <crash|bench|icons|clean-tmp|licenses> [options]   (--help per command)"
+                "usage: cargo xtask <crash|bench|icons|clean-tmp|licenses|update-info> [options]   (--help per command)"
             );
             Ok(())
         }

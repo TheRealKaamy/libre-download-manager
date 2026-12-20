@@ -4,6 +4,7 @@ description = "Project automation: bench, crash harness, packaging, NMH install 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish = false
 
 [dependencies]
