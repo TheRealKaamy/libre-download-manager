@@ -15,6 +15,11 @@ are in the git history.
   progress, not what the old file had reached.
 - A file that changes again and again on the server is started over at most 3
   times in a row, then it stops with "the file changed".
+- The Windows `.zip` is now the portable version: unpack it and run
+  `rdm.exe`. It no longer has install scripts; the `.msi` is the way to
+  install.
+- Every package has the licenses of the code it contains in its `licenses`
+  folder, and each release lists checksums in `SHA256SUMS`.
 - Protocol version 3. Builds of rdm between 0.9.0 and 0.10.0 said they used
   version 2, but they didn't understand later builds. Now they say so on
   connecting. Two new requests: `items.get` (only some downloads) and
