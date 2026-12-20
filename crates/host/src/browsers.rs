@@ -104,6 +104,15 @@ pub(crate) fn view(b: &Browser, own: Option<&Path>) -> BrowserView {
     }
 }
 
+/// Take back rdm's registration with every browser (the uninstaller).
+pub fn unregister_all(own: &Path) {
+    for b in &browsers::BROWSERS {
+        if let Err(e) = browsers::unregister(b, own) {
+            warn!(%e, browser = b.name, "couldn't remove the browser registration");
+        }
+    }
+}
+
 /// Bring an earlier setup up to date (blocking; call off the async threads).
 pub fn refresh(p: &BrowserPaths) {
     for f in [Family::Chromium, Family::Firefox] {

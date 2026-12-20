@@ -35,9 +35,20 @@ struct Args {
     start_queue: Option<String>,
     /// Debug: draw title bars inside the windows (`windows`, `gnome`, `macos`).
     titlebar: Option<rdm_gui::TitleStyle>,
+    /// A step for the installer instead of starting rdm.
+    installer: Option<InstallerStep>,
     /// An address given on the command line (`rdm <url>`, the desktop file's %U):
     /// opens Add URL with it.
     url: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum InstallerStep {
+    /// Close a running rdm (before its files are replaced).
+    Quit,
+    /// Close it, and take back what rdm set up outside its folders: starting
+    /// at sign-in and the browser registrations. Downloads and data stay.
+    Uninstall,
 }
 
 fn args() -> anyhow::Result<Args> {
@@ -48,6 +59,7 @@ fn args() -> anyhow::Result<Args> {
         state_dir: None,
         start_queue: None,
         titlebar: None,
+        installer: None,
         url: None,
     };
     let mut it = std::env::args().skip(1);
@@ -59,6 +71,8 @@ fn args() -> anyhow::Result<Args> {
                 a.exit_when_idle = true;
             }
             "--minimized" => a.minimized = true,
+            "--quit" => a.installer = Some(InstallerStep::Quit),
+            "--uninstall" => a.installer = Some(InstallerStep::Uninstall),
             "--state-dir" => {
                 a.state_dir = Some(it.next().context("--state-dir needs a path")?.into());
             }
@@ -76,7 +90,8 @@ fn args() -> anyhow::Result<Args> {
             "-h" | "--help" => {
                 println!(
                     "usage: rdm [--headless [--exit-when-idle] | --minimized] [--state-dir DIR] [-s | --start-queue[=NAME]] \
-                     [--titlebar[=windows|gnome|macos]] [ADDRESS]"
+                     [--titlebar[=windows|gnome|macos]] [ADDRESS]\n       \
+                     rdm --quit | --uninstall [--state-dir DIR]   (for the installer)"
                 );
                 std::process::exit(0);
             }
@@ -107,6 +122,9 @@ fn main() -> anyhow::Result<()> {
         .state_dir
         .clone()
         .unwrap_or_else(rdm_platform::paths::data_dir);
+    if let Some(step) = a.installer {
+        return installer_step(step, &state_dir);
+    }
     std::fs::create_dir_all(&state_dir)
         .with_context(|| format!("creating {}", state_dir.display()))?;
 
@@ -161,6 +179,23 @@ fn main() -> anyhow::Result<()> {
     let result = run_desktop(&a, &rt, &host);
     rt.block_on(host.shutdown());
     result
+}
+
+/// How long the installer waits for a running rdm to pause and quit.
+const INSTALLER_WAIT_SECS: u64 = 30;
+
+/// `--quit` and `--uninstall`: never start rdm, never create its folder.
+fn installer_step(step: InstallerStep, state_dir: &std::path::Path) -> anyhow::Result<()> {
+    if state_dir.is_dir() {
+        let wait = std::time::Duration::from_secs(INSTALLER_WAIT_SECS);
+        instance::stop_running(state_dir, wait).context("closing the running rdm")?;
+    }
+    if let InstallerStep::Uninstall = step {
+        let exe = std::env::current_exe().context("finding rdm")?;
+        rdm_platform::autostart::set(false, &exe).context("turning off starting at sign-in")?;
+        rdm_host::browsers::unregister_all(&state_dir.join("browser"));
+    }
+    Ok(())
 }
 
 /// Logs to stderr or to `rdm.log` (see [`log_target`]); returns the log file.

@@ -284,6 +284,28 @@ pub fn register(b: &Browser, nmh: &Path, own_dir: &Path) -> io::Result<PathBuf> 
     Ok(file)
 }
 
+/// Windows: remove the registry value that points `b` at rdm's manifest, when
+/// it points at the one in `own_dir` (another copy of rdm may own it). The
+/// manifest file itself stays with rdm's data. Elsewhere there is no registry
+/// entry, so this does nothing.
+pub fn unregister(b: &Browser, own_dir: &Path) -> io::Result<()> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let ours = registry_value(b).is_some_and(|v| Path::new(&v) == manifest_path(b, own_dir));
+    if !ours {
+        return Ok(());
+    }
+    let st = reg_command()
+        .args(["delete", &registry_key(b), "/f"])
+        .status()?;
+    if st.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("reg.exe failed ({st})")))
+    }
+}
+
 fn registry_key(b: &Browser) -> String {
     format!(
         r"HKCU\Software\{}\NativeMessagingHosts\{HOST_NAME}",

@@ -2141,3 +2141,38 @@ async fn settings_are_checked_together_stored_and_announced() {
     h.shutdown().await;
     dir.remove();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_installer_can_close_a_running_host() {
+    use rdm_host::instance::{self, Claim};
+    let dir = tmpdir("installer-quit");
+    let wait = Duration::from_secs(5);
+    // Nothing runs: nothing to close.
+    let d = dir.to_path_buf();
+    let none = tokio::task::spawn_blocking(move || instance::stop_running(&d, wait));
+    assert!(!within(none).await.unwrap().unwrap());
+
+    // A host holds the folder like `rdm` does, and lets go once it quits.
+    let Claim::Host(lock) = instance::claim(&dir).unwrap() else {
+        panic!("the folder is free");
+    };
+    let h = host(&dir).await;
+    tokio::spawn(instance::serve(
+        h.clone(),
+        dir.clone(),
+        instance::Clients::default(),
+    ));
+    tokio::spawn({
+        let h = h.clone();
+        async move {
+            h.quit_requested().await;
+            h.shutdown().await;
+            drop(lock);
+        }
+    });
+    let d = dir.to_path_buf();
+    let closed = tokio::task::spawn_blocking(move || instance::stop_running(&d, wait));
+    assert!(within(closed).await.unwrap().unwrap(), "it was running");
+    assert!(matches!(instance::claim(&dir).unwrap(), Claim::Host(_)));
+    dir.remove();
+}

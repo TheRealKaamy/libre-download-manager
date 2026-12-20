@@ -54,6 +54,35 @@ pub fn claim(state_dir: &Path) -> io::Result<Claim> {
 
 pub use rdm_ipc::local::{call, name, socket_path};
 
+/// Ask the rdm running for `state_dir` to quit (it pauses its downloads
+/// first), and wait until it has let go of the folder. False when none ran.
+/// The installer uses this before it replaces or removes rdm's files.
+pub fn stop_running(state_dir: &Path, wait: Duration) -> io::Result<bool> {
+    if matches!(claim(state_dir)?, Claim::Host(_)) {
+        return Ok(false);
+    }
+    let step = Duration::from_millis(200);
+    let mut waited = Duration::ZERO;
+    let mut asked = false;
+    while waited < wait {
+        if matches!(claim(state_dir)?, Claim::Host(_)) {
+            return Ok(true);
+        }
+        // Ask again until a request gets through (a host still starting has no
+        // socket yet). The answer itself may not come: a quitting host can
+        // close the socket first, and asking twice does no harm.
+        if !asked {
+            asked = call(state_dir, &AppReq::Quit.into(), step).is_ok_and(|r| r.is_ok());
+        }
+        std::thread::sleep(step);
+        waited += step;
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "the running rdm didn't quit in time",
+    ))
+}
+
 /// How many socket clients are connected now.
 #[derive(Debug, Clone, Default)]
 pub struct Clients(Arc<AtomicUsize>);

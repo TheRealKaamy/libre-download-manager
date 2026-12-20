@@ -19,6 +19,7 @@ setup:
         need x86_64-w64-mingw32-gcc "Windows packages: mingw-w64-gcc (Arch) / gcc-mingw-w64-x86-64 (Debian)"
         need x86_64-w64-mingw32-windres "Windows packages: mingw-w64-binutils"
         need zip "Windows packages: zip"
+        need wixl "Windows installer: msitools"
         if ! rustup target list --installed 2>/dev/null | grep -q x86_64-pc-windows-gnu; then
             echo "missing: Rust target x86_64-pc-windows-gnu  (rustup target add x86_64-pc-windows-gnu)"; ok=0
         fi
@@ -111,14 +112,14 @@ icons:
     cargo xtask icons
 
 # -- packaging ---------------------------------------------------------------------
-# Packages land in dist/. `just dist` makes both; `just install` installs on this
+# Packages land in dist/. `just dist` makes all three; `just install` installs on this
 # Linux machine (into ~/.local, no root).
 
 version := `sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1`
 windows_target := "x86_64-pc-windows-gnu"
 
-# Linux and Windows packages.
-dist: package-linux package-windows
+# Linux package, Windows zip and Windows installer.
+dist: package-linux package-windows package-msi
 
 # Browser extension into target/extension/{chromium,firefox} (bun, offline; no type
 # check: no TypeScript compiler is installed).
@@ -234,3 +235,20 @@ package-windows: build-windows extension
     fi
     (cd dist && zip -qr -FS "$name.zip" "$name")
     ls -lh "dist/$name.zip"
+
+# Built from the Windows package with wixl (msitools). Per user, no admin rights;
+# a newer MSI upgrades an installed rdm in place (see packaging/windows/rdm.wxs).
+# Windows installer: dist/rdm-<version>-windows-x86_64.msi.
+package-msi: package-windows
+    #!/usr/bin/env bash
+    set -euo pipefail
+    name=rdm-{{version}}-windows-x86_64
+    src=$PWD/dist/$name
+    mkdir -p target/msi
+    # The licenses and the browser add-on, as listed in the package.
+    find "$src/licenses" "$src/extension" -type f | LC_ALL=C sort |
+        wixl-heat -p "$src/" --var var.SourceDir --directory-ref INSTALLDIR --component-group Extras --win64 \
+        > target/msi/extras.wxs
+    wixl -a x64 -D Version={{version}} -D SourceDir="$src" -D Win64=yes -D Icon=packaging/icons/rdm.ico \
+        -o "dist/$name.msi" packaging/windows/rdm.wxs target/msi/extras.wxs
+    ls -lh "dist/$name.msi"

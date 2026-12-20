@@ -44,9 +44,13 @@ Download a package from the releases page.
 user only, into `~/.local`, and needs no root. Add `--autostart` to start rdm in
 the tray when you log in. `./uninstall.sh` removes it again.
 
-**Windows:** unpack the `.zip` and double-click `Install rdm.cmd`. No admin
-rights are needed. Windows may warn that the app comes from an unknown
-publisher, because it isn't signed yet.
+**Windows:** run the `.msi`. It installs rdm for your user only, needs no
+admin rights, and adds rdm to the Start menu. To update, run the newer `.msi`:
+it replaces the installed version and keeps your settings and download list.
+Remove rdm from Settings > Apps. If you'd rather not use an installer, unpack
+the `.zip` and double-click `Install rdm.cmd`, or run `rdm.exe` from the
+folder. Windows may warn that the app comes from an unknown publisher, because
+it isn't signed yet.
 
 macOS builds, but nobody tests it yet and some parts (tray, notifications) are
 missing there.

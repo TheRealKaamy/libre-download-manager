@@ -54,8 +54,14 @@ pub fn set(on: bool, exe: &Path) -> io::Result<()> {
             ])?;
             // Switched off in Task Manager before: the user wants it now.
             let _ = reg(&["delete", APPROVED_KEY, "/v", NAME, "/f"]);
-        } else if reg_query(RUN_KEY).is_some() {
-            reg(&["delete", RUN_KEY, "/v", NAME, "/f"])?;
+        } else {
+            if reg_query(RUN_KEY).is_some() {
+                reg(&["delete", RUN_KEY, "/v", NAME, "/f"])?;
+            }
+            // Task Manager's on/off mark for the entry that is gone.
+            if reg_query_binary(APPROVED_KEY).is_some() {
+                let _ = reg(&["delete", APPROVED_KEY, "/v", NAME, "/f"]);
+            }
         }
         Ok(())
     } else if cfg!(target_os = "macos") {
