@@ -17,6 +17,18 @@ use crate::store::Holder;
 use crate::win::progress::{OnDone, ProgressWin};
 use crate::win::{Act, Complete, Countdown, Open, Shared, Win, failure_message};
 
+/// Requests whose change the store shows before the host answers (see
+/// [`Act::PatchQueue`], [`Act::Reorder`], [`Act::SpeedLimit`] and
+/// `set_when_done`).
+fn shown_at_once(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::Queues(QueueReq::Update { .. } | QueueReq::SetOrder { .. })
+            | Request::Items(ItemReq::SetSpeedLimit { .. })
+            | Request::App(AppReq::SetWhenDone { .. })
+    )
+}
+
 /// Who sent a request: its answer goes back there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum From {
@@ -44,7 +56,10 @@ impl RdmApp {
                 Incoming::Event(e) => {
                     self.on_event(&e.event);
                     if self.store.apply(&e) {
+                        // Events were missed: the list, and the settings
+                        // (a missed SettingsChanged isn't in the snapshot).
                         self.request(AppReq::Snapshot);
+                        self.request(SettingsReq::Get);
                     }
                 }
                 Incoming::Reply { tag, result } => match self.pending.remove(&tag) {
@@ -105,16 +120,24 @@ impl RdmApp {
     }
 
     fn on_reply(&mut self, from: From, req: &Request, r: Result<Reply, ApiError>) {
+        // A refused change that the list already showed: read the list again,
+        // also when the window that made it has closed meanwhile.
+        let reload = r.is_err() && shown_at_once(req);
         let win = match from {
             From::Win(id) => self.wins.iter_mut().find(|w| w.id == id),
             From::App => None,
         };
-        match win {
-            Some(w) => {
-                let acts = w.win.on_reply(req, r);
-                self.run_acts(from, acts);
+        if let Some(w) = win {
+            let acts = w.win.on_reply(req, r);
+            if reload && !acts.iter().any(|a| matches!(a, Act::Reload)) {
+                self.request(AppReq::Snapshot);
             }
-            None => self.app_reply(req, r),
+            self.run_acts(from, acts);
+        } else {
+            if reload {
+                self.request(AppReq::Snapshot);
+            }
+            self.app_reply(req, r);
         }
     }
 

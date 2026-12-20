@@ -64,8 +64,6 @@ impl OptionsWin {
     }
 }
 
-/// A text field with a caption and an info icon; true when it should be saved
-/// (focus left it, or Enter).
 /// The Downloads page after the folder.
 pub(super) fn download_fields() -> Vec<Field<Settings>> {
     type F = Field<Settings>;

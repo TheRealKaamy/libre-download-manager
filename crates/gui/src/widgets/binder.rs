@@ -392,6 +392,11 @@ fn text(
                 }
             } else if r.has_focus() {
                 ui.data_mut(|d| d.insert_temp(typing, s));
+            } else {
+                // The field lost its focus while it wasn't drawn (another tab
+                // or page, the window closed): what was typed was never saved,
+                // so show the saved value again instead of the old typing.
+                ui.data_mut(|d| d.remove::<String>(typing));
             }
         }
     }
