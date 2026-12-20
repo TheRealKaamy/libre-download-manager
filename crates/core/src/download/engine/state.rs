@@ -24,11 +24,11 @@ use crate::download::{ConnView, DownloadError, DownloadView, SegmentView};
 /// The worker that inherits the connection of the first request.
 pub(in crate::download) const PROBE_WORKER: WorkerId = 1;
 
-/// Commit early after this many newly written bytes (bounded fsync bursts).
 /// The longest wait between retries, for a connection and for a whole
 /// attempt. A server's Retry-After can ask for longer.
 pub(in crate::download) const MAX_RETRY_WAIT: Duration = Duration::from_secs(15);
 
+/// Commit early after this many newly written bytes (bounded fsync bursts).
 const COMMIT_DIRTY: u64 = 512 << 20;
 
 /// Bytes per second one connection is worth under a speed limit: more connections

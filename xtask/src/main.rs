@@ -333,15 +333,24 @@ fn kill_app_during(
     wait_ms: u64,
 ) -> anyhow::Result<()> {
     let mut host = apps::start(app, state)?;
-    let mut client = get.spawn()?;
-    apps::wait_for_item(state)?;
-    std::thread::sleep(Duration::from_millis(wait_ms));
+    // Whatever goes wrong, the app doesn't outlive this step (the next one
+    // would find it running and refuse to start).
+    let client = get.spawn();
+    let waited = if client.is_ok() {
+        apps::wait_for_item(state)
+    } else {
+        Ok(())
+    };
+    if client.is_ok() && waited.is_ok() {
+        std::thread::sleep(Duration::from_millis(wait_ms));
+    }
     // std's kill() is SIGKILL on Unix and TerminateProcess on Windows.
     let _ = host.kill();
     let _ = host.wait();
     // rdm-cli sees the connection close and ends.
+    let mut client = client?;
     let _ = client.wait();
-    Ok(())
+    waited
 }
 
 // ---------------------------------------------------------------------------
@@ -516,18 +525,21 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
                     .transpose()?;
                 cmd.stdout(Stdio::null()).stderr(Stdio::inherit());
                 let t = Instant::now();
-                let status = match tokio::task::spawn_blocking(move || cmd.status()).await? {
+                let status = tokio::task::spawn_blocking(move || cmd.status()).await?;
+                let secs = t.elapsed().as_secs_f64();
+                // Stopped before anything else, also when the tool didn't
+                // start: the next run deletes this state folder.
+                if let Some(mut child) = app {
+                    apps::stop(&state)?;
+                    let _ = child.wait();
+                }
+                let status = match status {
                     Ok(s) => s,
                     Err(e) => {
                         eprintln!("  {scenario:<10} {tool:<10} skipped ({e})");
                         continue;
                     }
                 };
-                let secs = t.elapsed().as_secs_f64();
-                if let Some(mut child) = app {
-                    apps::stop(&state)?;
-                    let _ = child.wait();
-                }
                 let ok = status.success() && sha256_file(&out).is_ok_and(|h| h == expected);
                 let st = srv.stats(&id);
                 let row = Row {

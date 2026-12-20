@@ -389,14 +389,16 @@ pub async fn run(
         attempt += 1;
         progress.send_modify(|v| v.attempt = attempt);
         let r = attempt_once(&req, &policy, &journal, &transport, &progress, stop.clone()).await;
-        if matches!(&r, Err(e) if e.is_transient()) {
-            let durable = durable_bytes(&journal, &req.key).await?;
-            if durable > best {
-                // Not stuck: this failure doesn't count toward giving up, and
-                // the next wait is short again.
-                best = durable;
-                attempt = 0;
-            }
+        // A journal that can't be read here doesn't replace the attempt's own
+        // error: the failure just counts as one without progress.
+        if matches!(&r, Err(e) if e.is_transient())
+            && let Ok(durable) = durable_bytes(&journal, &req.key).await
+            && durable > best
+        {
+            // Not stuck: this failure doesn't count toward giving up, and
+            // the next wait is short again.
+            best = durable;
+            attempt = 0;
         }
         match r {
             // A signed redirect target may expire mid-download: resume re-resolves the
