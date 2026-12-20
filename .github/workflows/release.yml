@@ -1,0 +1,58 @@
+name: Release
+
+# Pushing a tag like v0.14.0 builds every package with `just dist` and puts
+# them, with their checksums, on a draft release. Check the draft, then
+# publish it by hand. Started by hand, it only builds (the packages are kept
+# with the run).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: x86_64-pc-windows-gnu
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: oven-sh/setup-bun@v2
+      - name: Tools for the Windows packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 msitools zip
+      - name: The tag matches the version
+        if: github.ref_type == 'tag'
+        run: test "${GITHUB_REF_NAME#v}" = "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+      # The Linux build runs in a container without network.
+      - run: cargo fetch --locked
+      - run: just build-image
+      - run: just dist
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum *.tar.gz *.zip *.msi > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.msi
+            dist/SHA256SUMS
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v h="## $v" '$0 == h {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --title "rdm $v" --notes-file notes.md \
+            dist/*.tar.gz dist/*.zip dist/*.msi dist/SHA256SUMS

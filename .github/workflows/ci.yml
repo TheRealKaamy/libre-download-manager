@@ -5,6 +5,14 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request replaces a running check.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
@@ -41,6 +49,16 @@ jobs:
       - run: cargo test --workspace --doc
       - name: crash harness (kill -9 + resume, loopback only)
         run: cargo xtask crash --iterations 6 --size 24MiB --rate 2MB --seed 42
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo doc --no-deps --all-features -p rdm-core -p rdm-catalog -p rdm-sched -p rdm-ipc -p rdm-model
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   deny:
     runs-on: ubuntu-latest
