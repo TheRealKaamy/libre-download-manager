@@ -943,3 +943,86 @@ async fn waits_between_attempts_stay_short() {
         "took {took:?}"
     );
 }
+
+/// After a start from zero because the file changed, the old file's bytes
+/// don't count. Here the new file comes from a server that can't resume:
+/// each try starts over and gets further than the last, but never as far as
+/// the old file had come. That is progress, and the download completes.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_change_progress_counts_from_zero() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("change-best");
+    let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
+    let one = Policy {
+        max_connections: 1,
+        retry_delay: Duration::from_millis(50),
+        ..policy()
+    };
+    // Most of the old file, then a pause.
+    let r = Fetch::new(&srv.url("/file/z.bin?size=4MiB&seed=7&rate=4MB"), &dir)
+        .key("z")
+        .policy(one.clone())
+        .journal(j.clone())
+        .stop_after(Duration::from_millis(900))
+        .run()
+        .await;
+    let Ok(Outcome::Paused { durable, .. }) = r.out else {
+        panic!("{:?}", r.out)
+    };
+    assert!(durable > 2 << 20, "{durable}");
+    // The file changes, and its server can't resume any more: each response
+    // breaks off a little later than the one before.
+    srv.bump("z.bin");
+    let n0 = srv.stats("z.bin").requests;
+    let mut script = Script::new();
+    for k in 1..=6 {
+        script = script.on_nth(
+            n0 + k,
+            Faults {
+                drop_after: Some(k * 300_000),
+                ..Faults::default()
+            },
+        );
+    }
+    srv.set_script("z.bin", script);
+    let r = Fetch::new(&srv.url("/file/z.bin?size=4MiB&seed=7&no_range=1"), &dir)
+        .key("z")
+        .policy(Policy {
+            max_attempts: 2,
+            restart_if_changed: true,
+            ..one
+        })
+        .journal(j)
+        .run()
+        .await;
+    assert_content(r.completed(), 4 << 20, 7, 1);
+}
+
+/// A file that changes on every request can't be downloaded: after a few
+/// starts from zero the download stops with "changed", whatever the try
+/// count allows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_keeps_changing_stops() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("keeps-changing");
+    let r = Fetch::new(
+        &srv.url("/file/k.bin?size=8MiB&seed=8&rate=2MB&version_every=1"),
+        &dir,
+    )
+    .policy(Policy {
+        max_attempts: 50,
+        restart_if_changed: true,
+        retry_delay: Duration::from_millis(50),
+        ..policy()
+    })
+    .run()
+    .await;
+    assert!(
+        matches!(r.out, Err(DownloadError::FileChanged(_))),
+        "{:?}",
+        r.out
+    );
+    // About 35 with the cap; without it, all 50 tries (over 400 requests).
+    let n = srv.stats("k.bin").requests;
+    assert!(n < 100, "{n} requests");
+}

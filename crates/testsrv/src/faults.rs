@@ -160,6 +160,9 @@ faults! {
     cr_total: u64,
     /// Bump the content version on the key's N-th request.
     version_after: u64,
+    /// Bump the content version on every K-th request of the key (a file
+    /// that keeps changing).
+    version_every: u64,
     /// `ETag` flavor (default strong).
     etag: EtagMode,
     /// Send `Last-Modified` (default true).

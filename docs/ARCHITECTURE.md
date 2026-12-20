@@ -237,6 +237,7 @@ You control testsrv with query parameters, for example:
 /file/x.bin?size=8MiB&drop_after=1MiB       cut each response off after 1 MiB
 /file/x.bin?size=8MiB&max_conns=4           allow only 4 connections
 /file/x.bin?size=8MiB&version_after=3       the file changes on the 3rd request
+/file/x.bin?size=8MiB&version_every=2       the file changes on every 2nd request
 /file/x.bin?size=8MiB&no_range=1            the server ignores range requests
 ```
 

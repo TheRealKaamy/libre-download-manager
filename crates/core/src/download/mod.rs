@@ -87,7 +87,11 @@ pub struct Policy {
     /// The most redirects to follow.
     pub max_redirects: u32,
     /// Attempts in a row that save no new bytes before giving up. An attempt
-    /// that saved new bytes starts the count again.
+    /// that saved new bytes starts the count again. "New" means past the most
+    /// this file ever had: a server that can't resume starts over after each
+    /// break, and only getting further than before counts. When the saved
+    /// bytes are dropped for another reason (the file changed, the part file
+    /// is gone), the count of the old bytes is dropped with them.
     pub max_attempts: u32,
     /// The wait after the first failed attempt. It doubles after each further
     /// failure, up to 15 s (so 1, 2, 4, 8, 15, 15 s with the default).
@@ -368,6 +372,21 @@ pub struct ConnView {
     pub speed: f64,
 }
 
+/// Starting over because the file changed, at most this many times in one
+/// run: a file that changes on every try can't be downloaded.
+const MAX_CHANGE_RESTARTS: u32 = 3;
+
+/// How the attempts of one run started over, kept across them.
+#[derive(Debug, Default)]
+struct StartOver {
+    /// Restarts from zero because the file changed (with the user's consent).
+    changed: u32,
+    /// The last attempt dropped the bytes saved before it for a new start,
+    /// other than a server that can't resume (that is the same file again):
+    /// progress counts from zero.
+    dropped: bool,
+}
+
 /// Run a download until it completes, pauses (`stop` set to `true`), or fails.
 pub async fn run(
     req: DownloadRequest,
@@ -382,13 +401,26 @@ pub async fn run(
     // Re-resolving is allowed again whenever the previous attempt made durable progress.
     let mut resolved_at_durable: Option<u64> = None;
     let mut re_resolves = 0u32;
-    // The most bytes ever saved: a failed attempt that went past it made
-    // progress.
+    // The most bytes ever saved of this file: a failed attempt that went past
+    // it made progress.
     let mut best = durable_bytes(&journal, &req.key).await?;
+    let mut over = StartOver::default();
     loop {
         attempt += 1;
         progress.send_modify(|v| v.attempt = attempt);
-        let r = attempt_once(&req, &policy, &journal, &transport, &progress, stop.clone()).await;
+        let r = attempt_once(
+            &req,
+            &policy,
+            &journal,
+            &transport,
+            &progress,
+            stop.clone(),
+            &mut over,
+        )
+        .await;
+        if std::mem::take(&mut over.dropped) {
+            best = 0;
+        }
         // A journal that can't be read here doesn't replace the attempt's own
         // error: the failure just counts as one without progress.
         if matches!(&r, Err(e) if e.is_transient())
@@ -426,11 +458,7 @@ pub async fn run(
                     () = until_stopped(&mut s) => {}
                 }
                 if *stop.borrow() {
-                    let rec = journal_load(&journal, &req.key).await?;
-                    return Ok(Outcome::Paused {
-                        durable: rec.as_ref().map_or(0, JournalRecord::durable_bytes),
-                        total: rec.and_then(|r| r.identity.total),
-                    });
+                    return paused(&journal, &req.key).await;
                 }
             }
             // The file changed on the server mid-download and the user agreed to
@@ -439,6 +467,7 @@ pub async fn run(
             Err(DownloadError::FileChanged(why))
                 if policy.restart_if_changed
                     && attempt < policy.max_attempts
+                    && over.changed < MAX_CHANGE_RESTARTS
                     && !*stop.borrow() =>
             {
                 info!(why, "the file changed while downloading; starting over");
@@ -449,11 +478,7 @@ pub async fn run(
                 warn!(why, "disk full; waiting for free space");
                 progress.send_modify(|v| v.phase = Phase::WaitingForSpace);
                 if !wait_for_space(&journal, &req, stop.clone()).await? {
-                    let rec = journal_load(&journal, &req.key).await?;
-                    return Ok(Outcome::Paused {
-                        durable: rec.as_ref().map_or(0, JournalRecord::durable_bytes),
-                        total: rec.and_then(|r| r.identity.total),
-                    });
+                    return paused(&journal, &req.key).await;
                 }
             }
             // The user asked to stop while the attempt was failing (a connect that
@@ -463,11 +488,7 @@ pub async fn run(
                     && (e.is_transient() || matches!(e, DownloadError::DiskFull(_))) =>
             {
                 debug!(%e, "attempt failed while stopping; pausing");
-                let rec = journal_load(&journal, &req.key).await?;
-                return Ok(Outcome::Paused {
-                    durable: rec.as_ref().map_or(0, JournalRecord::durable_bytes),
-                    total: rec.and_then(|r| r.identity.total),
-                });
+                return paused(&journal, &req.key).await;
             }
             Err(e) if e.is_transient() => {
                 return Err(DownloadError::RetriesExhausted {
@@ -478,6 +499,15 @@ pub async fn run(
             other => return other,
         }
     }
+}
+
+/// The outcome of a run that stopped on request: what the journal holds.
+async fn paused(journal: &Arc<dyn Journal>, key: &str) -> Result<Outcome, DownloadError> {
+    let rec = journal_load(journal, key).await?;
+    Ok(Outcome::Paused {
+        durable: rec.as_ref().map_or(0, JournalRecord::durable_bytes),
+        total: rec.and_then(|r| r.identity.total),
+    })
 }
 
 /// Bytes the journal holds as saved for `key` (0 without a record).
@@ -532,6 +562,8 @@ fn map_create_error(e: io::Error, dir: &Path) -> DownloadError {
     }
 }
 
+/// One try: resume what the journal has, or start over. `over` notes a start
+/// from zero that drops saved bytes.
 async fn attempt_once(
     req: &DownloadRequest,
     policy: &Policy,
@@ -539,6 +571,7 @@ async fn attempt_once(
     transport: &HttpTransport,
     progress: &watch::Sender<DownloadView>,
     stop: watch::Receiver<bool>,
+    over: &mut StartOver,
 ) -> Result<Outcome, DownloadError> {
     if let Some(rec) = journal_load(journal, &req.key).await? {
         match rec.state {
@@ -561,13 +594,14 @@ async fn attempt_once(
                 rec.state = RecordState::Completed;
                 journal_commit(journal, &rec).await?;
                 return Box::pin(attempt_once(
-                    req, policy, journal, transport, progress, stop,
+                    req, policy, journal, transport, progress, stop, over,
                 ))
                 .await;
             }
             RecordState::Completed => {
                 // The finished file was removed: start over.
                 journal_remove(journal, &req.key).await?;
+                over.dropped = true;
             }
             _ if rec.part_path.exists()
                 && rec.state != RecordState::Finalizing
@@ -587,7 +621,7 @@ async fn attempt_once(
             _ if rec.part_path.exists() => {
                 match resume(req, policy, journal, transport, progress, stop.clone(), rec).await {
                     Err(e @ (DownloadError::FileChanged(_) | DownloadError::NotResumable(_)))
-                        if policy.restart_if_changed =>
+                        if policy.restart_if_changed && over.changed < MAX_CHANGE_RESTARTS =>
                     {
                         info!(%e, "restarting from zero with the user's consent");
                         if let Some(rec) = journal_load(journal, &req.key).await? {
@@ -595,6 +629,8 @@ async fn attempt_once(
                                 .map_err(DownloadError::Io)?;
                         }
                         journal_remove(journal, &req.key).await?;
+                        over.changed += 1;
+                        over.dropped = true;
                     }
                     other => return other,
                 }
@@ -602,6 +638,7 @@ async fn attempt_once(
             _ => {
                 // Journal without a part file: nothing to resume.
                 journal_remove(journal, &req.key).await?;
+                over.dropped = true;
             }
         }
     }

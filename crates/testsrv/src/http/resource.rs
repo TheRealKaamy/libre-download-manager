@@ -48,7 +48,10 @@ pub(super) async fn serve(
         ks.conn_ids.insert(ctx.conn_id);
         let mut f = query_faults;
         ks.script.apply(n, &mut f);
-        if f.version_after == Some(n) {
+        if f.version_after == Some(n)
+            || f.version_every
+                .is_some_and(|k| k > 0 && n.is_multiple_of(k))
+        {
             ks.version += 1;
         }
         let version = ks.version + edge.version_offset;
