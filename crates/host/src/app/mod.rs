@@ -95,8 +95,11 @@ impl Host {
 
     pub async fn snapshot(&self) -> ApiResult<Snapshot> {
         // Read seq first: events after it may already be reflected; clients apply
-        // events idempotently.
+        // events idempotently. Then the runs, then the list: a run's final
+        // status is saved before the run ends, so a download without a run
+        // here shows its final status (see `items_view`).
         let seq = self.ctx.seq();
+        let progress = self.live_progress();
         let (items, queues, categories) = self
             .ctx
             .call(|c| {
@@ -138,7 +141,7 @@ impl Host {
             items,
             queues,
             categories,
-            progress: self.live_progress(),
+            progress,
             countdown: self.countdown(),
             online: !self.is_offline(),
             global_limit: self.ctx.manager.global_limit(),

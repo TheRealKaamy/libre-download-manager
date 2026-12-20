@@ -10,12 +10,12 @@ use anyhow::{Context, bail};
 use jiff::civil::Time;
 use rdm_ipc::api::{
     AddOutcome, AddRequest, DuplicateChoice, Event, ItemId, ItemReq, ItemStatus, QueueKind,
-    QueuePatch, QueueReq, QueueView, Quota, Reply, SettingsPatch, SettingsReq,
+    QueuePatch, QueueReq, QueueView, QueuesView, Quota, Reply, SettingsPatch, SettingsReq,
 };
 use rdm_ipc::local::Conn;
 use rdm_model::schedule::{Days, Schedule};
 
-use crate::get::{absolute_dir, parse_headers, snapshot};
+use crate::get::{absolute_dir, items, parse_headers};
 use crate::show::out;
 use crate::{EXIT_PAUSED, ctrl_c};
 
@@ -203,14 +203,28 @@ pub async fn quota(conn: &mut Conn, q: QuotaCmd) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The queue with this stored name ("main", "sync", or one the user made).
-async fn find(conn: &mut Conn, name: &str) -> anyhow::Result<QueueView> {
-    snapshot(conn)
-        .await?
+/// Every queue.
+async fn queues(conn: &mut Conn) -> anyhow::Result<QueuesView> {
+    match conn.call(QueueReq::List).await? {
+        Reply::Queues(v) => Ok(v),
+        other => bail!("unexpected answer from rdm: {other:?}"),
+    }
+}
+
+/// The queue with this stored name ("main", "sync", or one the user made),
+/// and the event count it was read at.
+async fn find_at(conn: &mut Conn, name: &str) -> anyhow::Result<(u64, QueueView)> {
+    let v = queues(conn).await?;
+    let q = v
         .queues
         .into_iter()
         .find(|q| q.name == name)
-        .with_context(|| format!("no queue named {name:?} (see `rdm-cli queue list`)"))
+        .with_context(|| format!("no queue named {name:?} (see `rdm-cli queue list`)"))?;
+    Ok((v.seq, q))
+}
+
+async fn find(conn: &mut Conn, name: &str) -> anyhow::Result<QueueView> {
+    find_at(conn, name).await.map(|(_, q)| q)
 }
 
 /// Add one address to a queue. One already in the list is left alone; a file
@@ -242,9 +256,16 @@ async fn add_to_queue(conn: &mut Conn, req: AddRequest) -> anyhow::Result<()> {
 }
 
 async fn list(conn: &mut Conn, only: Option<&str>) -> anyhow::Result<()> {
-    let s = snapshot(conn).await?;
-    let items: HashMap<_, _> = s.items.iter().map(|i| (i.id, i)).collect();
-    for q in s.queues.iter().filter(|q| only.is_none_or(|n| n == q.name)) {
+    let shown: Vec<QueueView> = queues(conn)
+        .await?
+        .queues
+        .into_iter()
+        .filter(|q| only.is_none_or(|n| n == q.name))
+        .collect();
+    let ids = shown.iter().flat_map(|q| q.items.iter().copied()).collect();
+    let found = items(conn, ids).await?.items;
+    let items: HashMap<_, _> = found.iter().map(|i| (i.id, i)).collect();
+    for q in &shown {
         let schedule = q
             .schedule
             .as_ref()
@@ -369,8 +390,8 @@ async fn run_queue(conn: &mut Conn, name: &str) -> anyhow::Result<ExitCode> {
     let q = find(conn, name).await?;
     let members = q.items.clone();
     conn.call(QueueReq::Start { id: q.id }).await?;
-    let mut seen = snapshot(conn).await.map(|s| s.seq)?;
-    let mut running = find(conn, name).await?.running;
+    let (mut seen, now) = find_at(conn, name).await?;
+    let mut running = now.running;
     let mut stopped = false;
     let stop = ctrl_c();
     tokio::pin!(stop);
@@ -400,7 +421,7 @@ async fn run_queue(conn: &mut Conn, name: &str) -> anyhow::Result<ExitCode> {
                 return Ok(ExitCode::from(EXIT_PAUSED));
             }
             Event::Resync => {
-                let s = snapshot(conn).await?;
+                let s = queues(conn).await?;
                 seen = s.seq;
                 running = s.queues.iter().any(|v| v.id == q.id && v.running);
             }
@@ -412,9 +433,9 @@ async fn run_queue(conn: &mut Conn, name: &str) -> anyhow::Result<ExitCode> {
 
 /// Count what became of the queue's downloads, and the exit code from that.
 async fn summary(conn: &mut Conn, members: &[ItemId], stopped: bool) -> anyhow::Result<ExitCode> {
-    let s = snapshot(conn).await?;
+    let s = items(conn, members.to_vec()).await?;
     let (mut done, mut failed, mut left) = (0, Vec::new(), 0);
-    for it in s.items.iter().filter(|i| members.contains(&i.id)) {
+    for it in &s.items {
         match it.status {
             ItemStatus::Completed => done += 1,
             ItemStatus::Failed => failed.push(it),

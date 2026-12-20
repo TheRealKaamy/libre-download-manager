@@ -1,4 +1,4 @@
-# The rdm protocol (version 2)
+# The rdm protocol (version 3)
 
 The app (`rdm`, the host) runs every download. The window, `rdm-cli` and the
 browser helper `rdm-nmh` are clients: they ask the host to do things and listen
@@ -6,7 +6,7 @@ to what changes. This page describes how a client talks to the host over the
 local socket. The Rust types in `crates/ipc/src/api.rs` are the exact
 definition; this page explains them.
 
-Version 2 is frozen: it changes only in the ways listed under
+Version 3 is frozen: it changes only in the ways listed under
 [Compatibility](#compatibility). The browser add-on doesn't speak it:
 `rdm-nmh` translates between the browser's native messaging and this protocol.
 
@@ -24,7 +24,8 @@ digits, so two state folders never share a socket. On Linux the runtime
 folder belongs to the user alone, so other users can't reach the socket.
 
 Each message is a frame: the body's length as 4 bytes, big-endian, then the body,
-UTF-8 JSON. A frame is at most 1 MiB.
+UTF-8 JSON. A frame is at most 64 MiB. (The browser's own limit of 1 MiB
+applies only between `rdm-nmh` and the browser.)
 
 ## Messages
 
@@ -63,9 +64,22 @@ Answers come in the order the requests were sent on that connection.
    speed limit in force) and a `seq`. Drop events whose `seq` isn't above it;
    apply the rest in order.
 
+A client that needs only some downloads or the queues asks for those instead:
+`items.get` and `queues.list` carry a `seq` the same way, and they stay small
+when the list is long.
+
 If the host sends the event `resync`, this connection fell behind and missed
-events: read the snapshot again. The connection closes when the host quits (it
-sends `quitting` first).
+events: read the snapshot (or what you asked for) again. The connection closes
+when the host quits (it sends `quitting` first).
+
+A host that has started to quit closes every new connection at once, before it
+answers anything. A client whose connection closes before the answer to
+`app.hello` can connect again once that rdm has exited, or start rdm itself
+(`rdm-cli` does).
+
+The host reads the live progress before the list, in `app.snapshot` and in
+`items.get`. A run's final status is saved before the run ends, so a download
+with no live progress in an answer shows its final status there.
 
 ## Methods
 
@@ -101,6 +115,7 @@ the list.
 | `items.update` | `id`, `patch` (`url`, `description`, `referer`, `category`, `checksum`) | `ok` |
 | `items.set_speed_limit` | `id`, `limit` (bytes per second, `null` for none) | `ok` |
 | `items.watch_detail` | `id` (`null` stops) | `ok`; `detail` events follow for that item |
+| `items.get` | `ids` | `items`: `seq`, `items` (the ones in the list, in the order asked), `progress` (of those that run) |
 
 An add request has `url` and, all optional: `dest_dir`, `file_name`,
 `description`, `referer`, `category`, `queue`, `start`, `on_duplicate`
@@ -120,6 +135,7 @@ An add request has `url` and, all optional: `dest_dir`, `file_name`,
 | `queues.set_order` | `id`, `ids` | `ok` |
 | `queues.move_items` | `ids`, `to` (`null`: out of any queue) | `ok` |
 | `queues.set_category` | `name`, `extensions`, [`folder`] | `ok` |
+| `queues.list` | | `queues`: `seq`, `queues` |
 
 In a patch, a field left out stays as it is. For `retry_cap` and `schedule`,
 `null` clears the value.
@@ -193,7 +209,7 @@ user and can be shown as it is.
 
 ## Compatibility
 
-Within version 2, only these changes are made:
+Within version 3, only these changes are made:
 
 - New optional fields in parameters, answers, views and events. A peer that
   doesn't know a field ignores it; one that misses a field uses its default.
@@ -204,3 +220,16 @@ Everything else raises the version: renaming or removing a method, field or
 event, changing a field's type or meaning, making a field required, and adding a
 value to a list of words that appears in views or events (a new download status,
 for example), because an older client would fail to read the whole event.
+
+## History
+
+- Version 3 (rdm 0.14.0): `items.get` and `queues.list`, frames up to
+  64 MiB, and new connections closed while the host quits. It also marks the
+  changes that went in after the first builds that said version 2 (between
+  rdm 0.9.0 and 0.10.0): settings are read and changed as a whole
+  (`settings.get`, `settings.update`, the event `settings_changed`), and in a
+  queue patch `null` clears `retry_cap` or `schedule` while a field left out
+  stays as it is. Those builds and later ones said the same version but didn't
+  understand each other; now they don't connect.
+- Version 2: requests grouped by service (`app.*`, `items.*` and so on).
+- Version 1: the first protocol.

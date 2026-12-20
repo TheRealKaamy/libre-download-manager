@@ -385,7 +385,7 @@ fn forward(a: &Args, state_dir: &std::path::Path) -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))
     };
     if let Some(name) = &a.start_queue {
-        let Reply::Snapshot(s) = call(AppReq::Snapshot.into())? else {
+        let Reply::Queues(s) = call(QueueReq::List.into())? else {
             anyhow::bail!("unexpected reply from the running rdm");
         };
         let q = s

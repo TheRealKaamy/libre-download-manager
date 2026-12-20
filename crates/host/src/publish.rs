@@ -1,7 +1,7 @@
 //! Fresh views of downloads and queues, and the events that carry them. Every
 //! service calls these after it changed something.
 
-use rdm_ipc::api::{Event, ItemId, ItemView, QueueId, QueueView};
+use rdm_ipc::api::{Event, ItemId, ItemView, ItemsView, QueueId, QueueView, QueuesView};
 use tracing::warn;
 
 use crate::ctx::ApiResult;
@@ -25,6 +25,73 @@ impl Host {
             v.when_done = self.when_done_of(id);
             v
         }))
+    }
+
+    /// Some downloads with their live progress (`items.get`). The order of
+    /// the reads matters: the event count first, so no later event is missed;
+    /// then the runs; then the list. A run's final status is saved before the
+    /// run ends, so a download without a run here has its final status below.
+    pub(crate) async fn items_view(&self, ids: Vec<ItemId>) -> ApiResult<ItemsView> {
+        let seq = self.ctx.seq();
+        let progress = self
+            .live_progress()
+            .into_iter()
+            .filter(|p| ids.contains(&p.id))
+            .collect();
+        let items = self
+            .ctx
+            .call(move |c| {
+                let facts = c.item_facts()?;
+                let queues = c.item_queues()?;
+                let mut out = Vec::with_capacity(ids.len());
+                for id in ids {
+                    if let Some(it) = c.item(id)? {
+                        out.push(views::item_view(
+                            &it,
+                            facts.get(&id),
+                            queues.get(&id).copied(),
+                        ));
+                    }
+                }
+                Ok(out)
+            })
+            .await?;
+        let items = items
+            .into_iter()
+            .map(|mut v: ItemView| {
+                v.when_done = self.when_done_of(v.id);
+                v
+            })
+            .collect();
+        Ok(ItemsView {
+            seq,
+            items,
+            progress,
+        })
+    }
+
+    /// Every queue (`queues.list`, and the snapshot).
+    pub(crate) async fn queues_view(&self) -> ApiResult<QueuesView> {
+        let seq = self.ctx.seq();
+        let rows = self
+            .ctx
+            .call(|c| {
+                let mut rows = Vec::new();
+                for q in c.queues()? {
+                    let members = c.queue_items(q.id)?;
+                    rows.push((q, members));
+                }
+                Ok(rows)
+            })
+            .await?;
+        let queues = rows
+            .into_iter()
+            .map(|(q, members)| {
+                let (running, next) = (self.is_queue_running(q.id), self.next_start(q.id));
+                views::queue_view(&q, running, members, next)
+            })
+            .collect();
+        Ok(QueuesView { seq, queues })
     }
 
     /// Display name of a download.

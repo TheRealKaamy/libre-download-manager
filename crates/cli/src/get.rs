@@ -6,8 +6,8 @@ use std::process::ExitCode;
 
 use anyhow::{Context, bail};
 use rdm_ipc::api::{
-    AddOutcome, AddRequest, AppReq, DuplicateChoice, Event, ItemId, ItemReq, ItemStatus, ItemView,
-    Reply, Snapshot,
+    AddOutcome, AddRequest, DuplicateChoice, Event, ItemId, ItemReq, ItemStatus, ItemView,
+    ItemsView, Reply,
 };
 use rdm_ipc::local::Conn;
 use std::io::IsTerminal;
@@ -87,9 +87,11 @@ async fn add(conn: &mut Conn, req: AddRequest, overwrite: bool) -> anyhow::Resul
         other => bail!("unexpected answer from rdm: {other:?}"),
     };
     let unfinished = match existing {
-        Some(id) => {
-            item(&snapshot(conn).await?, id).is_some_and(|i| i.status != ItemStatus::Completed)
-        }
+        Some(id) => items(conn, vec![id])
+            .await?
+            .items
+            .first()
+            .is_some_and(|i| i.status != ItemStatus::Completed),
         None => false,
     };
     let choice = if unfinished {
@@ -112,15 +114,25 @@ async fn add(conn: &mut Conn, req: AddRequest, overwrite: bool) -> anyhow::Resul
     }
 }
 
-pub async fn snapshot(conn: &mut Conn) -> anyhow::Result<Snapshot> {
-    match conn.call(AppReq::Snapshot).await? {
-        Reply::Snapshot(s) => Ok(*s),
+/// Some downloads and their live progress, read together (not the whole
+/// list: that can be big).
+pub async fn items(conn: &mut Conn, ids: Vec<ItemId>) -> anyhow::Result<ItemsView> {
+    match conn.call(ItemReq::Get { ids }).await? {
+        Reply::Items(v) => Ok(v),
         other => bail!("unexpected answer from rdm: {other:?}"),
     }
 }
 
-fn item(s: &Snapshot, id: ItemId) -> Option<&ItemView> {
-    s.items.iter().find(|i| i.id == id)
+/// One download from [`items`], and whether it has no run now.
+async fn one(conn: &mut Conn, id: ItemId) -> anyhow::Result<(u64, ItemView, bool)> {
+    let v = items(conn, vec![id]).await?;
+    let stopped = !v.progress.iter().any(|p| p.id == id);
+    let it = v
+        .items
+        .into_iter()
+        .next()
+        .context("the download is not in rdm's list")?;
+    Ok((v.seq, it, stopped))
 }
 
 /// How a followed download ended.
@@ -183,24 +195,15 @@ async fn follow(conn: &mut Conn, id: ItemId, show: bool, quiet: bool) -> anyhow:
 /// [`Event::Idle`] right before the item's final status. A pause asked for
 /// here also counts (it may come before any run).
 ///
-/// The run can also end before the snapshot is read (a quick failure): then
-/// its events are older than the snapshot, so the snapshot itself must end
-/// the wait.
+/// The run can also end before the item is read (a quick failure): then its
+/// events are older than the answer, so the answer itself must end the wait.
+/// The host reads the runs before the list, so a download without a run has
+/// its final status there.
 async fn watch(conn: &mut Conn, id: ItemId, ticker: &mut Ticker) -> anyhow::Result<End> {
-    let mut snap = snapshot(conn).await?;
-    let mut stopped = !snap.progress.iter().any(|p| p.id == id);
-    if stopped {
-        // The snapshot reads the list before the runs, so a run that ended
-        // in between can show its old status. Its final status is saved
-        // before it stops showing as running: a second read has it.
-        snap = snapshot(conn).await?;
-        stopped = !snap.progress.iter().any(|p| p.id == id);
-    }
-    let now = item(&snap, id).context("the download is not in rdm's list")?;
-    if let Some(end) = ended(now.clone(), stopped) {
+    let (mut seen, now, mut stopped) = one(conn, id).await?;
+    if let Some(end) = ended(now, stopped) {
         return Ok(end);
     }
-    let mut seen = snap.seq;
     let mut paused_here = false;
     let stop = ctrl_c();
     tokio::pin!(stop);
@@ -237,10 +240,10 @@ async fn watch(conn: &mut Conn, id: ItemId, ticker: &mut Ticker) -> anyhow::Resu
             Event::ItemRemoved(x) if x == id => bail!("the download was removed in rdm"),
             Event::Quitting => return Ok(End::Gone),
             Event::Resync => {
-                let s = snapshot(conn).await?;
-                seen = s.seq;
-                stopped = !s.progress.iter().any(|p| p.id == id);
-                item(&s, id).cloned()
+                let (seq, it, no_run) = one(conn, id).await?;
+                seen = seq;
+                stopped = no_run;
+                Some(it)
             }
             _ => None,
         };

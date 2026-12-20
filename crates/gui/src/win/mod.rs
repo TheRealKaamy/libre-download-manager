@@ -175,6 +175,7 @@ pub(crate) fn failure_text(req: &Request) -> Option<&'static str> {
             QueueReq::Delete { .. } => "Couldn't delete the queue",
             QueueReq::SetOrder { .. } => "Couldn't reorder the queue",
             QueueReq::SetCategory(_) => "Couldn't save the category",
+            QueueReq::List => return None,
         },
         Request::App(r) => match r {
             AppReq::Quit => "Couldn't quit",

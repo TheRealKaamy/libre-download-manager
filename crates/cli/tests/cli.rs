@@ -237,3 +237,54 @@ async fn the_quota_is_set_and_removed_through_the_app() {
     assert_eq!(quota().await, None);
     dir.remove();
 }
+
+/// A list whose snapshot is far over the browser's 1 MiB message limit:
+/// `rdm-cli` asks only for what it needs, and the snapshot still fits a frame.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_download_list_doesnt_stop_the_cli() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = TmpDir::new("rdm-cli-", "long");
+    let (state, dl) = (dir.join("state"), dir.join("dl"));
+    std::fs::create_dir_all(&state).unwrap();
+    let h = app(&state).await;
+    // 2,000 paused downloads with long signed-looking addresses: about 3 MiB.
+    let sig = "s".repeat(1200);
+    h.manager()
+        .db()
+        .call(move |c| {
+            for n in 0..2000 {
+                let it = rdm_catalog::queues::NewItem {
+                    url: format!("http://127.0.0.1:9/file/{n}.bin?sig={sig}"),
+                    dest_dir: std::path::PathBuf::from("/nowhere"),
+                    file_name: None,
+                    headers: Vec::new(),
+                    description: None,
+                    category: None,
+                    overwrite: false,
+                };
+                c.add_item(&it, &format!("old-{n}"))?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut conn = Conn::connect(&state).await.unwrap();
+    let Reply::Snapshot(s) = conn.call(AppReq::Snapshot).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(s.items.len(), 2000);
+    assert!(s.items.iter().map(|i| i.url.len()).sum::<usize>() > 2 << 20);
+
+    let url = srv.url("/file/new.bin?size=1MiB&seed=3");
+    let dl_s = dl.to_str().unwrap();
+    let out = output(cli(&state, &["get", &url, "-o", dl_s, "-q"])).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        sha256_file(&dl.join("new.bin")),
+        content::sha256(1 << 20, 3, 0)
+    );
+    let out = output(cli(&state, &["queue", "list"])).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    h.shutdown().await;
+    dir.remove();
+}

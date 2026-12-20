@@ -3,7 +3,7 @@
 //!
 //! The same values travel in-process (GUI and host, no serialization) and over
 //! the socket (JSON-RPC 2.0: `Request` serializes to `{"method": ..., "params": ...}`).
-//! `docs/PROTOCOL.md` describes the wire form. Version 2 is frozen: new fields
+//! `docs/PROTOCOL.md` describes the wire form. Version 3 is frozen: new fields
 //! must be `#[serde(default)]` so older peers keep working, and anything that
 //! isn't an addition bumps [`crate::PROTOCOL_VERSION`]. The tests pin every
 //! method, event and answer name.
@@ -292,6 +292,28 @@ pub struct Snapshot {
     /// The global speed limit in force now (bytes/s).
     #[serde(default)]
     pub global_limit: Option<u64>,
+}
+
+/// Some downloads, read together with their live progress (the answer to
+/// [`ItemReq::Get`]). Events after `seq` follow, as for a [`Snapshot`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ItemsView {
+    /// The sequence number of the last event before this answer.
+    pub seq: u64,
+    /// The downloads asked for that are in the list, in the order asked.
+    pub items: Vec<ItemView>,
+    /// Live progress of those that run. One that doesn't appear here has no
+    /// run: its status in `items` is final.
+    pub progress: Vec<ProgressView>,
+}
+
+/// Every queue (the answer to [`QueueReq::List`]). Events after `seq` follow.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct QueuesView {
+    /// The sequence number of the last event before this answer.
+    pub seq: u64,
+    /// Every queue, the built-in ones first.
+    pub queues: Vec<QueueView>,
 }
 
 /// What the server says about a URL, plus where rdm would save it.
@@ -738,6 +760,12 @@ pub enum ItemReq {
         /// The download; `None` stops.
         id: Option<ItemId>,
     },
+    /// Some downloads and their live progress, without the whole list.
+    #[serde(rename = "items.get")]
+    Get {
+        /// The downloads. Ids not in the list are left out of the answer.
+        ids: Vec<ItemId>,
+    },
 }
 
 /// Queues and categories.
@@ -797,6 +825,9 @@ pub enum QueueReq {
     /// Add a category, or replace the one with the same name.
     #[serde(rename = "queues.set_category")]
     SetCategory(CategoryView),
+    /// Every queue, without the downloads' details.
+    #[serde(rename = "queues.list")]
+    List,
 }
 
 /// The browser add-on and browser setup.
@@ -899,6 +930,10 @@ pub enum Reply {
     BrowserSetup(BrowserSetup),
     /// Answer to [`AppReq::Diagnostics`].
     Diagnostics(DiagnosticsView),
+    /// Answer to [`ItemReq::Get`].
+    Items(ItemsView),
+    /// Answer to [`QueueReq::List`].
+    Queues(QueuesView),
 }
 
 /// A failed request. `message` is user-facing.

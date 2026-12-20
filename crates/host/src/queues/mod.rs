@@ -77,6 +77,7 @@ impl Host {
             QueueReq::MoveItems { ids, to } => {
                 self.move_to_queue(&ids, to).await.map(|()| Reply::Ok)
             }
+            QueueReq::List => self.queues_view().await.map(Reply::Queues),
             QueueReq::SetCategory(c) => {
                 let cat = Category {
                     name: c.name,

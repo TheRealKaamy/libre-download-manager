@@ -16,14 +16,19 @@ pub mod api;
 pub mod local;
 pub mod text;
 
-/// Bumped on any incompatible change to method names, params, or results.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// Bumped on any incompatible change to method names, params, or results
+/// (`docs/PROTOCOL.md`, "Compatibility").
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The JSON-RPC method of an event sent to a subscribed socket client.
 pub const EVENT_METHOD: &str = "app.event";
 
-/// Upper bound for one frame, matching the browser native-messaging limit.
-pub const MAX_FRAME_BYTES: u32 = 1024 * 1024;
+/// Upper bound for one frame on the local socket. It only guards against a
+/// broken length prefix: a snapshot of a long download list is big (about
+/// 1 KiB per download), and clients that need less ask for less
+/// ([`api::ItemReq::Get`], [`api::QueueReq::List`]). The browser's own
+/// 1 MiB limit applies only between `rdm-nmh` and the browser.
+pub const MAX_FRAME_BYTES: u32 = 64 << 20;
 
 /// JSON-RPC 2.0 request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

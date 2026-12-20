@@ -113,6 +113,7 @@ impl Host {
                 self.set_speed_limit(id, limit).await.map(|()| Reply::Ok)
             }
             ItemReq::WatchDetail { id } => self.watch_detail(id).await.map(|()| Reply::Ok),
+            ItemReq::Get { ids } => self.items_view(ids).await.map(Reply::Items),
         }
     }
 

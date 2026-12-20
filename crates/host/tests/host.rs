@@ -2192,3 +2192,49 @@ async fn the_installer_can_close_a_running_host() {
     assert!(matches!(instance::claim(&dir).unwrap(), Claim::Host(_)));
     dir.remove();
 }
+
+/// `items.get` answers for the asked downloads only, in the asked order,
+/// with the progress of those that run; a download with no run there has its
+/// final status. `queues.list` has every queue.
+#[tokio::test(flavor = "multi_thread")]
+async fn some_items_and_the_queues_without_the_whole_list() {
+    let srv = TestServer::start().await.unwrap();
+    let dir = tmpdir("items-get");
+    let h = host(&dir).await;
+    let mut rx = h.subscribe();
+    let slow = add(&h, srv.url("/file/s.bin?size=4MiB&rate=1MB"), true, None).await;
+    let idle = add(&h, srv.url("/file/i.bin?size=1KiB"), false, None).await;
+    let gone = add(&h, srv.url("/file/g.bin?status=404"), true, None).await;
+    wait_for(&mut rx, |e| matches!(e, Event::Idle(x) if *x == gone)).await;
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.id == slow)),
+    )
+    .await;
+    let get = |ids: Vec<ItemId>| {
+        let h = h.clone();
+        async move {
+            let Reply::Items(v) = call(&h, ItemReq::Get { ids }).await else {
+                panic!()
+            };
+            v
+        }
+    };
+    let v = get(vec![gone, ItemId(9999), slow, idle]).await;
+    let ids: Vec<_> = v.items.iter().map(|i| i.id).collect();
+    assert_eq!(ids, [gone, slow, idle], "asked order, unknown left out");
+    assert_eq!(v.items[0].status, ItemStatus::Failed);
+    let live: Vec<_> = v.progress.iter().map(|p| p.id).collect();
+    assert_eq!(live, [slow], "progress of the asked runs only");
+    assert!(v.seq > 0);
+    assert_eq!(get(vec![idle]).await.progress, []);
+
+    let Reply::Queues(q) = call(&h, QueueReq::List).await else {
+        panic!()
+    };
+    let names: Vec<_> = q.queues.iter().map(|q| q.name.as_str()).collect();
+    assert_eq!(names, [rdm_model::MAIN_QUEUE, rdm_model::SYNC_QUEUE]);
+    call(&h, ItemReq::Pause { ids: vec![slow] }).await;
+    h.shutdown().await;
+    dir.remove();
+}

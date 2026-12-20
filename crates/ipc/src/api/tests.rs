@@ -1,4 +1,4 @@
-//! Wire forms of the API, and the frozen names of protocol version 2.
+//! Wire forms of the API, and the frozen names of protocol version 3.
 
 use super::*;
 
@@ -106,7 +106,7 @@ fn event_roundtrip() {
 
 // -- Frozen names ----------------------------------------------------------
 //
-// Protocol version 2 is frozen (docs/PROTOCOL.md): these names never change
+// Protocol version 3 is frozen (docs/PROTOCOL.md): these names never change
 // within it. Each match covers every variant, so a new method, event or answer
 // doesn't build until its name is written here too; the tests check that the
 // wire form uses exactly that name.
@@ -138,6 +138,7 @@ fn item_method(r: &ItemReq) -> &'static str {
         ItemReq::Update { .. } => "items.update",
         ItemReq::SetSpeedLimit { .. } => "items.set_speed_limit",
         ItemReq::WatchDetail { .. } => "items.watch_detail",
+        ItemReq::Get { .. } => "items.get",
     }
 }
 
@@ -151,6 +152,7 @@ fn queue_method(r: &QueueReq) -> &'static str {
         QueueReq::SetOrder { .. } => "queues.set_order",
         QueueReq::MoveItems { .. } => "queues.move_items",
         QueueReq::SetCategory(_) => "queues.set_category",
+        QueueReq::List => "queues.list",
     }
 }
 
@@ -227,6 +229,8 @@ fn reply_kind(r: &Reply) -> &'static str {
         Reply::Browsers(_) => "browsers",
         Reply::BrowserSetup(_) => "browser_setup",
         Reply::Diagnostics(_) => "diagnostics",
+        Reply::Items(_) => "items",
+        Reply::Queues(_) => "queues",
     }
 }
 
@@ -239,7 +243,7 @@ fn every_request() -> Vec<Request> {
         folder: None,
     };
     vec![
-        AppReq::Hello { protocol: 2 }.into(),
+        AppReq::Hello { protocol: 3 }.into(),
         AppReq::Snapshot.into(),
         AppReq::Subscribe.into(),
         AppReq::Diagnostics.into(),
@@ -282,6 +286,7 @@ fn every_request() -> Vec<Request> {
         .into(),
         ItemReq::SetSpeedLimit { id, limit: None }.into(),
         ItemReq::WatchDetail { id: None }.into(),
+        ItemReq::Get { ids: vec![id] }.into(),
         QueueReq::Create {
             name: "n".into(),
             kind: QueueKind::Download,
@@ -306,6 +311,7 @@ fn every_request() -> Vec<Request> {
         }
         .into(),
         QueueReq::SetCategory(cat).into(),
+        QueueReq::List.into(),
         BrowserReq::Capture(Capture::default()).into(),
         BrowserReq::Take.into(),
         BrowserReq::CaptureLinks(LinkBatch::default()).into(),
@@ -326,7 +332,7 @@ fn every_request() -> Vec<Request> {
 #[test]
 fn every_method_keeps_its_frozen_name() {
     let all = every_request();
-    assert_eq!(all.len(), 39, "one sample per method");
+    assert_eq!(all.len(), 41, "one sample per method");
     let mut seen = std::collections::HashSet::new();
     for r in all {
         let v = serde_json::to_value(&r).unwrap();
@@ -376,6 +382,8 @@ fn every_event_and_answer_keeps_its_frozen_name() {
         Reply::LinkBatches(vec![]),
         Reply::Browsers(vec![]),
         Reply::Added(AddOutcome::Added(id)),
+        Reply::Items(ItemsView::default()),
+        Reply::Queues(QueuesView::default()),
     ];
     for r in replies {
         let v = serde_json::to_value(&r).unwrap();
@@ -407,7 +415,7 @@ fn error_codes_are_frozen() {
     assert_eq!(ErrorCode::from_rpc_code(-32603), ErrorCode::Internal);
     assert_eq!(
         crate::PROTOCOL_VERSION,
-        2,
-        "version 2 is frozen: see docs/PROTOCOL.md"
+        3,
+        "version 3 is frozen: see docs/PROTOCOL.md"
     );
 }

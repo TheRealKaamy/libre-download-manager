@@ -93,8 +93,12 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<Ve
     if len > MAX_FRAME_BYTES {
         return Err(io::Error::other("frame too large"));
     }
-    let mut body = vec![0u8; usize::try_from(len).map_err(io::Error::other)?];
-    r.read_exact(&mut body).await?;
+    // Grows with what arrives, so a broken length doesn't reserve the cap.
+    let mut body = Vec::new();
+    r.take(u64::from(len)).read_to_end(&mut body).await?;
+    if body.len() != usize::try_from(len).map_err(io::Error::other)? {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     Ok(Some(body))
 }
 
@@ -119,8 +123,11 @@ pub fn call(state_dir: &Path, req: &Request, wait: Duration) -> io::Result<Resul
     if len > MAX_FRAME_BYTES {
         return Err(io::Error::other("reply too large"));
     }
-    let mut body = vec![0u8; usize::try_from(len).map_err(io::Error::other)?];
-    s.read_exact(&mut body)?;
+    let mut body = Vec::new();
+    (&mut s).take(u64::from(len)).read_to_end(&mut body)?;
+    if body.len() != usize::try_from(len).map_err(io::Error::other)? {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     let resp: Response = serde_json::from_slice(&body).map_err(io::Error::other)?;
     Ok(reply_of(resp).map_err(|e| e.message))
 }
