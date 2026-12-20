@@ -52,7 +52,9 @@ pub const SAMPLE_BYTES: u64 = 64 << 10;
 pub struct DownloadRequest {
     /// Stable journal key (the host uses its download id; the CLI derives one).
     pub key: String,
+    /// Where to download from.
     pub url: Url,
+    /// The folder to save into.
     pub dest_dir: PathBuf,
     /// Overrides the server-suggested name.
     pub file_name: Option<String>,
@@ -71,11 +73,18 @@ pub struct Policy {
     /// Adjust the connection count as the download goes (default), or keep it
     /// fixed at the cap.
     pub adaptive: bool,
+    /// How the file is split between connections.
     pub alloc: AllocConfig,
+    /// After a range is done, read the rest of the response (to keep the
+    /// connection) only if at most this many bytes are left.
     pub drain_max: u64,
+    /// How often the progress is made durable and written to the journal.
     pub commit_interval: Duration,
+    /// A connection that receives nothing for this long is dropped.
     pub stall_timeout: Duration,
+    /// On resume, don't treat a changed Last-Modified alone as a changed file.
     pub ignore_mtime: bool,
+    /// The most redirects to follow.
     pub max_redirects: u32,
     /// Attempts in a row that save no new bytes before giving up. An attempt
     /// that saved new bytes starts the count again.
@@ -93,7 +102,9 @@ pub struct Policy {
     pub trust_sample: bool,
     /// Replace an existing destination instead of numbering.
     pub overwrite: bool,
+    /// The User-Agent to send when the request headers have none.
     pub user_agent: String,
+    /// Write buffer size per connection, bytes (at least 64 KiB).
     pub buffer_size: usize,
     /// Compute SHA-256 even without an expected digest (costs a full read on huge
     /// files unless the hash frontier keeps up during the download).
@@ -102,6 +113,7 @@ pub struct Policy {
     /// to the download (`name.sha256`, `name.sha512`, `name.md5`, `SHA256SUMS`,
     /// `SHA512SUMS`): a few small extra requests, so off by default.
     pub checksum_files: bool,
+    /// Connection settings.
     pub http: HttpConfig,
     /// Speed limit shared by this download's connections. It can change while
     /// the download runs. Default: unlimited.
@@ -137,17 +149,23 @@ impl Default for Policy {
 /// How a run ended without error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
+    /// The file is complete and in place.
     Completed(Completed),
     /// Stopped on request; resumable from the journal.
     Paused {
+        /// Bytes safely on disk.
         durable: u64,
+        /// The size, when known.
         total: Option<u64>,
     },
 }
 
+/// A finished download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completed {
+    /// Where the file is now.
     pub path: PathBuf,
+    /// Its size.
     pub bytes: u64,
     /// Computed only when a digest was expected or `Policy::compute_sha256` is set.
     pub sha256: Option<[u8; 32]>,
@@ -162,34 +180,49 @@ pub struct Completed {
 /// Why a download stopped. `Display` is user-facing.
 #[derive(Debug, thiserror::Error)]
 pub enum DownloadError {
+    /// The file changed on the server since the download started (the reason).
     #[error(
         "the file on the server has changed ({0}); restart the download or refresh its address"
     )]
     FileChanged(String),
+    /// The server can't resume and starting over wasn't allowed (the reason).
     #[error("the server can't resume this download ({0}); restart it explicitly")]
     NotResumable(String),
+    /// 403, 404 or 410: the link is gone or expired.
     #[error("the link is gone or has expired (HTTP {0}); refresh the download address")]
     Gone(u16),
+    /// 401 or 407: the server wants a login.
     #[error("the server requires authentication (HTTP {0})")]
     Auth(u16),
+    /// Any other HTTP error status.
     #[error("the server answered HTTP {0}")]
     Http(u16),
+    /// The server broke the HTTP rules (what it did).
     #[error("protocol error: {0}")]
     Protocol(String),
+    /// More redirects than `Policy::max_redirects`.
     #[error("too many redirects")]
     Redirects,
+    /// Resolving, connecting or the connection failed.
     #[error(transparent)]
     Transport(#[from] TransportError),
+    /// Reading or writing the file failed.
     #[error("disk error: {0}")]
     Io(#[from] io::Error),
+    /// The journal failed.
     #[error(transparent)]
     Journal(#[from] JournalError),
+    /// The finished file doesn't match the expected checksum.
     #[error("the file doesn't match the checksum ({algo} expected {expected}, got {actual})")]
     Integrity {
+        /// The algorithm's name.
         algo: &'static str,
+        /// The expected checksum, hex.
         expected: String,
+        /// The file's checksum, hex.
         actual: String,
     },
+    /// No connection made progress for too long (the details).
     #[error("no progress: {0}")]
     Stalled(String),
     /// The connection broke and the server can't continue a download from the
@@ -200,14 +233,21 @@ pub enum DownloadError {
     /// or cache). Nothing from it is written; `run` tries again.
     #[error("the server sent the wrong part of the file ({0})")]
     WrongRange(String),
+    /// Every try in a row failed without saving new bytes.
     #[error("giving up after {attempts} attempts: {last}")]
-    RetriesExhausted { attempts: u32, last: String },
+    RetriesExhausted {
+        /// How many tries.
+        attempts: u32,
+        /// The last error.
+        last: String,
+    },
     /// The disk filled up mid-download; `run` waits for space and resumes.
     #[error("the disk is full: {0}")]
     DiskFull(String),
     /// Not enough free space to start (or the volume would be left nearly full).
     #[error("{0}")]
     NotEnoughSpace(String),
+    /// The file system can't hold a file this big (the details).
     #[error(
         "the destination filesystem can't hold a file this large (FAT32, for example, is limited to 4 GiB): {0}"
     )]
@@ -216,7 +256,10 @@ pub enum DownloadError {
     #[error(
         "can't save in {dir}: the folder is read-only or you don't have permission to write there; choose another folder"
     )]
-    NotWritable { dir: String },
+    NotWritable {
+        /// The folder.
+        dir: String,
+    },
 }
 
 impl DownloadError {
@@ -235,12 +278,18 @@ impl DownloadError {
 /// Lifecycle phase shown to the UI.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Phase {
+    /// Asking the server about the file.
     #[default]
     Probing,
+    /// Receiving data.
     Downloading,
+    /// Checking the file and moving it into place.
     Finalizing,
+    /// Done.
     Completed,
+    /// Stopped on request.
     Paused,
+    /// Waiting before the next try.
     Retrying,
     /// Disk full: waiting for free space, then resuming automatically.
     WaitingForSpace,
@@ -249,28 +298,48 @@ pub enum Phase {
 /// Progress for the UI. Sent at most 5 times a second, and only while running.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DownloadView {
+    /// What the download is doing.
     pub phase: Phase,
+    /// The file name, once known.
     pub file_name: Option<String>,
+    /// The size, once known.
     pub total: Option<u64>,
+    /// Bytes received.
     pub received: u64,
+    /// Bytes safely on disk.
     pub durable: u64,
+    /// Bytes per second.
     pub speed: f64,
+    /// Time left at the current speed.
     pub eta: Option<Duration>,
+    /// The server allows resuming.
     pub resumable: bool,
+    /// Connections transferring now.
     pub live: u32,
+    /// Connections the download aims for now.
     pub target: u32,
+    /// The most connections allowed (1 when the server can't resume).
     pub cap: u32,
+    /// The try this run is on.
     pub attempt: u32,
+    /// The parts of the file.
     pub segments: Vec<SegmentView>,
+    /// The open connections.
     pub connections: Vec<ConnView>,
 }
 
+/// One part of the file, `[start, end)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentView {
+    /// First byte.
     pub start: u64,
+    /// One past the last byte.
     pub end: u64,
+    /// Received up to here.
     pub cursor: u64,
+    /// Safely on disk up to here.
     pub durable: u64,
+    /// The connections writing it (two near the end, when they race).
     pub claimers: Vec<WorkerId>,
 }
 
@@ -286,11 +355,16 @@ impl From<&crate::alloc::Segment> for SegmentView {
     }
 }
 
+/// One open connection.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnView {
+    /// Its number within the download.
     pub id: WorkerId,
+    /// The server's address.
     pub peer: SocketAddr,
+    /// Bytes it received.
     pub bytes: u64,
+    /// Bytes per second.
     pub speed: f64,
 }
 

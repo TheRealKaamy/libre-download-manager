@@ -23,6 +23,7 @@ just run                # start rdm from this folder
 just test               # all tests
 just t rdm-core download   # tests of one crate, with a filter
 just lint               # clippy, warnings are errors
+just docs               # API docs of the libraries, broken links are errors
 just fmt                # format the code
 just check              # everything CI runs; do this before you send a change
 ```
@@ -84,10 +85,14 @@ particular website.
   the system) are small, in one place each, and explained in the code.
 - `crates/core` must not depend on UI, desktop or SQLite crates, so it can run
   on Android later.
+- Every public item of `core`, `catalog`, `sched`, `ipc` and `model` has a doc
+  comment (the `missing_docs` lint). `just docs` builds them and fails on broken
+  links.
 - Each new dependency needs a reason in the commit message, and `just deny`
   must pass.
 - Talk to us before you change the format of saved data (the download list and
-  journal), break the protocol between the app and its clients, or add a crate.
+  journal), break the protocol between the app and its clients
+  (`docs/PROTOCOL.md` says what counts as breaking), or add a crate.
 
 ## Writing
 

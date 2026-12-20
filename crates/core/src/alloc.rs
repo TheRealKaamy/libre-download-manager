@@ -61,6 +61,7 @@ impl Estimates {
 /// One segment `[start, end)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
+    /// The segment's id, unique within the table.
     pub id: SegId,
     /// Immutable.
     pub start: u64,
@@ -79,6 +80,7 @@ pub struct Segment {
 }
 
 impl Segment {
+    /// Bytes not claimed yet.
     pub fn remaining(&self) -> u64 {
         self.end - self.cursor
     }
@@ -88,9 +90,23 @@ impl Segment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Assignment {
     /// Download `[from, to)` of segment `seg` (owner).
-    Continue { seg: SegId, from: u64, to: u64 },
+    Continue {
+        /// The segment.
+        seg: SegId,
+        /// First byte.
+        from: u64,
+        /// One past the last byte.
+        to: u64,
+    },
     /// Endgame: download `[from, to)` of `seg` in competition with its owner.
-    Race { seg: SegId, from: u64, to: u64 },
+    Race {
+        /// The segment.
+        seg: SegId,
+        /// First byte.
+        from: u64,
+        /// One past the last byte.
+        to: u64,
+    },
     /// Nothing useful left for this worker.
     Retire,
 }
@@ -107,7 +123,9 @@ pub struct Claim {
 /// Snapshot of one segment for a journal commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SegSnap {
+    /// First byte.
     pub start: u64,
+    /// One past the last byte.
     pub end: u64,
     /// For a commit snapshot: `written`. For a persisted record: `durable`.
     pub mark: u64,
@@ -116,10 +134,22 @@ pub struct SegSnap {
 /// Errors restoring a table from persisted state.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RestoreError {
+    /// The segments leave gaps or overlap.
     #[error("segments do not cover [0, {total}) exactly")]
-    Coverage { total: u64 },
+    Coverage {
+        /// The file size.
+        total: u64,
+    },
+    /// A segment's durable mark is outside the segment.
     #[error("segment [{start}, {end}) has durable {durable} out of range")]
-    BadDurable { start: u64, end: u64, durable: u64 },
+    BadDurable {
+        /// The segment's first byte.
+        start: u64,
+        /// One past its last byte.
+        end: u64,
+        /// The durable mark.
+        durable: u64,
+    },
 }
 
 /// The segment table of one download.
@@ -197,18 +227,22 @@ impl SegmentTable {
         id
     }
 
+    /// The file size.
     pub fn total(&self) -> u64 {
         self.total
     }
 
+    /// How the table splits segments.
     pub fn config(&self) -> &AllocConfig {
         &self.cfg
     }
 
+    /// Every segment, by start.
     pub fn segments(&self) -> &[Segment] {
         &self.segs
     }
 
+    /// The segment with this id.
     pub fn segment(&self, id: SegId) -> Option<&Segment> {
         self.segs.iter().find(|s| s.id == id)
     }
@@ -227,10 +261,12 @@ impl SegmentTable {
         self.segs.iter().map(|s| s.cursor - s.start).sum()
     }
 
+    /// Bytes whose writes have completed.
     pub fn written_bytes(&self) -> u64 {
         self.segs.iter().map(|s| s.written - s.start).sum()
     }
 
+    /// Bytes safely on disk.
     pub fn durable_bytes(&self) -> u64 {
         self.segs.iter().map(|s| s.durable - s.start).sum()
     }

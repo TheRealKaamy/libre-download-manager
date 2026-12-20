@@ -94,10 +94,10 @@ pub mod io_gate {
 /// the last megabytes destabilizes the whole system, so we refuse earlier.
 pub const SPACE_MARGIN: u64 = 512 << 20;
 
-/// Suffix of in-progress files next to the destination.
 #[cfg(windows)]
 mod win_sparse;
 
+/// Suffix of in-progress files next to the destination.
 pub const PART_SUFFIX: &str = ".rdm-part";
 /// Suffix of the temporary copy used for cross-volume finalization.
 pub const TMP_SUFFIX: &str = ".rdm-tmp";
@@ -243,14 +243,17 @@ impl PartFile {
         })
     }
 
+    /// The file's path.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// The file's length on disk.
     pub fn len(&self) -> io::Result<u64> {
         Ok(self.file.metadata()?.len())
     }
 
+    /// The file is empty.
     pub fn is_empty(&self) -> io::Result<bool> {
         Ok(self.len()? == 0)
     }

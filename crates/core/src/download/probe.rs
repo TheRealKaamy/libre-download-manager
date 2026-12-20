@@ -164,8 +164,11 @@ pub struct ProbeInfo {
     pub final_url: Url,
     /// Suggested, sanitized file name.
     pub file_name: String,
+    /// The size, when the server says.
     pub total: Option<u64>,
+    /// The server allows resuming.
     pub resumable: bool,
+    /// The MIME type the server sent.
     pub content_type: Option<String>,
     /// The checksum the server offers for the file (headers, or a checksum file
     /// when `Policy::checksum_files`).
@@ -229,6 +232,7 @@ pub(super) fn status_error(status: StatusCode) -> DownloadError {
 /// Result of a synchronization check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteState {
+    /// The file is the same.
     Unchanged,
     /// The resource differs from the recorded identity (reason for logs/UI).
     Changed(String),

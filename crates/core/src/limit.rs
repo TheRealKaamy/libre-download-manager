@@ -38,6 +38,7 @@ struct Bucket {
 pub struct Limiter(Arc<Inner>);
 
 impl Limiter {
+    /// A limiter at `rate` bytes per second (`None`: unlimited).
     pub fn new(rate: Option<u64>) -> Self {
         let l = Self::default();
         l.set_rate(rate);

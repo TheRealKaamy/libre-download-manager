@@ -52,6 +52,11 @@ lint: lint-windows
 lint-windows:
     {{ if os() == "linux" { low + " cargo clippy --workspace --all-targets --release --target " + windows_target + " -- -D warnings" } else { "true" } }}
 
+# The API docs of the library crates, with broken links as errors. Opens
+# nothing; the pages land in target/doc.
+docs:
+    RUSTDOCFLAGS="-D warnings" {{low}} cargo doc --release --no-deps --all-features -p rdm-core -p rdm-catalog -p rdm-sched -p rdm-ipc -p rdm-model
+
 # Format the code.
 fmt:
     cargo fmt --all
@@ -66,6 +71,7 @@ check:
     cargo fmt --all --check
     {{low}} cargo clippy --workspace --all-targets --release -- -D warnings
     @just lint-windows
+    @just docs
     {{low}} cargo nextest run --workspace --release
     {{low}} cargo test --workspace --doc --release -q
     cargo deny --offline check

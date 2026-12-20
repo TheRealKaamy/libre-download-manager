@@ -27,22 +27,46 @@ use url::Url;
 /// Transport failures. `Display` is user-facing.
 #[derive(Debug, thiserror::Error)]
 pub enum TransportError {
+    /// Not http or https.
     #[error("unsupported URL scheme {0:?}")]
     Scheme(String),
+    /// The address has no host.
     #[error("URL has no host")]
     NoHost,
+    /// The host name couldn't be resolved.
     #[error("cannot resolve {host}: {msg}")]
-    Dns { host: String, msg: String },
+    Dns {
+        /// The host name.
+        host: String,
+        /// What the resolver said.
+        msg: String,
+    },
+    /// The TCP connection failed.
     #[error("connection to {addr} failed: {source}")]
-    Connect { addr: SocketAddr, source: io::Error },
+    Connect {
+        /// The server's address.
+        addr: SocketAddr,
+        /// What the system said.
+        source: io::Error,
+    },
+    /// The TCP connection took too long.
     #[error("connection to {0} timed out")]
     ConnectTimeout(SocketAddr),
+    /// The TLS handshake failed.
     #[error("TLS handshake with {addr} failed: {source}")]
-    Tls { addr: SocketAddr, source: io::Error },
+    Tls {
+        /// The server's address.
+        addr: SocketAddr,
+        /// Why it failed.
+        source: io::Error,
+    },
+    /// TLS couldn't be set up (bad roots, for example).
     #[error("TLS configuration: {0}")]
     TlsConfig(String),
+    /// The HTTP exchange failed.
     #[error("HTTP error: {0}")]
     Http(String),
+    /// The server didn't answer in time.
     #[error("no response within {0:?}")]
     ResponseTimeout(Duration),
 }
@@ -68,8 +92,11 @@ pub enum TlsRoots {
 /// Transport configuration.
 #[derive(Debug, Clone)]
 pub struct HttpConfig {
+    /// How long a TCP and TLS connect may take.
     pub connect_timeout: Duration,
+    /// How long to wait for the response headers.
     pub first_byte_timeout: Duration,
+    /// Which roots TLS trusts.
     pub tls_roots: TlsRoots,
     /// Resolver override: addresses for a `(host, port)` (tests, `--resolve`).
     pub resolve: HashMap<(String, u16), Vec<SocketAddr>>,
@@ -105,6 +132,7 @@ impl std::fmt::Debug for HttpTransport {
 }
 
 impl HttpTransport {
+    /// A transport with these settings.
     pub fn new(cfg: HttpConfig) -> Result<Self, TransportError> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let builder = ClientConfig::builder_with_provider(provider)
@@ -145,6 +173,7 @@ impl HttpTransport {
         self
     }
 
+    /// The settings.
     pub fn config(&self) -> &HttpConfig {
         &self.cfg
     }
@@ -264,14 +293,18 @@ fn authority(url: &Url) -> String {
 /// Response status line + headers.
 #[derive(Debug, Clone)]
 pub struct ResponseHead {
+    /// The status code.
     pub status: StatusCode,
+    /// The headers.
     pub headers: HeaderMap,
+    /// The HTTP version.
     pub version: Version,
     /// Time from sending the request to receiving the headers.
     pub ttfb: Duration,
 }
 
 impl ResponseHead {
+    /// A header as text, when present and valid.
     pub fn header(&self, name: header::HeaderName) -> Option<&str> {
         self.headers.get(name).and_then(|v| v.to_str().ok())
     }
@@ -302,6 +335,7 @@ impl std::fmt::Debug for HttpConn {
 }
 
 impl HttpConn {
+    /// The server's address.
     pub fn peer(&self) -> SocketAddr {
         self.peer
     }

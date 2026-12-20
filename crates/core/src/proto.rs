@@ -12,6 +12,7 @@ pub struct ContentRange {
     pub total: Option<u64>,
 }
 
+/// Parse a `Content-Range` value; `None` when it is malformed.
 pub fn parse_content_range(v: &str) -> Option<ContentRange> {
     let rest = v.trim().strip_prefix("bytes")?.trim_start();
     let (r, total) = rest.split_once('/')?;
@@ -36,12 +37,14 @@ pub fn parse_content_range(v: &str) -> Option<ContentRange> {
 /// An entity tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ETag {
+    /// A weak tag (`W/"..."`).
     pub weak: bool,
     /// Including the quotes, as sent.
     pub tag: String,
 }
 
 impl ETag {
+    /// Parse an `ETag` header value.
     pub fn parse(v: &str) -> Option<Self> {
         let v = v.trim();
         let (weak, tag) = match v.strip_prefix("W/") {
@@ -150,6 +153,7 @@ fn decode_ext_value(v: &str) -> Option<String> {
     }
 }
 
+/// Decode `%XX` escapes; a bad escape is kept as it is.
 pub fn percent_decode_bytes(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -173,9 +177,13 @@ pub fn percent_decode_bytes(s: &str) -> Vec<u8> {
 /// user pastes from a download page may also be MD5, SHA-1 or SHA-512.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigestAlgo {
+    /// SHA-256.
     Sha256,
+    /// SHA-512.
     Sha512,
+    /// SHA-1.
     Sha1,
+    /// MD5.
     Md5,
 }
 
@@ -190,6 +198,7 @@ impl DigestAlgo {
         }
     }
 
+    /// Parse a [`DigestAlgo::name`], ignoring case.
     pub fn parse(s: &str) -> Option<Self> {
         [Self::Sha256, Self::Sha512, Self::Sha1, Self::Md5]
             .into_iter()
@@ -231,16 +240,21 @@ impl DigestAlgo {
 }
 
 /// An incremental hasher for any [`DigestAlgo`].
-#[derive(Clone)]
 /// (Boxed: the states are a few hundred bytes and travel inside engine results.)
+#[derive(Clone)]
 pub enum Hasher {
+    /// SHA-256.
     Sha256(Box<sha2::Sha256>),
+    /// SHA-512.
     Sha512(Box<sha2::Sha512>),
+    /// SHA-1.
     Sha1(Box<sha1::Sha1>),
+    /// MD5.
     Md5(Box<md5::Md5>),
 }
 
 impl Hasher {
+    /// A new hasher for `algo`.
     pub fn new(algo: DigestAlgo) -> Self {
         use sha2::Digest;
         match algo {
@@ -251,6 +265,7 @@ impl Hasher {
         }
     }
 
+    /// The algorithm.
     pub fn algo(&self) -> DigestAlgo {
         match self {
             Self::Sha256(_) => DigestAlgo::Sha256,
@@ -260,6 +275,7 @@ impl Hasher {
         }
     }
 
+    /// Add bytes.
     pub fn update(&mut self, data: &[u8]) {
         use sha2::Digest;
         match self {
@@ -270,6 +286,7 @@ impl Hasher {
         }
     }
 
+    /// The digest of everything added.
     pub fn finalize(self) -> Vec<u8> {
         use sha2::Digest;
         match self {
@@ -315,13 +332,18 @@ pub fn parse_checksum(text: &str) -> Option<(DigestAlgo, Vec<u8>)> {
 /// An expected digest and where it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpectedDigest {
+    /// The algorithm.
     pub algo: DigestAlgo,
+    /// The digest bytes.
     pub value: Vec<u8>,
+    /// Where it came from.
     pub origin: DigestOrigin,
 }
 
+/// Where an expected checksum came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigestOrigin {
+    /// The user typed or pasted it.
     User,
     /// `Repr-Digest` (RFC 9530): the whole file.
     ReprDigest,
@@ -560,6 +582,8 @@ pub fn base64_encode(input: &[u8]) -> String {
     out
 }
 
+/// Decode base64, standard or URL-safe (whitespace is skipped); `None` on a
+/// bad character.
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let mut acc = 0u32;
@@ -588,6 +612,7 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Decode hex; `None` when it isn't hex or has an odd length.
 pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
     let s = s.trim();
     if !s.len().is_multiple_of(2) {
@@ -599,6 +624,7 @@ pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// Lower-case hex.
 pub fn hex_encode(b: &[u8]) -> String {
     use std::fmt::Write;
     b.iter()
@@ -612,11 +638,17 @@ pub fn hex_encode(b: &[u8]) -> String {
 /// Last-Modified).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Identity {
+    /// The size, when the server says.
     pub total: Option<u64>,
+    /// The `ETag`.
     pub etag: Option<ETag>,
+    /// The `Last-Modified` value.
     pub last_modified: Option<String>,
+    /// The `Content-Type` value.
     pub content_type: Option<String>,
+    /// The `Content-Encoding` value (not `identity`).
     pub content_encoding: Option<String>,
+    /// The file name from `Content-Disposition`.
     pub cd_filename: Option<String>,
 }
 
@@ -648,6 +680,7 @@ impl Identity {
         }
     }
 
+    /// The `ETag` if it is strong.
     pub fn strong_etag(&self) -> Option<&ETag> {
         self.etag.as_ref().filter(|e| !e.weak)
     }
@@ -691,6 +724,7 @@ pub enum IdentityDiff {
     NeedsSample,
     /// Same size, `ETag` (or LM without the ignore setting) changed.
     ValidatorChanged,
+    /// The size changed.
     SizeChanged,
 }
 
