@@ -2,6 +2,12 @@
 
 What changed in each version of LDM.
 
+## 0.14.1
+
+- Fixed: when a server allows only a few connections, LDM could remember a
+  limit that was too high. The next download from that server could then be
+  refused a few times at the start.
+
 ## 0.14.0
 
 This is the first public version of LDM. It is an early version: it works, but
