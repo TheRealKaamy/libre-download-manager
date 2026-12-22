@@ -552,7 +552,9 @@ async fn learned_host_cap_is_used_next_time() {
         .host_cap(&format!("127.0.0.1:{}", srv.http_addr(0).port()))
         .unwrap();
     assert!(cap.is_some_and(|c| c <= 3), "learned cap {cap:?}");
-    // Second download from the same host starts at the learned cap: no 503s.
+    // Second download from the same host starts at the learned cap. One 503 is
+    // still fine: a connection that ends early is closed and replaced, and the
+    // server can see the new one before it sees the old one close.
     let r = Fetch::new(
         &srv.url("/file/l2.bin?size=8MiB&rate=2MB&max_conns=3&retry_after=0"),
         &dir,
@@ -562,10 +564,11 @@ async fn learned_host_cap_is_used_next_time() {
     .run()
     .await;
     assert_content(r.completed(), 8 << 20, 0, 0);
-    assert_eq!(
-        srv.stats("l2.bin").statuses.get(&503),
-        None,
-        "second download still probed past the cap"
+    let stats = srv.stats("l2.bin");
+    let refused = stats.statuses.get(&503).copied().unwrap_or(0);
+    assert!(
+        refused <= 1,
+        "second download still probed past the cap: {refused} refused"
     );
 }
 
