@@ -117,7 +117,7 @@ just --list    # everything else
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to help, the rules and the commands
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the code fits together
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): write your own client for rdm
-- [docs/RELEASING.md](docs/RELEASING.md): the steps of a release
+- [docs/RELEASING.md](docs/RELEASING.md): how releases are made, and how to check a download
 - [CHANGELOG.md](CHANGELOG.md): what changed in each version
 
 ## Security

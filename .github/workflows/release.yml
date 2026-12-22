@@ -6,8 +6,8 @@ name: Release
 # is offered to running copies of rdm. Started by hand, it only builds (the
 # packages are kept with the run).
 #
-# Secrets: MINISIGN_KEY, the release signing key (minisign's secret key file,
-# made without a password; see "Update signing" in docs/RELEASING.md).
+# Secrets: MINISIGN_KEY, the private half of packaging/update-key.pub (the
+# content of minisign's key file, made without a password).
 
 on:
   push:
