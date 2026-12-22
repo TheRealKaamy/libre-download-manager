@@ -20,6 +20,16 @@ const RETRY: Duration = Duration::from_millis(50);
 /// Between starts of a new app while another one still holds the folder.
 const RESTART: Duration = Duration::from_millis(500);
 
+/// The absolute path of an existing folder. On Windows not `canonicalize`: its
+/// answer starts with `\\?\`, which people shouldn't see and many programs refuse.
+pub fn full_path(dir: &Path) -> std::io::Result<PathBuf> {
+    if cfg!(windows) {
+        std::path::absolute(dir)
+    } else {
+        std::fs::canonicalize(dir)
+    }
+}
+
 /// A connection to the app for `state_dir`, started if needed, that speaks our
 /// protocol version.
 ///
@@ -29,7 +39,7 @@ const RESTART: Duration = Duration::from_millis(500);
 pub async fn connect(state_dir: &Path) -> anyhow::Result<Conn> {
     std::fs::create_dir_all(state_dir)
         .with_context(|| format!("creating {}", state_dir.display()))?;
-    let state_dir = std::fs::canonicalize(state_dir)?;
+    let state_dir = full_path(state_dir)?;
     let deadline = Instant::now() + START_WAIT;
     loop {
         let conn = match Conn::connect(&state_dir).await {

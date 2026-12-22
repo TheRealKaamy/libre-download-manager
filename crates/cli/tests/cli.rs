@@ -55,6 +55,15 @@ async fn output(mut c: Command) -> Output {
         .unwrap()
 }
 
+/// The temp folder can have two spellings (short names on Windows, a link on
+/// macOS), so compare what the paths lead to.
+fn assert_same_file(got: &str, want: &Path) {
+    assert_eq!(
+        std::fs::canonicalize(got).unwrap(),
+        std::fs::canonicalize(want).unwrap()
+    );
+}
+
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
@@ -72,7 +81,8 @@ async fn get_downloads_through_the_app_and_a_second_copy_gets_a_new_name() {
     let out = output(cli(&state, &["get", &url, "-o", dl_s, "-q"])).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     let path = text(&out.stdout).trim().to_string();
-    assert_eq!(Path::new(&path), dl.join("a.bin"));
+    assert!(!path.starts_with(r"\\?\"), "a path for people: {path}");
+    assert_same_file(&path, &dl.join("a.bin"));
     assert_eq!(
         sha256_file(Path::new(&path)),
         content::sha256(3 << 20, 7, 0)
@@ -81,7 +91,7 @@ async fn get_downloads_through_the_app_and_a_second_copy_gets_a_new_name() {
     // The same address again, finished: a numbered copy, not a resume.
     let out = output(cli(&state, &["get", &url, "-o", dl_s, "-q"])).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(Path::new(text(&out.stdout).trim()), dl.join("a (1).bin"));
+    assert_same_file(text(&out.stdout).trim(), &dl.join("a (1).bin"));
 
     // A failure comes back as a failure, with the reason.
     let bad = srv.url("/file/gone.bin?size=1MiB&status=404");

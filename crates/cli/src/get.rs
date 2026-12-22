@@ -54,7 +54,7 @@ pub fn parse_headers(raw: &[String]) -> anyhow::Result<Vec<(String, String)>> {
 /// The folder, made and as an absolute path: the app runs elsewhere.
 pub fn absolute_dir(dir: &std::path::Path) -> anyhow::Result<String> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let d = std::fs::canonicalize(dir)?;
+    let d = crate::connect::full_path(dir)?;
     Ok(d.to_string_lossy().into_owned())
 }
 
