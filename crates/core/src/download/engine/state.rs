@@ -335,6 +335,9 @@ impl Coordinator {
         };
         let mut stop = false;
         let live = num::usize_to_u32(self.workers.len());
+        // This connection is closed. Its `Exited` can arrive after the next
+        // fault, which must not count it again.
+        self.on_exited(w);
         match fault {
             Fault::Throttled(_, retry_after) => {
                 self.ramp.throttle(live, now);
@@ -391,6 +394,8 @@ impl Coordinator {
         self.fatal.get_or_insert(err);
     }
 
+    /// A worker's task ended. After a fault the worker is already gone, and
+    /// this does nothing.
     pub(in crate::download) fn on_exited(&mut self, w: WorkerId) {
         if let Some(i) = self.workers.remove(&w) {
             let ep = &mut self.endpoints[i.ep];

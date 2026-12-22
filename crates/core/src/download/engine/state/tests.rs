@@ -151,6 +151,22 @@ fn throttling_lowers_the_target_and_waits_for_retry_after() {
 }
 
 #[test]
+fn refusals_that_overlap_are_each_counted() {
+    let t0 = Instant::now();
+    let mut t = table(64 * MIB);
+    let mut co = coordinator(5, true, &[addr(1)], &t, t0);
+    let ws: Vec<_> = co.fill(t0, &t, None).iter().map(|s| s.w).collect();
+    // The server takes 3. The second refusal comes in before the first
+    // worker's task has ended.
+    let busy = Fault::Throttled(503, Some(0));
+    co.on_fault(ws[0], &busy, &mut t, t0);
+    co.on_fault(ws[1], &busy, &mut t, t0);
+    co.on_exited(ws[0]);
+    co.on_exited(ws[1]);
+    assert_eq!(co.learned(true, None), CapUpdate::Set(3));
+}
+
+#[test]
 fn a_refused_connection_counts_as_throttling() {
     let t0 = Instant::now();
     let mut t = table(64 * MIB);
