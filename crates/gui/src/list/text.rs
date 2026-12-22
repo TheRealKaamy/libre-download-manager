@@ -209,7 +209,7 @@ mod tests {
         let ctx = egui::Context::default();
         let name = "گزارش نهایی پروژه سال گذشته با همه پیوست‌ها.pdf";
         let mut shown = String::new();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let g = galley(
                 ui.painter(),
                 name,
@@ -219,6 +219,8 @@ mod tests {
             );
             shown = g.text().to_string();
         });
+        // Nothing draws this frame; egui wants its textures handled or cleared.
+        out.textures_delta.clear();
         assert!(shown.contains("گزارش"), "{shown}");
         assert!(shown.contains('…'), "{shown}");
         assert!(!shown.contains("pdf"), "{shown}");
