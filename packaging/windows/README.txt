@@ -1,42 +1,52 @@
-Libre Download Manager (LDM) @VERSION@ for Windows (portable)
-==========================================================
+Libre Download Manager (LDM) @VERSION@
+======================================
 
-LDM is a download manager.
+Thank you for trying LDM! It downloads files fast, and it can continue a
+download after a crash or a lost connection.
 
-This zip is the portable version: run libre-download-manager.exe from this
-folder, nothing gets installed. To install LDM with a Start menu entry and
-updates that replace the old version, use the .msi from the same release
-instead.
 
-Use
-  Paste an address with Ctrl+V, or click Add URL.
-  Add many downloads at once: File > Add many downloads (Ctrl+Shift+N).
+Start
+-----
+Open libre-download-manager.exe. You don't need to install anything.
 
-Your browser
-  LDM can take over downloads from Chrome, Edge, Brave, Vivaldi, Chromium,
-  Firefox and LibreWolf, with the site's login (cookies), so they download
-  faster and can resume. Open LDM, go to Options > Browsers, click Set up next
-  to your browser and follow the steps. In Chrome and the others you turn on
-  Developer mode once and choose a folder. Firefox forgets the add-on when it
-  closes (for now), so click Set up again after you start Firefox.
-  Right-click a link in the browser and choose "Download with LDM" to send
-  any link to LDM.
+Windows may show a warning, because LDM is not signed yet. If you got LDM from
+our GitHub page, click "More info" and then "Run anyway".
 
-Where things go
-  Downloads:   your Downloads folder (change it in Options > Downloads)
-  LDM's data:  %LOCALAPPDATA%\ldm   (download list, settings)
-  Log file:    %LOCALAPPDATA%\ldm\ldm.log   (send it with a bug report)
+Do you want LDM in your Start menu? Download the .msi file from our GitHub
+page and use that instead.
 
-While a file downloads, it is saved next to the final file as "name.ldm-part".
-LDM only deletes its own .ldm-part / .ldm-tmp files, nothing else.
 
-Remove
-  Run "libre-download-manager.exe --uninstall" from a terminal in this folder.
-  It closes LDM, turns off starting at sign-in and removes LDM's browser
-  registrations. Then delete this folder. Your settings and download list in
-  %LOCALAPPDATA%\ldm stay; delete that folder too if you don't want them.
+Download a file
+---------------
+Copy a link, open LDM and press Ctrl+V.
 
-ldm-cli.exe is the command-line version: ldm-cli get <address>
+When you close the window, LDM keeps working in the tray, next to the clock.
+To quit, press Ctrl+Q.
 
-Windows may warn that the app is from an unknown publisher (it isn't signed).
-Third-party licenses are in the licenses folder.
+
+Use it with your browser
+------------------------
+In LDM, open Options > Browsers and click "Set up" next to your browser. LDM
+shows you what to do.
+
+Firefox removes the add-on when you close it. For now, click "Set up" again
+after you start Firefox.
+
+
+Remove LDM
+----------
+1. Open a terminal in this folder and run:
+   libre-download-manager.exe --uninstall
+2. Delete this folder.
+
+Your downloads stay. Your settings and download list also stay, in
+%LOCALAPPDATA%\ldm. You can delete that folder if you don't need it.
+
+
+Need help?
+----------
+Tell us what went wrong:
+https://github.com/TheRealKaamy/libre-download-manager/issues
+
+LDM is free and open source. You can find all licenses in the "licenses"
+folder.

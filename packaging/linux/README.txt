@@ -1,35 +1,57 @@
-Libre Download Manager (LDM) @VERSION@ for Linux (x86_64, test build)
-==================================================================
+Libre Download Manager (LDM) @VERSION@
+======================================
 
-LDM is a download manager. This is an early test build.
+Thank you for trying LDM! It downloads files fast, and it can continue a
+download after a crash or a lost connection.
 
-Install (for you only, no root needed)
-  ./install.sh               puts LDM in ~/.local and in your app menu
-  ./install.sh --autostart   also starts LDM in the tray when you log in
-  You can also run bin/libre-download-manager from this folder without installing.
 
-Use
-  Paste an address with Ctrl+V, or click Add URL.
-  Add many downloads at once: File > Add many downloads (Ctrl+Shift+N).
-  Closing the window keeps LDM in the tray. Quit with File > Exit or Ctrl+Q.
-  The tray needs a desktop with a tray (KDE, XFCE, waybar's tray, ...);
-  GNOME needs the AppIndicator extension. Without a tray, closing quits.
+Install
+-------
+Open a terminal in this folder and run:
 
-Your browser
-  LDM can take over downloads from Chrome, Edge, Brave, Vivaldi, Chromium,
-  Firefox and LibreWolf, with the site's login (cookies), so they download
-  faster and can resume. Open LDM, go to Options > Browsers, click Set up next
-  to your browser and follow the steps. In Chrome and the others you turn on
-  Developer mode once and choose a folder. Firefox forgets the add-on when it
-  closes (for now), so click Set up again after you start Firefox.
-  Right-click a link in the browser and choose "Download with LDM" to send
-  any link to LDM. Browsers installed as Flatpak or Snap can't be connected.
+    ./install.sh
 
-Where things go
-  Downloads:   your Downloads folder (change it in Options > Downloads)
-  LDM's data:  ~/.local/share/ldm   (download list, settings, ldm.log)
+Then open Libre Download Manager from your app menu. You don't need an admin
+password.
 
-Uninstall
-  ./uninstall.sh   (your settings and download list stay)
+Do you want LDM to start when you log in? Run this instead:
 
-Needs: glibc @GLIBC@ or newer, a Vulkan or OpenGL driver, D-Bus (tray, notifications).
+    ./install.sh --autostart
+
+
+Download a file
+---------------
+Copy a link, open LDM and press Ctrl+V.
+
+When you close the window, LDM keeps working in the tray. To quit, press
+Ctrl+Q. (On GNOME, you need the AppIndicator extension to see the tray icon.
+Without a tray, closing the window quits LDM.)
+
+
+Use it with your browser
+------------------------
+In LDM, open Options > Browsers and click "Set up" next to your browser. LDM
+shows you what to do.
+
+Firefox removes the add-on when you close it. For now, click "Set up" again
+after you start Firefox. Browsers from Flatpak or Snap don't work yet.
+
+
+Remove LDM
+----------
+Run:
+
+    ./uninstall.sh
+
+Your downloads stay. Your settings and download list also stay, in
+~/.local/share/ldm. You can delete that folder if you don't need it.
+
+
+Need help?
+----------
+Tell us what went wrong:
+https://github.com/TheRealKaamy/libre-download-manager/issues
+
+LDM needs glibc @GLIBC@ or newer, and a graphics driver with Vulkan or OpenGL.
+LDM is free and open source. You can find all licenses in the "licenses"
+folder.
