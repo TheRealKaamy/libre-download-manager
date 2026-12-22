@@ -275,8 +275,7 @@ fn update_source(a: &Args) -> Option<rdm_host::updates::UpdateSource> {
         url: UPDATE_URL.parse().ok()?,
         public_key: UPDATE_KEY.into(),
         current: env!("CARGO_PKG_VERSION").into(),
-        first: std::time::Duration::from_mins(1),
-        every: std::time::Duration::from_hours(24),
+        poll: std::time::Duration::from_mins(10),
     })
 }
 

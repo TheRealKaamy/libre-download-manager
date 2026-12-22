@@ -8,7 +8,7 @@ use rdm_catalog::Catalog;
 use rdm_core::download::Policy;
 use rdm_host::updates::UpdateSource;
 use rdm_host::{Host, HostConfig};
-use rdm_ipc::api::{AppReq, ErrorCode, Event, Reply, SettingsPatch, SettingsReq, UpdateView};
+use rdm_ipc::api::{AppReq, ErrorCode, Event, Reply, SettingsReq, UpdateView};
 use rdm_testkit::{TmpDir, within};
 use rdm_testsrv::TestServer;
 
@@ -17,26 +17,52 @@ const SIG: &[u8] = include_bytes!("fixtures/updates/update.json.minisig");
 const KEY: &str = include_str!("fixtures/updates/test-key.pub");
 const OTHER_KEY: &str = include_str!("fixtures/updates/other-key.pub");
 
-/// A host that looks for updates at testsrv: `first` after the start, then
-/// every hour.
+/// The stored record of the last check.
+const LAST: &str = "updates.last_check";
+
+fn catalog() -> Arc<Catalog> {
+    Arc::new(Catalog::open_in_memory().unwrap())
+}
+
+/// A catalog whose last check was today and found nothing, so the host
+/// doesn't look by itself.
+fn checked_today() -> Arc<Catalog> {
+    let c = catalog();
+    let day = jiff::Zoned::now().date();
+    c.set_setting(LAST, &serde_json::json!({"day": day, "found": null}))
+        .unwrap();
+    c
+}
+
+/// A host that looks for updates at testsrv.
 async fn host(
     dir: &TmpDir,
     srv: &TestServer,
     current: &str,
     key: &str,
-    first: Duration,
+    catalog: Arc<Catalog>,
 ) -> Arc<Host> {
     let mut cfg = HostConfig::new(dir.to_path_buf(), Policy::default());
     cfg.updates = Some(UpdateSource {
         url: srv.url("/blob/update.json").parse().unwrap(),
         public_key: key.into(),
         current: current.into(),
-        first,
-        every: Duration::from_secs(3600),
+        poll: Duration::from_millis(50),
     });
-    Host::start(Arc::new(Catalog::open_in_memory().unwrap()), cfg)
-        .await
-        .unwrap()
+    Host::start(catalog, cfg).await.unwrap()
+}
+
+/// Wait until the host offers a newer version.
+async fn wait_offered(h: &Arc<Host>) -> UpdateView {
+    within(async {
+        loop {
+            if let Some(u) = offered(h).await {
+                return u;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
 }
 
 /// A server with the signed `update.json` of version 0.2.0.
@@ -61,15 +87,19 @@ async fn offered(h: &Arc<Host>) -> Option<UpdateView> {
     s.update
 }
 
-/// Soon after the start the host finds the newer version by itself, tells
+/// Right after the start the host finds the newer version by itself, tells
 /// every client, and keeps it in the snapshot. Skipping hides it; a check by
 /// hand still finds it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_signed_newer_version_is_found_and_can_be_skipped() {
     let srv = server().await;
     let dir = TmpDir::new("rdm-upd-", "found");
-    let h = host(&dir, &srv, "0.1.0", KEY, Duration::from_millis(50)).await;
+    // The server has nothing at first, so the event can't come before the
+    // subscription. The host tries again until it gets an answer.
+    srv.unput("update.json");
+    let h = host(&dir, &srv, "0.1.0", KEY, catalog()).await;
     let mut rx = h.subscribe();
+    srv.put("update.json", INFO);
     let found = within(async {
         loop {
             if let Event::UpdateAvailable(u) = rx.recv().await.unwrap().event {
@@ -106,12 +136,48 @@ async fn a_signed_newer_version_is_found_and_can_be_skipped() {
     dir.remove();
 }
 
+/// Another start on the same day doesn't look again, but still offers what
+/// the first one found. On the next day it looks again.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_looks_once_a_day_across_starts() {
+    let srv = server().await;
+    let dir = TmpDir::new("rdm-upd-", "daily");
+    let c = catalog();
+    let first = host(&dir, &srv, "0.1.0", KEY, c.clone()).await;
+    let found = wait_offered(&first).await;
+
+    // The server has nothing now: only the stored answer can be offered.
+    srv.unput("update.json");
+    let again = host(&dir, &srv, "0.1.0", KEY, c.clone()).await;
+    assert_eq!(wait_offered(&again).await, found);
+    let updated = host(&dir, &srv, "0.2.0", KEY, c).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(offered(&updated).await, None, "it is that version now");
+
+    // Checked today, nothing found: a newer version waits until tomorrow.
+    srv.put("update.json", INFO);
+    let today = host(&dir, &srv, "0.1.0", KEY, checked_today()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(offered(&today).await, None);
+
+    // Checked on an earlier day: it looks right away.
+    let c = catalog();
+    c.set_setting(
+        LAST,
+        &serde_json::json!({"day": "2020-01-01", "found": null}),
+    )
+    .unwrap();
+    let later = host(&dir, &srv, "0.1.0", KEY, c).await;
+    assert_eq!(wait_offered(&later).await, found);
+    dir.remove();
+}
+
 /// The running version or an older one isn't offered.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_version_is_not_offered() {
     let srv = server().await;
     let dir = TmpDir::new("rdm-upd-", "same");
-    let h = host(&dir, &srv, "0.2.0", KEY, Duration::from_secs(3600)).await;
+    let h = host(&dir, &srv, "0.2.0", KEY, checked_today()).await;
     assert_eq!(check(&h).await.unwrap(), None);
     dir.remove();
 }
@@ -122,7 +188,7 @@ async fn the_same_version_is_not_offered() {
 async fn without_the_right_signature_nothing_is_offered() {
     let srv = server().await;
     let dir = TmpDir::new("rdm-upd-", "unsigned");
-    let h = host(&dir, &srv, "0.1.0", KEY, Duration::from_secs(3600)).await;
+    let h = host(&dir, &srv, "0.1.0", KEY, checked_today()).await;
     let changed = String::from_utf8_lossy(INFO).replace("0.2.0", "9.9.0");
     srv.put("update.json", changed.into_bytes());
     let e = check(&h).await.unwrap_err();
@@ -135,7 +201,7 @@ async fn without_the_right_signature_nothing_is_offered() {
     assert!(check(&h).await.is_err());
 
     srv.put("update.json.minisig", SIG);
-    let other = host(&dir, &srv, "0.1.0", OTHER_KEY, Duration::from_secs(3600)).await;
+    let other = host(&dir, &srv, "0.1.0", OTHER_KEY, checked_today()).await;
     assert!(
         check(&other).await.is_err(),
         "signed by a key it doesn't trust"
@@ -149,13 +215,10 @@ async fn without_the_right_signature_nothing_is_offered() {
 async fn turned_off_it_doesnt_look() {
     let srv = server().await;
     let dir = TmpDir::new("rdm-upd-", "off");
-    let h = host(&dir, &srv, "0.1.0", KEY, Duration::from_millis(300)).await;
-    let off = SettingsPatch {
-        check_updates: Some(false),
-        ..SettingsPatch::default()
-    };
-    h.handle(SettingsReq::Update(Box::new(off))).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    let c = catalog();
+    c.set_setting("updates.check", &false).unwrap();
+    let h = host(&dir, &srv, "0.1.0", KEY, c).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     // A check would have found 0.2.0 (signed and newer).
     assert_eq!(offered(&h).await, None);
     dir.remove();

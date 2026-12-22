@@ -2,17 +2,23 @@
 //!
 //! Each release has `update.json` and its minisign signature
 //! `update.json.minisig` (the release workflow makes both). The host reads
-//! them from [`UpdateSource::url`] soon after it starts and then once a day,
-//! while "Check for updates" is on and the network is up. A file whose
-//! signature doesn't match the built-in public key is ignored, so only the
-//! holder of the release key can offer an update.
+//! them from [`UpdateSource::url`] once a day: right after it starts, or, if
+//! it keeps running, when the next day begins. The day of the last check is
+//! stored, so more starts on the same day don't check again; they show what
+//! that check found. This needs "Look for a new version" to be on and the
+//! network to be up. "Check for updates" in the Help menu always looks.
+//!
+//! A file whose signature doesn't match the built-in public key is ignored,
+//! so only the holder of the release key can offer an update.
 
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use jiff::civil::Date;
 use rdm_core::download::{Policy, fetch_small};
 use rdm_ipc::api::{ApiError, ErrorCode, Event, SettingsPatch, UpdateView};
-use tracing::{debug, info};
+use serde::{Deserialize, Serialize};
+use tracing::{debug, info, warn};
 use url::Url;
 
 use crate::ctx::ApiResult;
@@ -33,10 +39,21 @@ pub struct UpdateSource {
     pub public_key: String,
     /// The running version.
     pub current: String,
-    /// The wait before the first check.
-    pub first: Duration,
-    /// The wait between checks.
-    pub every: Duration,
+    /// How often to see whether a check is due. Also the wait before trying
+    /// again after a check failed or the network was down.
+    pub poll: Duration,
+}
+
+/// The stored key of [`LastCheck`].
+const LAST_CHECK_KEY: &str = "updates.last_check";
+
+/// The last check that got an answer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LastCheck {
+    /// The local date.
+    day: Date,
+    /// The newer version it found, also when the user skipped it.
+    found: Option<UpdateView>,
 }
 
 /// The newest release, as `update.json` describes it.
@@ -63,6 +80,17 @@ impl Host {
                 format!("Couldn't check for updates: {e}"),
             )
         })?;
+        let last = LastCheck {
+            day: today(),
+            found: found.clone(),
+        };
+        if let Err(e) = self
+            .ctx
+            .call(move |c| c.set_setting(LAST_CHECK_KEY, &last))
+            .await
+        {
+            warn!(%e, "couldn't store the day of the update check");
+        }
         let skip = self.ctx.settings().await.skip_version;
         let offer = found.filter(|u| manual || u.version != skip);
         self.set_update(offer.clone());
@@ -109,23 +137,52 @@ impl Host {
     }
 }
 
-/// Look for updates soon after the start and then every day, while allowed.
+fn today() -> Date {
+    jiff::Zoned::now().date()
+}
+
+/// Look for updates once a day, the first time right away, while allowed.
 pub(crate) async fn check_daily(host: Arc<Host>) {
     let Some(src) = host.ctx.cfg.updates.clone() else {
         return;
     };
-    tokio::time::sleep(src.first).await;
+    // Unreadable or missing: a check is due.
+    let mut last = host
+        .ctx
+        .call(|c| c.setting::<LastCheck>(LAST_CHECK_KEY))
+        .await
+        .unwrap_or_default();
+    // What an earlier start found today, unless this copy is that version now.
+    let settings = host.ctx.settings().await;
+    if let Some(l) = &last
+        && l.day == today()
+        && settings.check_updates
+    {
+        let found = l.found.clone();
+        host.set_update(
+            found.filter(|u| {
+                is_newer(&u.version, &src.current) && u.version != settings.skip_version
+            }),
+        );
+    }
     loop {
         if host.is_quitting() {
             return;
         }
-        if host.ctx.settings().await.check_updates && !host.is_offline() {
+        let due = last.as_ref().is_none_or(|l| l.day != today());
+        if due && host.ctx.settings().await.check_updates && !host.is_offline() {
             match host.check_updates(false).await {
                 Ok(found) => debug!(?found, "looked for updates"),
                 Err(e) => info!(%e, "couldn't look for updates"),
             }
         }
-        tokio::time::sleep(src.every).await;
+        tokio::time::sleep(src.poll).await;
+        // A check by hand counts for the day too.
+        last = host
+            .ctx
+            .call(|c| c.setting::<LastCheck>(LAST_CHECK_KEY))
+            .await
+            .unwrap_or_default();
     }
 }
 

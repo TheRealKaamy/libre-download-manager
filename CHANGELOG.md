@@ -5,10 +5,10 @@ are in the git history.
 
 ## 0.14.0
 
-- rdm tells you when a new version is out. It looks once a day (you can turn
-  that off in Options, General) and shows the new version in the status bar,
-  with what's new. Help, Check for updates looks at once. The information is
-  signed, so only rdm's own releases are offered.
+- rdm tells you when a new version is out. It looks once a day, when you open
+  it (you can turn that off in Options, General), and shows the new version in
+  the status bar, with what's new. Help, Check for updates looks at any time.
+  The information is signed, so only rdm's own releases are offered.
 - In the menu bar, once a menu is open, moving the pointer to another title
   opens that menu. Menus open with a short slide.
 - `rdm-cli` works with long download lists. Before, every command failed once

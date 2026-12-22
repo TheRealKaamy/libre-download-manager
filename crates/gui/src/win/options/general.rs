@@ -108,8 +108,8 @@ fn updates_group(ui: &mut Ui, sh: &Shared, acts: &mut Vec<Act>) {
             let c = controls::checkbox(ui, &mut on, "Look for a new version once a day").changed();
             form::info(
                 ui,
-                "rdm asks GitHub once a day whether a new version is out, and shows \
-                 it in the status bar. It sends nothing about you or your downloads. \
+                "The first time you open rdm each day, it asks GitHub whether a new \
+                 version is out, and shows it in the status bar. It sends nothing about you or your downloads. \
                  The answer is signed, so nobody else can fake an update. Help, \
                  Check for updates works also when this is off.",
             );
