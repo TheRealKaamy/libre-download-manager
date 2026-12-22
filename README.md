@@ -24,10 +24,7 @@
   <a href="CHANGELOG.md">What's new</a>
 </p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshot-dark.png">
-  <img src="docs/images/screenshot-light.png" alt="The Libre Download Manager window with a list of downloads: some downloading over 16 connections each, some queued, finished, paused and failed">
-</picture>
+<img src="docs/images/screenshot.png" alt="The Libre Download Manager window, left half in the light theme and right half in the dark theme, with a list of downloads: some downloading over 16 connections each, some queued, finished, paused and failed">
 
 | | |
 |---|---|
