@@ -1,8 +1,8 @@
-//! `rdm-cli`: the command line client of rdm.
+//! `ldm-cli`: the command line client of LDM.
 //!
 //! Every command talks to the running app over its local socket. When no app
 //! runs for the state folder, it starts one without a window
-//! (`rdm --exit-when-idle`), which quits by itself a few seconds after its
+//! (`libre-download-manager --exit-when-idle`), which quits by itself a few seconds after its
 //! work is done. So only the app ever writes the catalog.
 #![cfg_attr(
     not(test),
@@ -26,9 +26,9 @@ const EXIT_INTERRUPTED: i32 = 130;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "rdm-cli",
+    name = "ldm-cli",
     version,
-    about = "Command line client of the rdm download manager"
+    about = "Command line client of Libre Download Manager"
 )]
 struct Cli {
     /// The app's state folder (default: the per-user data folder). An app runs
@@ -67,21 +67,21 @@ fn main() -> ExitCode {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("rdm-cli: {e}");
+            eprintln!("ldm-cli: {e}");
             return ExitCode::FAILURE;
         }
     };
     match rt.block_on(run(cli)) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("rdm-cli: {e:#}");
+            eprintln!("ldm-cli: {e:#}");
             ExitCode::FAILURE
         }
     }
 }
 
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
-    let state_dir = cli.state_dir.unwrap_or_else(rdm_platform::paths::data_dir);
+    let state_dir = cli.state_dir.unwrap_or_else(ldm_platform::paths::data_dir);
     let mut conn = connect::connect(&state_dir).await?;
     match cli.cmd {
         Cmd::Get(a) => get::run(&mut conn, a).await,

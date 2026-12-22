@@ -22,8 +22,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use rdm_core::storage::remove_tree_within;
-use rdm_testsrv::{Faults, Script, TestServer, content};
+use ldm_core::storage::remove_tree_within;
+use ldm_testsrv::{Faults, Script, TestServer, content};
 use sha2::{Digest, Sha256};
 
 /// PNG bytes of the app icon at `size`.
@@ -34,22 +34,22 @@ fn icon_png(size: u32) -> anyhow::Result<Vec<u8>> {
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         let mut w = enc.write_header()?;
-        w.write_image_data(&rdm_platform::icon::rgba(
+        w.write_image_data(&ldm_platform::icon::rgba(
             size,
-            rdm_platform::icon::Icon::App,
+            ldm_platform::icon::Icon::App,
         ))?;
     }
     Ok(out)
 }
 
-/// Write `rdm-<size>.png` for the hicolor sizes and `rdm.ico` (PNG-compressed
+/// Write `ldm-<size>.png` for the hicolor sizes and `ldm.ico` (PNG-compressed
 /// entries, read by Windows Vista and later) into `dir` (default
 /// `packaging/icons`).
 fn icons(dir: Option<PathBuf>) -> anyhow::Result<()> {
     let dir = dir.unwrap_or_else(|| PathBuf::from("packaging/icons"));
     std::fs::create_dir_all(&dir)?;
     for size in [16, 24, 32, 48, 64, 128, 256, 512] {
-        std::fs::write(dir.join(format!("rdm-{size}.png")), icon_png(size)?)?;
+        std::fs::write(dir.join(format!("ldm-{size}.png")), icon_png(size)?)?;
     }
     let sizes = [16u32, 20, 24, 32, 40, 48, 64, 256];
     let pngs: Vec<Vec<u8>> = sizes
@@ -74,7 +74,7 @@ fn icons(dir: Option<PathBuf>) -> anyhow::Result<()> {
     for p in &pngs {
         ico.extend_from_slice(p);
     }
-    std::fs::write(dir.join("rdm.ico"), ico)?;
+    std::fs::write(dir.join("ldm.ico"), ico)?;
     println!("icons written to {}", dir.display());
     Ok(())
 }
@@ -104,7 +104,7 @@ fn main() -> anyhow::Result<()> {
 // ---------------------------------------------------------------------------
 // clean-tmp
 
-/// Remove test folders (`rdm-*`) left in the temp folder by test runs that were
+/// Remove test folders (`ldm-*`) left in the temp folder by test runs that were
 /// killed, or by tests from before they cleaned up after themselves. Only
 /// folders, only that prefix, through the guarded delete; anything changed in
 /// the last 30 minutes is kept (a test may be running).
@@ -116,7 +116,7 @@ fn clean_tmp() -> anyhow::Result<()> {
         let e = e?;
         let name = e.file_name().to_string_lossy().into_owned();
         let meta = e.metadata()?;
-        if !name.starts_with("rdm-") || !meta.is_dir() {
+        if !name.starts_with("ldm-") || !meta.is_dir() {
             continue;
         }
         if meta.modified().is_ok_and(|m| m > recent) {
@@ -124,7 +124,7 @@ fn clean_tmp() -> anyhow::Result<()> {
             continue;
         }
         bytes += tree_size(&e.path());
-        remove_tree_within(&e.path(), &tmp, "rdm-")?;
+        remove_tree_within(&e.path(), &tmp, "ldm-")?;
         removed += 1;
     }
     println!(
@@ -193,7 +193,7 @@ fn guard_size(args: &[String], size: u64, dir: &Path) -> anyhow::Result<()> {
     }
     std::fs::create_dir_all(dir)?;
     // Leave plenty of room for the rest of the system.
-    rdm_core::storage::check_space(dir, size + (2 << 30))
+    ldm_core::storage::check_space(dir, size + (2 << 30))
         .context("not enough free space for this run")?;
     Ok(())
 }
@@ -240,8 +240,8 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
     if flag(args, "--help") {
         eprintln!(
             "cargo xtask crash [--iterations 20] [--size 64MiB] [--rate 2MB] [--seed N]\n\
-             While rdm-cli downloads through the app, kill the app (SIGKILL /\n\
-             TerminateProcess) at random points. Then rdm-cli resumes with an app of\n\
+             While ldm-cli downloads through the app, kill the app (SIGKILL /\n\
+             TerminateProcess) at random points. Then ldm-cli resumes with an app of\n\
              its own, and the file is compared with the source. Release builds."
         );
         return Ok(());
@@ -253,8 +253,11 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
     let default_seed = since.as_secs() ^ u64::from(since.subsec_nanos());
     let seed: u64 = opt(args, "--seed", default_seed)?;
     guard_size(args, size, &workspace_root().join("target"))?;
-    let bins = apps::build(&["rdm-cli", "rdm-host"], None)?;
-    let (cli, app) = (apps::exe(&bins, "rdm-cli"), apps::exe(&bins, "rdm"));
+    let bins = apps::build(&["ldm-cli", "ldm-host"], None)?;
+    let (cli, app) = (
+        apps::exe(&bins, "ldm-cli"),
+        apps::exe(&bins, "libre-download-manager"),
+    );
     eprintln!("crash harness: {iterations} iterations, size {size}, rate {rate}/conn, seed {seed}");
 
     let srv = TestServer::start().await?;
@@ -264,7 +267,7 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
     std::fs::create_dir_all(&target)?;
     remove_tree_within(&base, &target, "crash")?;
     // Rough single-run duration: the adaptive ramp reaches ~8-16 connections.
-    let est_ms = rdm_model::num::f64_to_u64(size as f64 / (rate as f64 * 8.0) * 1000.0);
+    let est_ms = ldm_model::num::f64_to_u64(size as f64 / (rate as f64 * 8.0) * 1000.0);
     let mut failures = 0;
     for i in 0..iterations {
         let dir = base.join(format!("run-{i}"));
@@ -294,7 +297,7 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
                 .await??;
             killed_at.push(wait);
         }
-        // No app runs now: rdm-cli starts its own and resumes.
+        // No app runs now: ldm-cli starts its own and resumes.
         let t = Instant::now();
         let status = tokio::task::spawn_blocking({
             let mut c = get();
@@ -310,7 +313,7 @@ async fn crash(args: &[String]) -> anyhow::Result<()> {
             && sha256_file(&out)? == expected
             && !std::fs::read_dir(&dir)?
                 .flatten()
-                .any(|e| e.file_name().to_string_lossy().ends_with(".rdm-part"));
+                .any(|e| e.file_name().to_string_lossy().ends_with(".ldm-part"));
         eprintln!(
             "  [{i:>3}] killed at {killed_at:?} ms, resumed in {:.1}s: {}",
             t.elapsed().as_secs_f64(),
@@ -353,7 +356,7 @@ fn kill_app_during(
     // std's kill() is SIGKILL on Unix and TerminateProcess on Windows.
     let _ = host.kill();
     let _ = host.wait();
-    // rdm-cli sees the connection close and ends.
+    // ldm-cli sees the connection close and ends.
     let mut client = client?;
     let _ = client.wait();
     waited
@@ -392,15 +395,15 @@ fn tool_cmd(
                 .args(["-o", "bench.bin", url]);
             c
         }
-        "rdm" | "rdm-fixed" => {
+        "ldm" | "ldm-fixed" => {
             let mut c = Command::new(&p.fetch);
             c.args([url, "-O", "bench.bin", "-o"]).arg(work);
-            if tool == "rdm-fixed" {
+            if tool == "ldm-fixed" {
                 c.args(["-c", "16", "--fixed"]);
             }
             c
         }
-        "rdm-app" => {
+        "ldm-app" => {
             let mut c = Command::new(&p.cli);
             c.arg("--state-dir")
                 .arg(state)
@@ -429,10 +432,10 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
     if flag(args, "--help") {
         eprintln!(
             "cargo xtask bench [--size 64MiB] [--rate 4MB] [--latency-ms 40]\n\
-             \x20                 [--tools curl,aria2c,rdm,rdm-fixed,rdm-app] [--scenarios per-conn,aggregate,...]\n\
+             \x20                 [--tools curl,aria2c,ldm,ldm-fixed,ldm-app] [--scenarios per-conn,aggregate,...]\n\
              Loopback only (no internet traffic): testsrv simulates server conditions.\n\
-             Tools: rdm and rdm-fixed run the engine alone (adaptive, and 16 fixed\n\
-             connections); rdm-app is rdm-cli through a running app (its start is not timed).\n\
+             Tools: ldm and ldm-fixed run the engine alone (adaptive, and 16 fixed\n\
+             connections); ldm-app is ldm-cli through a running app (its start is not timed).\n\
              Scenarios: per-conn (per-connection throttle), aggregate (whole-file cap),\n\
              far (300 ms latency), flaky (every 5th response drops), slow-tail (one\n\
              connection 20x slower), capped (max 4 connections, 503 + Retry-After).\n\
@@ -446,19 +449,19 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
     let tools: Vec<String> = opt(
         args,
         "--tools",
-        "curl,aria2c,rdm,rdm-fixed,rdm-app".to_string(),
+        "curl,aria2c,ldm,ldm-fixed,ldm-app".to_string(),
     )?
     .split(',')
     .map(str::to_string)
     .collect();
     let runs: u32 = opt(args, "--runs", 1)?;
     guard_size(args, size, &workspace_root().join("target"))?;
-    apps::build(&["rdm-cli", "rdm-host"], None)?;
-    let bins = apps::build(&["rdm-core"], Some("fetch"))?;
+    apps::build(&["ldm-cli", "ldm-host"], None)?;
+    let bins = apps::build(&["ldm-core"], Some("fetch"))?;
     let progs = Progs {
         fetch: apps::exe(&bins.join("examples"), "fetch"),
-        cli: apps::exe(&bins, "rdm-cli"),
-        app: apps::exe(&bins, "rdm"),
+        cli: apps::exe(&bins, "ldm-cli"),
+        app: apps::exe(&bins, "libre-download-manager"),
     };
     let srv = TestServer::start().await?;
     let out_dir = workspace_root().join("bench-out");
@@ -525,8 +528,8 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
                 let out = work.join("bench.bin");
                 let state = work.join("state");
                 let mut cmd = tool_cmd(tool, &url, &work, &state, &progs)?;
-                // rdm-app: the app runs before the clock starts.
-                let app = (tool == "rdm-app")
+                // ldm-app: the app runs before the clock starts.
+                let app = (tool == "ldm-app")
                     .then(|| apps::start(&progs.app, &state))
                     .transpose()?;
                 cmd.stdout(Stdio::null()).stderr(Stdio::inherit());
@@ -554,8 +557,8 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
                     secs,
                     mib_s: size as f64 / 1_048_576.0 / secs,
                     connections: st.connections,
-                    overfetch: rdm_model::num::u64_to_i64(st.bytes_sent)
-                        - rdm_model::num::u64_to_i64(size),
+                    overfetch: ldm_model::num::u64_to_i64(st.bytes_sent)
+                        - ldm_model::num::u64_to_i64(size),
                     ok,
                 };
                 eprintln!(
@@ -585,7 +588,7 @@ async fn bench(args: &[String]) -> anyhow::Result<()> {
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
     let mut md = format!(
-        "# rdm benchmark ({stamp})\n\nLoopback testsrv, size {size} B, per-connection rate {rate} B/s, latency {latency} ms.\n\
+        "# LDM benchmark ({stamp})\n\nLoopback testsrv, size {size} B, per-connection rate {rate} B/s, latency {latency} ms.\n\
          `aggregate` caps the whole resource at 4x the per-connection rate; `far` uses 300 ms latency;\n\
          `flaky` drops every 5th response after 512 KiB; `slow-tail` makes the 3rd response 20x slower;\n\
          `capped` allows 4 concurrent responses (503 + Retry-After: 1 beyond that).\n\n\

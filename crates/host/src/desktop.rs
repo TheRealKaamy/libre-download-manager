@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
-use rdm_ipc::api::{AppReq, Event, ItemReq, NoticeLevel, Request};
-use rdm_platform::tray::{Tray, TrayCmd, TrayState};
+use ldm_ipc::api::{AppReq, Event, ItemReq, NoticeLevel, Request};
+use ldm_platform::tray::{Tray, TrayCmd, TrayState};
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
 
@@ -21,7 +21,7 @@ pub enum UiMsg {
     Show {
         add_url: Option<String>,
         batch: bool,
-        /// Ask "Quit rdm?" (the tray's Quit while downloads run).
+        /// Ask "Quit LDM?" (the tray's Quit while downloads run).
         quit: bool,
     },
     /// The host is quitting.
@@ -29,7 +29,7 @@ pub enum UiMsg {
 }
 
 async fn notify(summary: &str, body: &str) {
-    if let Err(e) = rdm_platform::notify::show(summary, body).await {
+    if let Err(e) = ldm_platform::notify::show(summary, body).await {
         debug!(%e, "notification not shown");
     }
 }
@@ -80,10 +80,10 @@ pub async fn relay(host: Arc<Host>, gui_open: Arc<AtomicBool>, tx: mpsc::Sender<
                 let secs = (c.deadline_unix - jiff::Timestamp::now().as_second()).max(0);
                 notify(
                     &format!(
-                        "rdm will {} in {secs} s",
+                        "LDM will {} in {secs} s",
                         crate::app::after::describe(c.action)
                     ),
-                    &format!("{}. Open rdm to cancel.", c.reason),
+                    &format!("{}. Open LDM to cancel.", c.reason),
                 )
                 .await;
             }
@@ -95,8 +95,8 @@ pub async fn relay(host: Arc<Host>, gui_open: Arc<AtomicBool>, tx: mpsc::Sender<
                 notify("Download complete", &name).await;
             }
             Event::Notice { level, text, .. } if !open => match level {
-                NoticeLevel::Error => notify("rdm: something went wrong", &text).await,
-                NoticeLevel::Warning | NoticeLevel::Info => notify("rdm", &text).await,
+                NoticeLevel::Error => notify("LDM: something went wrong", &text).await,
+                NoticeLevel::Warning | NoticeLevel::Info => notify("LDM", &text).await,
             },
             _ => {}
         }
@@ -117,7 +117,7 @@ fn on_tray(host: &Arc<Host>, cmd: TrayCmd) {
         TrayCmd::AddUrl => show(Some(String::new()), false, false),
         TrayCmd::AddMany => show(None, true, false),
         TrayCmd::PauseAll => ItemReq::PauseAll.into(),
-        // Downloads running: the window asks first ("Quit rdm?").
+        // Downloads running: the window asks first ("Quit LDM?").
         TrayCmd::Quit if !host.manager().handles().is_empty() => show(None, false, true),
         TrayCmd::Quit => AppReq::Quit.into(),
     };
@@ -136,7 +136,7 @@ pub async fn start_tray(host: Arc<Host>) -> Option<Arc<Tray>> {
         downloading: host.manager().handles().len(),
     };
     let h = host.clone();
-    let tray = match rdm_platform::tray::spawn(state, Arc::new(move |c| on_tray(&h, c))).await {
+    let tray = match ldm_platform::tray::spawn(state, Arc::new(move |c| on_tray(&h, c))).await {
         Ok(t) => Arc::new(t),
         Err(e) => {
             info!(%e, "no tray icon; closing the window will quit");

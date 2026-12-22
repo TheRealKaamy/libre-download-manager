@@ -4,11 +4,11 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use egui::{Key, Ui};
-use list::{After, SIZE, Size};
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     AddOutcome, AddRequest, ApiError, AppReq, ItemId, ItemReq, NoticeLevel, QueueKind, QueueReq,
     Reply, Request, SettingsReq,
 };
+use list::{After, SIZE, Size};
 
 use super::frame::{footer, picked, pressed};
 use super::{Act, Shared, Spec, Window, close_requested, failed};

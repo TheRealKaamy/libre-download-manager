@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use rdm_core::journal::{JournalError, RecordState};
-use rdm_model::num;
-use rdm_model::settings::{Settings, SettingsPatch};
+use ldm_core::journal::{JournalError, RecordState};
+use ldm_model::num;
+use ldm_model::settings::{Settings, SettingsPatch};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -16,7 +16,7 @@ use crate::{Catalog, now_unix, st};
 /// Catalog results: rows and journal records share one error type.
 pub type Result<T> = std::result::Result<T, JournalError>;
 
-pub use rdm_model::{ChecksumSource, ItemId, ItemStatus, QueueId, QueueKind};
+pub use ldm_model::{ChecksumSource, ItemId, ItemStatus, QueueId, QueueKind};
 
 /// A download to add to the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,15 +85,15 @@ pub struct QueueRow {
     pub name: String,
     /// Download queue or synchronization queue.
     pub kind: QueueKind,
-    /// Made by rdm (the main queue and the synchronization queue): it can't be deleted.
+    /// Made by LDM (the main queue and the synchronization queue): it can't be deleted.
     pub builtin: bool,
     /// How many of its downloads run at once.
     pub max_parallel: u32,
     /// How many times one download is tried before the queue moves on; `None`: no cap.
     pub retry_cap: Option<u32>,
-    /// `rdm_model::schedule::Schedule` as JSON.
+    /// `ldm_model::schedule::Schedule` as JSON.
     pub schedule_json: Option<String>,
-    /// `Vec<rdm_model::CompletionAction>` as JSON.
+    /// `Vec<ldm_model::CompletionAction>` as JSON.
     pub actions_json: String,
 }
 
@@ -196,7 +196,7 @@ pub struct Batch {
     pub id: i64,
     /// Item ids in order; the first is the first file.
     pub items: Vec<ItemId>,
-    /// The action as JSON (an `rdm_ipc` group action).
+    /// The action as JSON (an `ldm_ipc` group action).
     pub action_json: String,
 }
 
@@ -833,8 +833,8 @@ mod tests {
 
     #[test]
     fn facts_queues_lookup_and_edit() {
-        use rdm_core::alloc::SegSnap;
-        use rdm_core::journal::{Journal, JournalRecord, RecordState};
+        use ldm_core::alloc::SegSnap;
+        use ldm_core::journal::{Journal, JournalRecord, RecordState};
         let c = Catalog::open_in_memory().unwrap();
         let a = c.add_item(&new_item(1), "ka").unwrap();
         let b = c.add_item(&new_item(2), "kb").unwrap();
@@ -842,10 +842,10 @@ mod tests {
             key: "ka".into(),
             state: RecordState::Paused,
             sources: vec![],
-            part_path: "/tmp/x/f1.rdm-part".into(),
+            part_path: "/tmp/x/f1.ldm-part".into(),
             dest_path: "/tmp/x/f1".into(),
             resumable: true,
-            identity: rdm_core::proto::Identity {
+            identity: ldm_core::proto::Identity {
                 total: Some(100),
                 ..Default::default()
             },

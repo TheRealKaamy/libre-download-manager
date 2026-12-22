@@ -1,4 +1,4 @@
-//! `rdm-testsrv`: run the fault-injecting test server standalone.
+//! `ldm-testsrv`: run the fault-injecting test server standalone.
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
@@ -8,12 +8,12 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 
 use clap::Parser;
-use rdm_testsrv::{FtpOptions, TestServer};
+use ldm_testsrv::{FtpOptions, TestServer};
 
-/// Fault-injecting HTTP/HTTPS/FTP test server for rdm. Faults are selected per
+/// Fault-injecting HTTP/HTTPS/FTP test server for LDM. Faults are selected per
 /// request with query parameters (see faults.rs).
 #[derive(Debug, Parser)]
-#[command(name = "rdm-testsrv", version)]
+#[command(name = "ldm-testsrv", version)]
 struct Args {
     /// Address to bind.
     #[arg(long, default_value = "127.0.0.1")]

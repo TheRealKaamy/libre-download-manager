@@ -6,13 +6,13 @@ use std::cmp::Reverse;
 use std::time::Instant;
 
 use egui::{Ui, ViewportCommand};
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     ApiError, AppReq, BrowserReq, Event, Incoming, ItemId, ItemReq, NoticeLevel, ProgressView,
     QueueId, QueuePatch, QueueReq, Reply, Request, SettingsReq, WhenDone,
 };
-use rdm_model::actions::{when_done_of, with_when_done};
+use ldm_model::actions::{when_done_of, with_when_done};
 
-use super::{Action, Flow, RdmApp};
+use super::{Action, Flow, LdmApp};
 use crate::store::Holder;
 use crate::win::progress::{OnDone, ProgressWin};
 use crate::win::{Act, Complete, Countdown, Open, Shared, Win, failure_message};
@@ -36,7 +36,7 @@ pub(crate) enum From {
     Win(u64),
 }
 
-impl RdmApp {
+impl LdmApp {
     /// Send a request of the app's own.
     pub(crate) fn request(&mut self, req: impl Into<Request>) {
         self.send(From::App, req.into());
@@ -529,9 +529,9 @@ impl RdmApp {
     }
 }
 
-impl RdmApp {
+impl LdmApp {
     /// The answer to Help > Check for updates.
-    fn update_checked(&mut self, found: Option<rdm_ipc::api::UpdateView>) {
+    fn update_checked(&mut self, found: Option<ldm_ipc::api::UpdateView>) {
         match found {
             Some(view) => {
                 self.store.update = Some(view.clone());
@@ -539,7 +539,7 @@ impl RdmApp {
             }
             None => self.notify(
                 NoticeLevel::Info,
-                format!("rdm {} is the newest version", env!("CARGO_PKG_VERSION")),
+                format!("LDM {} is the newest version", env!("CARGO_PKG_VERSION")),
             ),
         }
     }

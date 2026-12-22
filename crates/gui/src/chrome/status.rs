@@ -2,16 +2,16 @@
 
 use egui::{Align, Layout, Pos2, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::NoticeLevel;
-use rdm_model::num;
+use ldm_ipc::api::NoticeLevel;
+use ldm_model::num;
 
-use crate::app::RdmApp;
+use crate::app::LdmApp;
 use crate::fmt;
 use crate::store::Shown;
 use crate::theme::{self, Palette};
 use crate::widgets::menu;
 
-impl RdmApp {
+impl LdmApp {
     pub(crate) fn status_bar(&mut self, ui: &mut Ui) {
         let pal = theme::palette(ui.ctx());
         egui::Panel::bottom("status")
@@ -51,7 +51,7 @@ impl RdmApp {
             .store
             .items
             .values()
-            .filter(|i| i.status == rdm_ipc::api::ItemStatus::Queued)
+            .filter(|i| i.status == ldm_ipc::api::ItemStatus::Queued)
             .count();
         (active, waiting, queued)
     }
@@ -107,7 +107,7 @@ impl RdmApp {
             ));
             crate::widgets::form::info(
                 ui,
-                "Your internet connection is down, so rdm paused the \
+                "Your internet connection is down, so LDM paused the \
                  downloads. They start again by themselves when the \
                  connection is back.",
             );
@@ -139,7 +139,7 @@ impl RdmApp {
             return;
         };
         ui.add_space(theme::SP2);
-        let text = format!("{}  rdm {} is out", icon::ARROW_CIRCLE_UP, u.version);
+        let text = format!("{}  LDM {} is out", icon::ARROW_CIRCLE_UP, u.version);
         let r = ui
             .add(egui::Label::new(small(text, pal.accent_a)).sense(Sense::click()))
             .on_hover_text("See what's new");

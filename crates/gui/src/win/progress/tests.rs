@@ -3,7 +3,7 @@ use super::*;
 fn pv(received: u64, speed: f64) -> ProgressView {
     ProgressView {
         id: ItemId(1),
-        phase: rdm_ipc::api::Phase::Downloading,
+        phase: ldm_ipc::api::Phase::Downloading,
         name: None,
         total: Some(10_000_000),
         received,

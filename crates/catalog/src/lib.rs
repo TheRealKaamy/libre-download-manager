@@ -1,7 +1,7 @@
 //! SQLite catalog: the engine's journal (downloads, sources, segments), and the
 //! download list, queues, categories, site rules and settings, with migrations.
 //!
-//! [`Catalog`] implements [`rdm_core::journal::Journal`]. The app reaches it through
+//! [`Catalog`] implements [`ldm_core::journal::Journal`]. The app reaches it through
 //! [`Db`], which runs it on a thread of its own.
 #![warn(missing_docs)]
 #![cfg_attr(
@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rdm_core::alloc::SegSnap;
-use rdm_core::journal::{Journal, JournalError, JournalRecord, RecordState, SourceRecord};
-use rdm_core::proto::{DigestAlgo, DigestOrigin, ETag, ExpectedDigest, Identity};
-use rdm_model::num;
+use ldm_core::alloc::SegSnap;
+use ldm_core::journal::{Journal, JournalError, JournalRecord, RecordState, SourceRecord};
+use ldm_core::proto::{DigestAlgo, DigestOrigin, ETag, ExpectedDigest, Identity};
+use ldm_model::num;
 use rusqlite::{Connection, OptionalExtension, params};
 
 mod db;
@@ -33,7 +33,7 @@ pub enum CatalogError {
     /// The database failed.
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    /// The file was made by a newer rdm, with a schema this build doesn't know.
+    /// The file was made by a newer LDM, with a schema this build doesn't know.
     #[error("catalog schema version {found} is newer than this build ({SCHEMA_VERSION})")]
     TooNew {
         /// The schema version found in the file.
@@ -406,7 +406,7 @@ mod tests {
                 final_url: Some("http://b/x".into()),
                 headers: vec![("Referer".into(), "http://a/".into())],
             }],
-            part_path: "/tmp/x.rdm-part".into(),
+            part_path: "/tmp/x.ldm-part".into(),
             dest_path: "/tmp/x".into(),
             resumable: true,
             identity: Identity {
@@ -471,8 +471,8 @@ mod tests {
 
     #[test]
     fn persists_across_reopen() {
-        let p = std::env::temp_dir().join(format!("rdm-catalog-test-{}.db", std::process::id()));
-        rdm_core::storage::remove_tree_within(&p, &std::env::temp_dir(), "rdm-catalog-test-")
+        let p = std::env::temp_dir().join(format!("ldm-catalog-test-{}.db", std::process::id()));
+        ldm_core::storage::remove_tree_within(&p, &std::env::temp_dir(), "ldm-catalog-test-")
             .unwrap();
         {
             let c = Catalog::open(&p).unwrap();
@@ -483,7 +483,7 @@ mod tests {
         drop(c);
         for suffix in ["", "-wal", "-shm"] {
             let f = PathBuf::from(format!("{}{suffix}", p.display()));
-            rdm_core::storage::remove_tree_within(&f, &std::env::temp_dir(), "rdm-catalog-test-")
+            ldm_core::storage::remove_tree_within(&f, &std::env::temp_dir(), "ldm-catalog-test-")
                 .unwrap();
         }
     }

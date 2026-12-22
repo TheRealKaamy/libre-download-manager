@@ -3,7 +3,7 @@ name: Release
 # Pushing a tag like v0.14.0 builds every package with `just dist` and puts
 # them, with their checksums and the signed update information, on a draft
 # release. Check the draft, then publish it by hand: only a published release
-# is offered to running copies of rdm. Started by hand, it only builds (the
+# is offered to running copies of LDM. Started by hand, it only builds (the
 # packages are kept with the run).
 #
 # Secrets: MINISIGN_KEY, the private half of packaging/update-key.pub (the
@@ -17,7 +17,7 @@ on:
 permissions:
   contents: write
   # Build attestations: anyone can check that a package was built here
-  # (`gh attestation verify <file> --repo TheRealKaamy/rdm`).
+  # (`gh attestation verify <file> --repo TheRealKaamy/libre-download-manager`).
   id-token: write
   attestations: write
 
@@ -54,10 +54,10 @@ jobs:
           MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
         run: |
           test -n "$MINISIGN_KEY" || { echo "MINISIGN_KEY is not set" >&2; exit 1; }
-          key="$RUNNER_TEMP/rdm-release.key"
+          key="$RUNNER_TEMP/ldm-release.key"
           printf '%s\n' "$MINISIGN_KEY" > "$key"
-          minisign -S -s "$key" -m dist/update.json -t "rdm $GITHUB_REF_NAME update information"
-          minisign -S -s "$key" -m dist/SHA256SUMS -t "rdm $GITHUB_REF_NAME checksums"
+          minisign -S -s "$key" -m dist/update.json -t "LDM $GITHUB_REF_NAME update information"
+          minisign -S -s "$key" -m dist/SHA256SUMS -t "LDM $GITHUB_REF_NAME checksums"
           minisign -V -p packaging/update-key.pub -m dist/update.json
           shred -u "$key"
       - uses: actions/attest-build-provenance@v2
@@ -83,6 +83,6 @@ jobs:
         run: |
           v="${GITHUB_REF_NAME#v}"
           awk -v h="## $v" '$0 == h {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" --draft --title "rdm $v" --notes-file notes.md \
+          gh release create "$GITHUB_REF_NAME" --draft --title "LDM $v" --notes-file notes.md \
             dist/*.tar.gz dist/*.zip dist/*.msi dist/SHA256SUMS dist/SHA256SUMS.minisig \
             dist/update.json dist/update.json.minisig

@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rdm_ipc::api::{DetailView, Event, ItemId, NoticeLevel, ProgressView};
-use rdm_sched::manager::{Done, ManagerEvent, Origin};
-use rdm_sched::queue::ItemOutcome;
+use ldm_ipc::api::{DetailView, Event, ItemId, NoticeLevel, ProgressView};
+use ldm_sched::manager::{Done, ManagerEvent, Origin};
+use ldm_sched::queue::ItemOutcome;
 use tokio::sync::broadcast;
 
 use crate::host::Host;

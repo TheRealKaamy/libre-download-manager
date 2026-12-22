@@ -1,5 +1,5 @@
 //! "When done" actions: after a queue finishes (a queue setting, kept for every
-//! run) or after one download completes (one time), quit rdm, or shut down, sleep
+//! run) or after one download completes (one time), quit LDM, or shut down, sleep
 //! or hibernate the computer.
 //!
 //! **One at a time**: at most one queue or download holds such
@@ -12,14 +12,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rdm_catalog::queues::ItemStatus as CatStatus;
+use ldm_catalog::queues::ItemStatus as CatStatus;
 use std::time::Duration;
 
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     CountdownView, ErrorCode, Event, GroupAction, ItemId, NoticeLevel, QueueId, WhenDone,
 };
-use rdm_model::actions::{when_done_of, with_when_done};
-use rdm_sched::actions::{ActionPlan, CompletionAction};
+use ldm_model::actions::{when_done_of, with_when_done};
+use ldm_sched::actions::{ActionPlan, CompletionAction};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
@@ -29,9 +29,9 @@ use crate::host::Host;
 /// Runs a batch's action on its first file (opens it or its folder, or runs a
 /// program).
 pub type GroupFn =
-    Arc<dyn Fn(&rdm_ipc::api::GroupAction, &Path) -> std::io::Result<()> + Send + Sync>;
+    Arc<dyn Fn(&ldm_ipc::api::GroupAction, &Path) -> std::io::Result<()> + Send + Sync>;
 
-/// Runs a power action for real (`rdm-platform`); tests pass a recorder.
+/// Runs a power action for real (`ldm-platform`); tests pass a recorder.
 pub type PowerFn = Arc<dyn Fn(WhenDone) -> std::io::Result<()> + Send + Sync>;
 
 /// Settings key: the download that holds a "when done" action, saved so it
@@ -74,7 +74,7 @@ fn without_exclusive(actions_json: &str) -> String {
 /// User-facing words for an action ("shut down the computer").
 pub fn describe(a: WhenDone) -> &'static str {
     match a {
-        WhenDone::Exit => "quit rdm",
+        WhenDone::Exit => "quit LDM",
         WhenDone::Sleep => "put the computer to sleep",
         WhenDone::Hibernate => "hibernate the computer",
         WhenDone::Shutdown | WhenDone::ForceShutdown => "shut down the computer",
@@ -151,7 +151,7 @@ impl Host {
         if a.is_some_and(WhenDone::is_power) && self.ctx.cfg.power.is_none() {
             return Err(err(
                 ErrorCode::Unsupported,
-                "this rdm runs without a desktop session, so it doesn't sleep or shut down \
+                "this LDM runs without a desktop session, so it doesn't sleep or shut down \
                  the computer",
             ));
         }
@@ -367,7 +367,7 @@ impl Host {
                 CompletionAction::RunProgram { program, args } => {
                     info!(program = %program.display(), "queue finished: running program");
                     let r = tokio::task::spawn_blocking(move || {
-                        rdm_sched::actions::run_program(&program, &args, None)
+                        ldm_sched::actions::run_program(&program, &args, None)
                             .map_err(|e| format!("Couldn't run {}: {e}", program.display()))
                     })
                     .await;
@@ -385,7 +385,7 @@ impl Host {
             self.ctx.notice(
                 NoticeLevel::Warning,
                 format!(
-                    "{queue_name} finished. rdm runs without a desktop session, so it \
+                    "{queue_name} finished. LDM runs without a desktop session, so it \
                      didn't {}.",
                     describe(a)
                 ),
@@ -404,7 +404,7 @@ impl Host {
         }
         let grace = self.ctx.cfg.countdown;
         let deadline_unix =
-            jiff::Timestamp::now().as_second() + rdm_model::num::u64_to_i64(grace.as_secs());
+            jiff::Timestamp::now().as_second() + ldm_model::num::u64_to_i64(grace.as_secs());
         let view = CountdownView {
             action: a,
             reason,
@@ -516,7 +516,7 @@ mod tests {
 
     #[test]
     fn power_wins_over_exit_and_programs_stay() {
-        let plan = rdm_sched::actions::plan(&[
+        let plan = ldm_sched::actions::plan(&[
             CompletionAction::ExitApp,
             CompletionAction::RunProgram {
                 program: "x".into(),
@@ -527,7 +527,7 @@ mod tests {
         let (a, rest) = from_plan(&plan);
         assert_eq!(a, Some(WhenDone::ForceShutdown));
         assert_eq!(rest.len(), 1);
-        let (a, _) = from_plan(&rdm_sched::actions::plan(&[CompletionAction::ExitApp]));
+        let (a, _) = from_plan(&ldm_sched::actions::plan(&[CompletionAction::ExitApp]));
         assert_eq!(a, Some(WhenDone::Exit));
     }
 }

@@ -49,14 +49,14 @@ class Key:
     def public_file(self):
         key_id = self.number[::-1].hex().upper()
         body = base64.b64encode(b"Ed" + self.number + self.public).decode()
-        return f"untrusted comment: minisign public key {key_id} (rdm tests only)\n{body}\n"
+        return f"untrusted comment: minisign public key {key_id} (LDM tests only)\n{body}\n"
 
     def signature_file(self, data, trusted, folder):
         digest = hashlib.blake2b(data, digest_size=64).digest()
         sig = self.sign_raw(digest, folder)
         whole = self.sign_raw(sig + trusted.encode(), folder)
         return (
-            "untrusted comment: signature from the rdm test key\n"
+            "untrusted comment: signature from the LDM test key\n"
             + base64.b64encode(b"ED" + self.number + sig).decode()
             + f"\ntrusted comment: {trusted}\n"
             + base64.b64encode(whole).decode()

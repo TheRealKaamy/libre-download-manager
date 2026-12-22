@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rdm_model::num;
+use ldm_model::num;
 use tracing::{debug, info, warn};
 
 use super::ramp::{CapUpdate, Ramp};

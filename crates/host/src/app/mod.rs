@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     ApiError, AppReq, DiagnosticsView, ErrorCode, Event, HostInfo, Reply, Snapshot,
 };
 use tokio::sync::{Notify, watch};
@@ -20,7 +20,7 @@ use crate::views;
 pub(crate) struct App {
     after: Mutex<after::After>,
     /// The newer version found last (see `updates.rs`).
-    pub(crate) update: Mutex<Option<rdm_ipc::api::UpdateView>>,
+    pub(crate) update: Mutex<Option<ldm_ipc::api::UpdateView>>,
     quit: Notify,
     /// A quit was asked for (kept, so a request before anyone waits counts).
     quit_asked: AtomicBool,
@@ -69,8 +69,8 @@ impl Host {
             }
             AppReq::ShowUi { .. } if !self.ctx.cfg.interactive => Err(ApiError::new(
                 ErrorCode::Unsupported,
-                "rdm already runs without a window (started by rdm-cli or with \
-                 --headless). Open rdm again once that one has closed.",
+                "LDM already runs without a window (started by ldm-cli or with \
+                 --headless). Open LDM again once that one has closed.",
             )),
             AppReq::ShowUi {
                 add_url,
@@ -96,7 +96,7 @@ impl Host {
     pub async fn info(&self) -> HostInfo {
         HostInfo {
             version: env!("CARGO_PKG_VERSION").into(),
-            protocol: rdm_ipc::PROTOCOL_VERSION,
+            protocol: ldm_ipc::PROTOCOL_VERSION,
             default_dir: self.ctx.default_dir().await.to_string_lossy().into_owned(),
             updates: self.ctx.cfg.updates.is_some(),
         }
@@ -160,8 +160,8 @@ impl Host {
 
     /// For the About page in Options: version, memory and folders.
     pub fn diagnostics(&self) -> DiagnosticsView {
-        use rdm_core::storage::io_gate;
-        let mem = rdm_platform::process::memory();
+        use ldm_core::storage::io_gate;
+        let mem = ldm_platform::process::memory();
         let path = |p: &Option<std::path::PathBuf>| p.as_ref().map(|p| p.display().to_string());
         DiagnosticsView {
             version: env!("CARGO_PKG_VERSION").into(),

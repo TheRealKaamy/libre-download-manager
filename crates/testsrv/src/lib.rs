@@ -6,7 +6,7 @@
 //!
 //! The server has its own hex, base64 and percent coding (`content::hex`,
 //! `content::base64`, `faults::percent_decode`) on purpose, apart from the
-//! ones in `rdm-core`: a bug in core's code must not show up on both sides of
+//! ones in `ldm-core`: a bug in core's code must not show up on both sides of
 //! a test, where it would cancel itself out.
 //!
 //! Code map: `http/` (listeners and routing in `mod.rs`, files in
@@ -15,8 +15,8 @@
 //! stalls, for both), `faults.rs`, `state.rs`, `content.rs`.
 //!
 //! ```no_run
-//! # async fn demo() -> Result<(), rdm_testsrv::Error> {
-//! use rdm_testsrv::{Faults, Script, TestServer};
+//! # async fn demo() -> Result<(), ldm_testsrv::Error> {
+//! use ldm_testsrv::{Faults, Script, TestServer};
 //! let srv = TestServer::builder().edges(2).tls(true).start().await?;
 //! let url = srv.url("/file/a.bin?size=8MiB&rate=1MB");
 //! srv.set_script("a.bin", Script::new().on_nth(3, Faults { drop_after: Some(100_000), ..Faults::default() }));

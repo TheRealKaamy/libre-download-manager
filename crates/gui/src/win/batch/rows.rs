@@ -2,7 +2,7 @@
 
 use egui::{RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{QueueId, QueueKind};
+use ldm_ipc::api::{QueueId, QueueKind};
 
 use super::list::{After, Batch, LIST_H, Size, Source, new_queue_name, pick_program};
 use crate::widgets::controls;
@@ -47,7 +47,7 @@ impl Batch {
                     );
                     form::info(
                         ui,
-                        "Uncheck the links you don't want. rdm downloads each one with your \
+                        "Uncheck the links you don't want. LDM downloads each one with your \
                          browser's login for that site, like the browser would.",
                     );
                 });
@@ -105,7 +105,7 @@ impl Batch {
             );
             form::info(
                 ui,
-                "Write * in the address where the number goes. rdm adds one download for \
+                "Write * in the address where the number goes. LDM adds one download for \
                  each number from the first to the last.\n\n\
                  Example: file.part*.rar from 1 to 3 gives file.part1.rar, file.part2.rar \
                  and file.part3.rar.\n\n\
@@ -249,7 +249,7 @@ impl Batch {
             .queues
             .iter()
             .filter(|q| q.kind == QueueKind::Download)
-            .map(|q| (q.id, rdm_model::queue_display_name(&q.name)))
+            .map(|q| (q.id, ldm_model::queue_display_name(&q.name)))
             .collect();
         let current = if self.new_queue.is_some() {
             "New queue".to_string()
@@ -315,7 +315,7 @@ impl Batch {
             });
             form::info(
                 ui,
-                "rdm does this one time, after all the files in this list are \
+                "LDM does this one time, after all the files in this list are \
                  downloaded.\n\n\"The first file\" is the top file in the list. For a split \
                  archive, that is part 1.",
             );
@@ -341,7 +341,7 @@ impl Batch {
             egui::Id::new("batch-args"),
             &mut self.args,
             "[File]",
-            "What rdm passes to the program. rdm puts the path of the first file where \
+            "What LDM passes to the program. LDM puts the path of the first file where \
              you write [File].\n\n\
              Example, to unpack with 7-Zip: x [File]\n\n\
              If a part has spaces in it, put it in quotes.",

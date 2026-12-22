@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
       - uses: Swatinem/rust-cache@v2
-      - run: cargo doc --no-deps --all-features -p rdm-core -p rdm-catalog -p rdm-sched -p rdm-ipc -p rdm-model
+      - run: cargo doc --no-deps --all-features -p ldm-core -p ldm-catalog -p ldm-sched -p ldm-ipc -p ldm-model
         env:
           RUSTDOCFLAGS: -D warnings
 

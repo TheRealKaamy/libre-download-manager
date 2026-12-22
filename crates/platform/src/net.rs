@@ -2,7 +2,7 @@
 //! or `/proc/net/ipv6_route` (works with `NetworkManager`, systemd-networkd, iwd and
 //! others; no D-Bus needed). Windows: a route to a public address in the routing
 //! table (`GetBestInterface`, nothing is sent). Other systems: unknown for now
-//! (`None`), so rdm never treats them as offline.
+//! (`None`), so LDM never treats them as offline.
 
 /// `Some(true)` when the system has a default route, `Some(false)` when it has
 /// none, `None` when this system can't tell.

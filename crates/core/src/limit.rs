@@ -16,7 +16,7 @@ const MIN_BURST: f64 = 64.0 * 1024.0;
 /// Bucket capacity in seconds of the rate.
 const BURST_SECS: f64 = 0.25;
 /// Rates below this are raised to it (a 0 B/s limit would never finish).
-pub use rdm_model::MIN_RATE;
+pub use ldm_model::MIN_RATE;
 
 #[derive(Debug, Default)]
 struct Inner {

@@ -1,4 +1,4 @@
-//! The shared vocabulary of rdm: the types and helpers that more than one crate
+//! The shared vocabulary of LDM: the types and helpers that more than one crate
 //! needs, defined once. It depends only on serde, so every crate can use it,
 //! the engine included. Queue schedules need jiff and sit behind the
 //! `schedule` feature; the user's settings need `serde_json` and sit behind the

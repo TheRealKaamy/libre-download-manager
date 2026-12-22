@@ -1,5 +1,5 @@
 [package]
-name = "rdm-core"
+name = "ldm-core"
 description = "Download engine: probe, segment allocator, workers, writer, journal, limiter, transports"
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-rdm-model.workspace = true
+ldm-model.workspace = true
 bytes.workspace = true
 fs4.workspace = true
 http.workspace = true
@@ -31,15 +31,15 @@ url.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }
 
 [features]
-# Test-only knobs (like a slow disk). Only rdm-core's own tests turn
+# Test-only knobs (like a slow disk). Only ldm-core's own tests turn
 # it on (the dev-dependency on itself below); release builds never have it.
 test-hooks = []
 
 [dev-dependencies]
 proptest.workspace = true
-rdm-testsrv.workspace = true
-rdm-testkit.workspace = true
-rdm-core = { path = ".", features = ["test-hooks"] }
+ldm-testsrv.workspace = true
+ldm-testkit.workspace = true
+ldm-core = { path = ".", features = ["test-hooks"] }
 
 [lints]
 workspace = true

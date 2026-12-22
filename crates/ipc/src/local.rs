@@ -1,7 +1,7 @@
 //! The client side of the local socket: where a host for a state folder
-//! listens, one blocking request/reply round trip (a second `rdm` launch,
-//! `rdm-nmh`), and [`Conn`], an async connection that also receives events
-//! (`rdm-cli`). The host's server is in `rdm-host`.
+//! listens, one blocking request/reply round trip (a second `libre-download-manager` launch,
+//! `ldm-nmh`), and [`Conn`], an async connection that also receives events
+//! (`ldm-cli`). The host's server is in `ldm-host`.
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -29,7 +29,7 @@ fn tag(state_dir: &Path) -> String {
 
 /// Where the socket lives (a path on Unix, a pipe name on Windows).
 pub fn socket_path(state_dir: &Path) -> PathBuf {
-    let file = format!("rdm-{}.sock", tag(state_dir));
+    let file = format!("ldm-{}.sock", tag(state_dir));
     if cfg!(windows) {
         return PathBuf::from(file);
     }
@@ -139,7 +139,7 @@ pub enum ConnError {
     #[error(transparent)]
     Api(#[from] ApiError),
     /// The host closed the connection (it quit or crashed).
-    #[error("rdm closed the connection")]
+    #[error("LDM closed the connection")]
     Closed,
     /// The socket failed.
     #[error(transparent)]

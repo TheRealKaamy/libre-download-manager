@@ -2,7 +2,7 @@
 
 use egui::{Key, RichText, Ui};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{ItemId, SettingsPatch};
+use ldm_ipc::api::{ItemId, SettingsPatch};
 
 use super::frame::{folder_of, footer, heading, pressed, size};
 use super::{Act, Shared, Spec, Window, close_requested};

@@ -2,8 +2,8 @@
 
 use egui::{RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{DetailView, ItemView, ProgressView};
-use rdm_model::num;
+use ldm_ipc::api::{DetailView, ItemView, ProgressView};
+use ldm_model::num;
 
 use super::{OnDone, UNITS};
 use crate::list::{galley, status_text, type_icon};
@@ -243,10 +243,10 @@ pub(super) fn speed_limit_page(
 pub(super) fn when_done(
     ui: &mut Ui,
     on_done: &mut OnDone,
-    power: Option<rdm_ipc::api::WhenDone>,
+    power: Option<ldm_ipc::api::WhenDone>,
     finished: bool,
     tip: &str,
-) -> Option<Option<rdm_ipc::api::WhenDone>> {
+) -> Option<Option<ldm_ipc::api::WhenDone>> {
     let mut picked = None;
     ui.columns(2, |cols| {
         let ui = &mut cols[0];

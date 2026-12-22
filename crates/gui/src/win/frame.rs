@@ -64,7 +64,7 @@ impl Spec {
 
 /// The OS window of the window with this key.
 pub(crate) fn viewport_id(key: impl std::hash::Hash + std::fmt::Debug) -> ViewportId {
-    ViewportId::from_hash_of(("rdm-dialog", key))
+    ViewportId::from_hash_of(("ldm-dialog", key))
 }
 
 /// Window sizes (logical px). Heights are first guesses: fixed-size windows take
@@ -91,7 +91,7 @@ pub(crate) struct Frames {
     /// Window size of the window last drawn inline.
     pub inline_size: Option<Vec2>,
     /// Draw a title bar inside every window (debugging on compositors without
-    /// server-side decorations, like Hyprland): `RDM_TITLEBAR` / `--titlebar`.
+    /// server-side decorations, like Hyprland): `LDM_TITLEBAR` / `--titlebar`.
     pub titlebar: Option<TitleStyle>,
 }
 
@@ -101,7 +101,7 @@ impl Frames {
             mode: WindowMode::Native,
             heights: HashMap::new(),
             inline_size: None,
-            titlebar: std::env::var("RDM_TITLEBAR")
+            titlebar: std::env::var("LDM_TITLEBAR")
                 .ok()
                 .as_deref()
                 .and_then(TitleStyle::from_key),
@@ -168,7 +168,7 @@ impl Frames {
         let fit = !spec.resizable;
         let builder = egui::ViewportBuilder::default()
             .with_title(spec.title.clone())
-            .with_app_id("rdm")
+            .with_app_id("libre-download-manager")
             .with_inner_size(size)
             .with_min_inner_size(if fit { size } else { spec.size });
         // Fixed-size windows pin min = max = size (that is also what makes tiling
@@ -268,7 +268,7 @@ pub(crate) fn close_requested(ui: &Ui) -> bool {
 }
 
 /// The folder a download is (or will be) saved in.
-pub(crate) fn folder_of(it: &rdm_ipc::api::ItemView) -> String {
+pub(crate) fn folder_of(it: &ldm_ipc::api::ItemView) -> String {
     it.path
         .as_deref()
         .and_then(|p| std::path::Path::new(p).parent())

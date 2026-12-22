@@ -1,4 +1,4 @@
-//! Windows builds: embed the app icon and version info in rdm.exe with MinGW's
+//! Windows builds: embed the app icon and version info in libre-download-manager.exe with MinGW's
 //! `windres` (no extra crate). Skipped, with a warning, when it isn't installed or
 //! the target isn't windows-gnu.
 
@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    println!("cargo:rerun-if-changed=../../packaging/icons/rdm.ico");
+    println!("cargo:rerun-if-changed=../../packaging/icons/ldm.ico");
     println!("cargo:rerun-if-env-changed=WINDRES");
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
@@ -14,7 +14,9 @@ fn main() {
         return;
     }
     if env != "gnu" {
-        println!("cargo:warning=rdm.exe gets no icon: only the windows-gnu target embeds it");
+        println!(
+            "cargo:warning=libre-download-manager.exe gets no icon: only the windows-gnu target embeds it"
+        );
         return;
     }
     let Ok(out) = std::env::var("OUT_DIR").map(PathBuf::from) else {
@@ -23,7 +25,7 @@ fn main() {
     let Ok(dir) = std::env::var("CARGO_MANIFEST_DIR").map(PathBuf::from) else {
         return;
     };
-    let ico = dir.join("../../packaging/icons/rdm.ico");
+    let ico = dir.join("../../packaging/icons/ldm.ico");
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     let mut nums: Vec<u32> = version
         .split(['.', '-'])
@@ -48,11 +50,11 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "FileDescription", "rdm download manager"
-      VALUE "ProductName", "rdm"
+      VALUE "FileDescription", "Libre Download Manager"
+      VALUE "ProductName", "Libre Download Manager"
       VALUE "FileVersion", "{version}"
       VALUE "ProductVersion", "{version}"
-      VALUE "OriginalFilename", "rdm.exe"
+      VALUE "OriginalFilename", "libre-download-manager.exe"
       VALUE "LegalCopyright", "MIT license"
     END
   END
@@ -64,8 +66,8 @@ END
 "#,
         ico = ico.display().to_string().replace('\\', "/"),
     );
-    let rc_path = out.join("rdm.rc");
-    let obj = out.join("rdm-res.o");
+    let rc_path = out.join("ldm.rc");
+    let obj = out.join("ldm-res.o");
     if std::fs::write(&rc_path, rc).is_err() {
         return;
     }
@@ -86,6 +88,8 @@ END
     if ok {
         println!("cargo:rustc-link-arg-bins={}", obj.display());
     } else {
-        println!("cargo:warning=rdm.exe gets no icon: `{windres}` failed or is missing");
+        println!(
+            "cargo:warning=libre-download-manager.exe gets no icon: `{windres}` failed or is missing"
+        );
     }
 }

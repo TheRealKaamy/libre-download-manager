@@ -17,7 +17,7 @@ pub const QUOTA_WINDOW_KEY: &str = "quota_window";
 /// The quota itself is a user setting. [`MAX_WINDOW_SECS`] is also how long
 /// usage is remembered while no quota is set, so a quota turned on later
 /// counts recent use.
-pub use rdm_model::settings::{MAX_WINDOW_SECS, Quota};
+pub use ldm_model::settings::{MAX_WINDOW_SECS, Quota};
 
 /// How long usage is kept: the limit's window, or the longest possible one.
 fn retention(q: Option<&Quota>) -> i64 {

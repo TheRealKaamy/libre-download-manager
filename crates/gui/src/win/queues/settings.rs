@@ -1,9 +1,9 @@
 //! The Settings page of a queue: name, how many at once, retries, when done.
 
 use egui::Ui;
-use rdm_ipc::api::{QueueKind, QueuePatch, QueueReq, QueueView};
-use rdm_model::actions::when_done_of;
-use rdm_model::queue_display_name;
+use ldm_ipc::api::{QueueKind, QueuePatch, QueueReq, QueueView};
+use ldm_model::actions::when_done_of;
+use ldm_model::queue_display_name;
 
 use super::when_done_tip;
 use crate::app::Action;
@@ -136,8 +136,8 @@ fn queue_fields(builtin: bool) -> Vec<Field<QueueForm>> {
             "failed tries",
         )
         .info(
-            "rdm stops trying a file after it fails this many times. If this is \
-             off, rdm keeps trying: the file moves to the end of the queue and is \
+            "LDM stops trying a file after it fails this many times. If this is \
+             off, LDM keeps trying: the file moves to the end of the queue and is \
              tried again later.",
         ),
         F::space(theme::SP2),

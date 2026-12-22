@@ -3,11 +3,11 @@
 use std::io::Write;
 use std::time::Duration;
 
-use rdm_ipc::api::{Phase, ProgressView, Span};
-use rdm_model::num;
+use ldm_ipc::api::{Phase, ProgressView, Span};
+use ldm_model::num;
 
 /// `println!` that ends the process quietly when stdout is closed
-/// (`rdm-cli ... | head`) instead of panicking.
+/// (`ldm-cli ... | head`) instead of panicking.
 macro_rules! out {
     ($($t:tt)*) => {{
         use std::io::Write as _;

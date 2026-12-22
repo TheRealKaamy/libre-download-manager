@@ -8,14 +8,14 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-rdm-model.workspace = true
+ldm-model.workspace = true
 anyhow.workspace = true
 png.workspace = true
-rdm-core.workspace = true
+ldm-core.workspace = true
 # The harnesses reach the app over its socket (start, wait, quit).
-rdm-ipc = { workspace = true, features = ["client"] }
-rdm-platform.workspace = true
-rdm-testsrv.workspace = true
+ldm-ipc = { workspace = true, features = ["client"] }
+ldm-platform.workspace = true
+ldm-testsrv.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true

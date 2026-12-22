@@ -12,7 +12,7 @@ use std::sync::Arc;
 /// What the user picked in the tray.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCmd {
-    /// Left click or "Open rdm".
+    /// Left click or "Open LDM".
     Open,
     AddUrl,
     AddMany,
@@ -132,11 +132,11 @@ mod linux {
 
     impl ksni::Tray for Sni {
         fn id(&self) -> String {
-            "rdm".into()
+            "libre-download-manager".into()
         }
 
         fn title(&self) -> String {
-            "rdm".into()
+            "Libre Download Manager".into()
         }
 
         fn icon_pixmap(&self) -> Vec<Icon> {
@@ -158,7 +158,7 @@ mod linux {
                 n => format!("{n} downloads running"),
             };
             ToolTip {
-                title: "rdm".into(),
+                title: "Libre Download Manager".into(),
                 description,
                 ..Default::default()
             }
@@ -170,7 +170,7 @@ mod linux {
 
         fn menu(&self) -> Vec<MenuItem<Self>> {
             vec![
-                item("Open rdm", TrayCmd::Open),
+                item("Open LDM", TrayCmd::Open),
                 item("Add URL...", TrayCmd::AddUrl),
                 item("Add many downloads...", TrayCmd::AddMany),
                 MenuItem::Separator,

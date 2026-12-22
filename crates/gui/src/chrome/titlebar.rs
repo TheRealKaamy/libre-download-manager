@@ -1,15 +1,15 @@
-//! A title bar drawn by rdm (in renders, and when the system draws none).
+//! A title bar drawn by LDM (in renders, and when the system draws none).
 
 use egui::{Color32, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 
-use crate::app::RdmApp;
+use crate::app::LdmApp;
 use crate::list::galley;
 use crate::theme;
 
 /// A title bar drawn inside the window, for checking titles and layouts on
-/// compositors that draw none (Hyprland). Debug aid: `RDM_TITLEBAR=windows|gnome|macos`
-/// or `rdm --titlebar=...`. Drag moves the window; the buttons work.
+/// compositors that draw none (Hyprland). Debug aid: `LDM_TITLEBAR=windows|gnome|macos`
+/// or `libre-download-manager --titlebar=...`. Drag moves the window; the buttons work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TitleStyle {
     Windows,
@@ -198,7 +198,7 @@ fn mac_bar(
     }
 }
 
-impl RdmApp {
+impl LdmApp {
     /// The debug title bar as a top panel of the current viewport.
     pub(crate) fn fake_title_panel(&self, ui: &mut Ui, id: &str, title: &str) {
         fake_title_panel(self.frames.titlebar, ui, id, title);

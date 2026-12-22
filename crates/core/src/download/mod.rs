@@ -142,7 +142,7 @@ impl Default for Policy {
             restart_if_changed: false,
             trust_sample: false,
             overwrite: false,
-            user_agent: concat!("rdm/", env!("CARGO_PKG_VERSION")).to_string(),
+            user_agent: concat!("LDM/", env!("CARGO_PKG_VERSION")).to_string(),
             buffer_size: 1 << 20,
             checksum_files: false,
             limiter: Limiter::default(),

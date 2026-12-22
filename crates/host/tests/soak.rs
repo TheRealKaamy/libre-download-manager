@@ -1,7 +1,7 @@
 //! Soak test: the whole host (catalog on disk, manager, queues of work) against
 //! testsrv with faults switched on, for minutes. Loopback only. Run with
-//! `just soak [SECS]`; `RDM_SOAK_DIR` picks the disk (default: the temp folder),
-//! `RDM_SOAK_SEED` repeats a run.
+//! `just soak [SECS]`; `LDM_SOAK_DIR` picks the disk (default: the temp folder),
+//! `LDM_SOAK_SEED` repeats a run.
 //!
 //! What it does, all the time: keeps several downloads going (random sizes, rates,
 //! latency, connection caps; dropped and stalled responses; failing first
@@ -19,15 +19,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rdm_catalog::Catalog;
-use rdm_core::download::Policy;
-use rdm_core::storage::remove_tree_within;
-use rdm_host::{Host, HostConfig};
-use rdm_ipc::api::{
+use ldm_catalog::Catalog;
+use ldm_core::download::Policy;
+use ldm_core::storage::remove_tree_within;
+use ldm_host::{Host, HostConfig};
+use ldm_ipc::api::{
     AddOutcome, AddRequest, Event, GlobalLimit, ItemId, ItemStatus, Reply, Request,
 };
-use rdm_ipc::api::{AppReq, ItemReq, SettingsPatch, SettingsReq};
-use rdm_testsrv::{Faults, Script, TestServer, content};
+use ldm_ipc::api::{AppReq, ItemReq, SettingsPatch, SettingsReq};
+use ldm_testsrv::{Faults, Script, TestServer, content};
 use sha2::{Digest, Sha256};
 
 /// Small, fast, good-enough randomness (xorshift64*), seeded per run.
@@ -87,7 +87,7 @@ fn part_files(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.to_string_lossy().ends_with(".rdm-part"))
+                .filter(|p| p.to_string_lossy().ends_with(".ldm-part"))
                 .collect()
         })
         .unwrap_or_default()
@@ -140,11 +140,11 @@ fn faults_for(rng: &mut Rng, name: &str, srv: &TestServer) -> String {
     reason = "one long scenario that reads top to bottom"
 )]
 async fn soak() {
-    let secs: u64 = std::env::var("RDM_SOAK_SECS")
+    let secs: u64 = std::env::var("LDM_SOAK_SECS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(120);
-    let seed: u64 = std::env::var("RDM_SOAK_SEED")
+    let seed: u64 = std::env::var("LDM_SOAK_SEED")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| {
@@ -153,12 +153,12 @@ async fn soak() {
                 .map_or(1, |d| d.as_secs() ^ u64::from(d.subsec_nanos()))
                 | 1
         });
-    let base = std::env::var("RDM_SOAK_DIR").map_or_else(|_| std::env::temp_dir(), PathBuf::from);
-    let dir = base.join(format!("rdm-soak-{}", std::process::id()));
-    remove_tree_within(&dir, &base, "rdm-soak-").unwrap();
+    let base = std::env::var("LDM_SOAK_DIR").map_or_else(|_| std::env::temp_dir(), PathBuf::from);
+    let dir = base.join(format!("ldm-soak-{}", std::process::id()));
+    remove_tree_within(&dir, &base, "ldm-soak-").unwrap();
     std::fs::create_dir_all(&dir).unwrap();
     println!(
-        "soak: {secs} s, seed {seed}, folder {} (RDM_SOAK_SEED={seed} repeats it)",
+        "soak: {secs} s, seed {seed}, folder {} (LDM_SOAK_SEED={seed} repeats it)",
         dir.display()
     );
 
@@ -458,7 +458,7 @@ async fn soak() {
         failures.push("nothing finished".into());
     }
     if failures.is_empty() {
-        remove_tree_within(&dir, &base, "rdm-soak-").unwrap();
+        remove_tree_within(&dir, &base, "ldm-soak-").unwrap();
     } else {
         println!("soak: kept {} for a look", dir.display());
     }

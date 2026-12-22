@@ -1,5 +1,5 @@
 [package]
-name = "rdm-ipc"
+name = "ldm-ipc"
 description = "Versioned JSON-RPC 2.0 protocol types and local-socket client/server"
 version.workspace = true
 edition.workspace = true
@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rdm-model = { workspace = true, features = ["schedule", "settings"] }
+ldm-model = { workspace = true, features = ["schedule", "settings"] }
 interprocess = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
@@ -19,6 +19,6 @@ thiserror.workspace = true
 tokio = { workspace = true, optional = true }
 
 [features]
-# The local-socket client (`local`): blocking for a second launch and rdm-nmh,
-# async with events for rdm-cli.
+# The local-socket client (`local`): blocking for a second launch and ldm-nmh,
+# async with events for ldm-cli.
 client = ["dep:interprocess", "dep:tokio"]

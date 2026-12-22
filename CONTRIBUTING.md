@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for wanting to help. This page explains how to build rdm, how to test
+Thanks for wanting to help. This page explains how to build LDM, how to test
 it, and the few rules we keep.
 
 ## Setup
@@ -19,9 +19,9 @@ You need:
 
 ```sh
 just build              # release binaries
-just run                # start rdm from this folder
+just run                # start LDM from this folder
 just test               # all tests
-just t rdm-core download   # tests of one crate, with a filter
+just t ldm-core download   # tests of one crate, with a filter
 just lint               # clippy, warnings are errors
 just docs               # API docs of the libraries, broken links are errors
 just fmt                # format the code
@@ -43,7 +43,7 @@ builds are slow and can make a desktop lag, so please use the recipes.
 
 ## Rules
 
-**Tests never use the internet.** Every test talks to `rdm-testsrv`, a local
+**Tests never use the internet.** Every test talks to `ldm-testsrv`, a local
 server that can fake slow links, dropped connections, broken servers, expired
 links, changed files and more. If you need a new kind of bad server, add it to
 testsrv. `just srv` runs it on its own, so you can try things by hand:
@@ -57,9 +57,9 @@ just get 'http://127.0.0.1:8080/file/x.bin?size=64MiB&rate=1MB'
 `--allow-large`.
 
 **Delete files only through the safe helpers.** In code, use
-`rdm_core::storage::remove_owned_file` (rdm's own temp files) or
+`ldm_core::storage::remove_owned_file` (LDM's own temp files) or
 `remove_tree_within` (tests and tools). Never call `remove_file` or
-`remove_dir_all` directly. rdm must never delete a file it didn't make.
+`remove_dir_all` directly. LDM must never delete a file it didn't make.
 
 **Engine changes need tests against testsrv.** Changes to the allocator also
 need property tests for the rules it must always keep. If you touch how data

@@ -1,15 +1,15 @@
-//! `rdm-cli get`: add one download to the app, start it, and follow it until
+//! `ldm-cli get`: add one download to the app, start it, and follow it until
 //! it is done, failed or paused.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     AddOutcome, AddRequest, DuplicateChoice, Event, ItemId, ItemReq, ItemStatus, ItemView,
     ItemsView, Reply,
 };
-use rdm_ipc::local::Conn;
+use ldm_ipc::local::Conn;
 use std::io::IsTerminal;
 
 use crate::show::{Ticker, human, out};
@@ -84,7 +84,7 @@ async fn add(conn: &mut Conn, req: AddRequest, overwrite: bool) -> anyhow::Resul
             existing,
             path_exists,
         }) => (existing, path_exists),
-        other => bail!("unexpected answer from rdm: {other:?}"),
+        other => bail!("unexpected answer from LDM: {other:?}"),
     };
     let unfinished = match existing {
         Some(id) => items(conn, vec![id])
@@ -110,7 +110,7 @@ async fn add(conn: &mut Conn, req: AddRequest, overwrite: bool) -> anyhow::Resul
     };
     match conn.call(ItemReq::Add(again)).await? {
         Reply::Added(AddOutcome::Added(id) | AddOutcome::Existing(id)) => Ok(id),
-        other => bail!("unexpected answer from rdm: {other:?}"),
+        other => bail!("unexpected answer from LDM: {other:?}"),
     }
 }
 
@@ -119,7 +119,7 @@ async fn add(conn: &mut Conn, req: AddRequest, overwrite: bool) -> anyhow::Resul
 pub async fn items(conn: &mut Conn, ids: Vec<ItemId>) -> anyhow::Result<ItemsView> {
     match conn.call(ItemReq::Get { ids }).await? {
         Reply::Items(v) => Ok(v),
-        other => bail!("unexpected answer from rdm: {other:?}"),
+        other => bail!("unexpected answer from LDM: {other:?}"),
     }
 }
 
@@ -131,7 +131,7 @@ async fn one(conn: &mut Conn, id: ItemId) -> anyhow::Result<(u64, ItemView, bool
         .items
         .into_iter()
         .next()
-        .context("the download is not in rdm's list")?;
+        .context("the download is not in LDM's list")?;
     Ok((v.seq, it, stopped))
 }
 
@@ -182,7 +182,7 @@ async fn follow(conn: &mut Conn, id: ItemId, show: bool, quiet: bool) -> anyhow:
             ExitCode::from(EXIT_PAUSED)
         }
         End::Gone => {
-            eprintln!("rdm stopped; run the same command again to resume");
+            eprintln!("LDM stopped; run the same command again to resume");
             ExitCode::from(EXIT_PAUSED)
         }
     })
@@ -237,7 +237,7 @@ async fn watch(conn: &mut Conn, id: ItemId, ticker: &mut Ticker) -> anyhow::Resu
                 None
             }
             Event::ItemChanged(v) if v.id == id => Some(v),
-            Event::ItemRemoved(x) if x == id => bail!("the download was removed in rdm"),
+            Event::ItemRemoved(x) if x == id => bail!("the download was removed in LDM"),
             Event::Quitting => return Ok(End::Gone),
             Event::Resync => {
                 let (seq, it, no_run) = one(conn, id).await?;

@@ -1,5 +1,5 @@
 [package]
-name = "rdm-testsrv"
+name = "ldm-testsrv"
 description = "Fault-injecting HTTP/HTTPS/FTP test server"
 version.workspace = true
 edition.workspace = true
@@ -14,11 +14,11 @@ workspace = true
 path = "src/lib.rs"
 
 [[bin]]
-name = "rdm-testsrv"
+name = "ldm-testsrv"
 path = "src/main.rs"
 
 [dependencies]
-rdm-model.workspace = true
+ldm-model.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 http.workspace = true

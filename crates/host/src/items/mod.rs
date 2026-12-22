@@ -10,18 +10,18 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rdm_catalog::Catalog;
-use rdm_catalog::queues::{ItemEdit, ItemStatus as CatStatus};
-use rdm_catalog::rules::{Actions, Context};
-use rdm_core::download::Policy;
-use rdm_core::journal::{Journal, RecordState};
-use rdm_ipc::api::{
+use ldm_catalog::Catalog;
+use ldm_catalog::queues::{ItemEdit, ItemStatus as CatStatus};
+use ldm_catalog::rules::{Actions, Context};
+use ldm_core::download::Policy;
+use ldm_core::journal::{Journal, RecordState};
+use ldm_ipc::api::{
     ChecksumSource, DetailView, ErrorCode, Event, ItemId, ItemPatch, ItemReq, ProbeView,
     ProgressView, Reply,
 };
-use rdm_sched::manager::Origin;
-use rdm_sched::queue::QueueKind as SchedKind;
-use rdm_sched::service::SessionCmd;
+use ldm_sched::manager::Origin;
+use ldm_sched::queue::QueueKind as SchedKind;
+use ldm_sched::service::SessionCmd;
 use tokio::sync::Notify;
 use tracing::warn;
 
@@ -138,7 +138,7 @@ impl Host {
 
     async fn probe(&self, url: &str, headers: Vec<(String, String)>) -> ApiResult<ProbeView> {
         let url = parse_url(url)?;
-        let p = rdm_core::download::probe(&url, &headers, &self.ctx.policy().await)
+        let p = ldm_core::download::probe(&url, &headers, &self.ctx.policy().await)
             .await
             .map_err(|e| err(ErrorCode::Network, e.to_string()))?;
         let rules = self
@@ -157,12 +157,12 @@ impl Host {
             content_type: p.content_type,
             category: rules.category,
             checksum_source: p.digest.as_ref().map(|d| match d.origin {
-                rdm_core::proto::DigestOrigin::Sidecar => ChecksumSource::ChecksumFile,
+                ldm_core::proto::DigestOrigin::Sidecar => ChecksumSource::ChecksumFile,
                 _ => ChecksumSource::Server,
             }),
             checksum: p
                 .digest
-                .map(|d| rdm_core::proto::stored_checksum(d.algo, &d.value)),
+                .map(|d| ldm_core::proto::stored_checksum(d.algo, &d.value)),
         })
     }
 
@@ -278,7 +278,7 @@ impl Host {
         self.ctx.item(id).await?;
         let limit = limit
             .filter(|l| *l > 0)
-            .map(|l| l.max(rdm_core::limit::MIN_RATE));
+            .map(|l| l.max(ldm_core::limit::MIN_RATE));
         self.ctx
             .call(move |c| c.set_item_speed_limit(id, limit))
             .await?;
@@ -333,7 +333,7 @@ fn with_referer(headers: &[(String, String)], referer: &str) -> Vec<(String, Str
 }
 
 fn remove_part(path: &std::path::Path) {
-    match rdm_core::storage::remove_owned_file(path) {
+    match ldm_core::storage::remove_owned_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => warn!(path = %path.display(), %e, "could not remove the temporary file"),

@@ -6,9 +6,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use rdm_ipc::PROTOCOL_VERSION;
-use rdm_ipc::api::{AppReq, Reply};
-use rdm_ipc::local::{Conn, ConnError};
+use ldm_ipc::PROTOCOL_VERSION;
+use ldm_ipc::api::{AppReq, Reply};
+use ldm_ipc::local::{Conn, ConnError};
 
 /// How long it may take to reach an app: one that is quitting to go away,
 /// and a freshly started one to listen.
@@ -59,12 +59,12 @@ async fn hello(mut conn: Conn) -> anyhow::Result<Conn> {
         })
         .await?;
     let Reply::Hello(info) = reply else {
-        bail!("unexpected answer from rdm: {reply:?}");
+        bail!("unexpected answer from LDM: {reply:?}");
     };
     if info.protocol != PROTOCOL_VERSION {
         bail!(
-            "the running rdm ({}) speaks protocol {}, this rdm-cli speaks {}; \
-             quit rdm and try again",
+            "the running LDM ({}) speaks protocol {}, this ldm-cli speaks {}; \
+             quit LDM and try again",
             info.version,
             info.protocol,
             PROTOCOL_VERSION
@@ -75,20 +75,20 @@ async fn hello(mut conn: Conn) -> anyhow::Result<Conn> {
 
 /// The app's program, next to this one.
 fn app_path() -> anyhow::Result<PathBuf> {
-    let me = std::env::current_exe().context("finding rdm-cli's own path")?;
+    let me = std::env::current_exe().context("finding ldm-cli's own path")?;
     let app = me
-        .with_file_name("rdm")
+        .with_file_name("libre-download-manager")
         .with_extension(std::env::consts::EXE_EXTENSION);
     if !app.is_file() {
         bail!(
-            "rdm isn't running, and rdm-cli can't start it: {} is missing",
+            "LDM isn't running, and ldm-cli can't start it: {} is missing",
             app.display()
         );
     }
     Ok(app)
 }
 
-/// Start `rdm --exit-when-idle` for `state_dir` and wait until it listens.
+/// Start `libre-download-manager --exit-when-idle` for `state_dir` and wait until it listens.
 async fn start_and_connect(state_dir: &Path, deadline: Instant) -> anyhow::Result<Conn> {
     let mut child = start(state_dir)?;
     let mut started = Instant::now();
@@ -96,7 +96,7 @@ async fn start_and_connect(state_dir: &Path, deadline: Instant) -> anyhow::Resul
         match Conn::connect(state_dir).await {
             Ok(c) => return Ok(c),
             Err(e) if Instant::now() >= deadline => {
-                return Err(e).context("rdm was started but doesn't answer");
+                return Err(e).context("LDM was started but doesn't answer");
             }
             Err(_) => {}
         }
@@ -105,11 +105,11 @@ async fn start_and_connect(state_dir: &Path, deadline: Instant) -> anyhow::Resul
         {
             if !status.success() {
                 bail!(
-                    "rdm stopped right after starting ({status}); see rdm.log in {}",
+                    "LDM stopped right after starting ({status}); see ldm.log in {}",
                     state_dir.display()
                 );
             }
-            // It found another rdm holding the folder and left. That one
+            // It found another LDM holding the folder and left. That one
             // answers soon, or it was quitting: then nobody will, and a new
             // one must try once the folder is free.
             child = start(state_dir)?;
@@ -119,7 +119,7 @@ async fn start_and_connect(state_dir: &Path, deadline: Instant) -> anyhow::Resul
     }
 }
 
-/// `rdm --exit-when-idle` for `state_dir`, in the background.
+/// `libre-download-manager --exit-when-idle` for `state_dir`, in the background.
 fn start(state_dir: &Path) -> anyhow::Result<std::process::Child> {
     let mut cmd = Command::new(app_path()?);
     cmd.arg("--exit-when-idle")
@@ -129,7 +129,7 @@ fn start(state_dir: &Path) -> anyhow::Result<std::process::Child> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     detach(&mut cmd);
-    cmd.spawn().context("starting rdm")
+    cmd.spawn().context("starting LDM")
 }
 
 /// The app keeps running after this program ends, and Ctrl-C in the terminal

@@ -1,7 +1,7 @@
 //! "Already downloaded": the address is in the list, or the file is on disk.
 
 use egui::{Key, Ui};
-use rdm_ipc::api::{AddRequest, ApiError, DuplicateChoice, ItemId, ItemReq, Reply, Request};
+use ldm_ipc::api::{AddRequest, ApiError, DuplicateChoice, ItemId, ItemReq, Reply, Request};
 
 use super::frame::{footer, heading, muted, pressed, size};
 use super::{Act, Shared, Spec, Window, add_answer, close_requested};

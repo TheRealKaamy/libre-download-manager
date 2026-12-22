@@ -1,6 +1,6 @@
 [package]
-name = "rdm-testkit"
-description = "Shared helpers for rdm's tests: temp folders, timeouts, engine runs"
+name = "ldm-testkit"
+description = "Shared helpers for LDM's tests: temp folders, timeouts, engine runs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rdm-core.workspace = true
+ldm-core.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 url.workspace = true

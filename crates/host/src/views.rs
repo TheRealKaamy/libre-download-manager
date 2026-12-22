@@ -2,10 +2,10 @@
 
 use std::path::Path;
 
-use rdm_catalog::queues::{Category, Item, ItemFacts, ItemStatus as CatStatus, QueueRow};
-use rdm_core::download::{DownloadView, Phase as EnginePhase};
-use rdm_core::journal::{JournalRecord, RecordState};
-use rdm_ipc::api::{
+use ldm_catalog::queues::{Category, Item, ItemFacts, ItemStatus as CatStatus, QueueRow};
+use ldm_core::download::{DownloadView, Phase as EnginePhase};
+use ldm_core::journal::{JournalRecord, RecordState};
+use ldm_ipc::api::{
     CategoryView, ConnectionView, DetailView, ItemId, ItemStatus, ItemView, Phase, ProgressView,
     QueueId, QueueView, Span,
 };
@@ -37,10 +37,10 @@ pub fn display_name(it: &Item, facts: Option<&ItemFacts>) -> String {
     }
     url::Url::parse(&it.url)
         .ok()
-        .and_then(|u| rdm_core::proto::filename_from_url(&u))
+        .and_then(|u| ldm_core::proto::filename_from_url(&u))
         .map_or_else(
             || "download".into(),
-            |n| rdm_core::proto::sanitize_filename(&n),
+            |n| ldm_core::proto::sanitize_filename(&n),
         )
 }
 

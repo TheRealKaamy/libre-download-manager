@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, StatusCode, header};
-use rdm_model::num;
+use ldm_model::num;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 use url::Url;

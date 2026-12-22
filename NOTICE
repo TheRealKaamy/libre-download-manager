@@ -1,5 +1,5 @@
-rdm
-Copyright (c) 2026 TheRealKaamy and the rdm contributors
+Libre Download Manager
+Copyright (c) 2026 TheRealKaamy and the Libre Download Manager contributors
 Under the MIT license (see LICENSE).
 
 Files in this repository that come from others, under their own licenses:
@@ -14,7 +14,7 @@ Files in this repository that come from others, under their own licenses:
 - xtask/licenses/: standard license texts (MIT, Apache-2.0, Boost 1.0), used
   for crates that ship without one.
 
-The app icon and everything else here is rdm's own work, under the MIT license.
+The app icon and everything else here is LDM's own work, under the MIT license.
 
 The programs are built on Rust crates with their own licenses. Each release
 package has them all in its licenses folder: THIRD-PARTY-LICENSES.txt (made by

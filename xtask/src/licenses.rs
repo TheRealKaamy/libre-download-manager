@@ -16,7 +16,7 @@ use anyhow::{Context, bail};
 use serde_json::Value;
 
 /// The packages whose programs ship.
-const PROGRAMS: [&str; 3] = ["rdm-host", "rdm-cli", "rdm-nmh"];
+const PROGRAMS: [&str; 3] = ["ldm-host", "ldm-cli", "ldm-nmh"];
 
 /// License files a crate keeps below its top folder.
 const EXTRA_FILES: &[(&str, &[&str])] = &[(
@@ -284,9 +284,9 @@ fn render(
     texts: &[(String, Vec<String>)],
 ) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "Third-party licenses in rdm {version} ({target})\n");
+    let _ = writeln!(s, "Third-party licenses in LDM {version} ({target})\n");
     s.push_str(
-        "rdm is under the MIT license (LICENSE-rdm.txt). Its programs also contain\n\
+        "LDM is under the MIT license (LICENSE-LDM.txt). Its programs also contain\n\
          code from the Rust crates listed here; their license texts follow the\n\
          list. Where a crate offers a choice of licenses, every text it ships is\n\
          included. The Rust standard library's notices are in\n\

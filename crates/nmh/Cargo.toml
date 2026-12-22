@@ -1,6 +1,6 @@
 [package]
-name = "rdm-nmh"
-description = "Browser native-messaging host bridging the extension to the rdm host"
+name = "ldm-nmh"
+description = "Browser native-messaging host bridging the extension to the LDM host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,11 +11,11 @@ publish.workspace = true
 workspace = true
 
 [[bin]]
-name = "rdm-nmh"
+name = "ldm-nmh"
 path = "src/main.rs"
 
 [dependencies]
-rdm-ipc = { workspace = true, features = ["client"] }
+ldm-ipc = { workspace = true, features = ["client"] }
 # Only `paths::data_dir` (no desktop feature): the same state folder as the host.
-rdm-platform.workspace = true
+ldm-platform.workspace = true
 serde_json.workspace = true

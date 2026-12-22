@@ -10,11 +10,11 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use rdm_ipc::api::{GroupAction, ItemId, LinkBatch, QueueId, split_args};
+use ldm_ipc::api::{GroupAction, ItemId, LinkBatch, QueueId, split_args};
 
 use super::ranges::expand;
 
-pub use rdm_ipc::text::links_in;
+pub use ldm_ipc::text::links_in;
 
 /// Where the addresses come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

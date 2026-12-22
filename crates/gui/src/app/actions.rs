@@ -2,17 +2,17 @@
 //! they open.
 
 use egui::{Key, Modifiers};
-use rdm_ipc::api::{AppReq, ItemId, ItemReq, NoticeLevel, QueueId, QueueReq};
-use rdm_model::num;
+use ldm_ipc::api::{AppReq, ItemId, ItemReq, NoticeLevel, QueueId, QueueReq};
+use ldm_model::num;
 
-use super::{Action, RdmApp};
+use super::{Action, LdmApp};
 use crate::store::View;
 use crate::win::batch::{Batch, Source};
 use crate::win::options::OptionsWin;
 use crate::win::queues::QueuesWin;
 use crate::win::{AddUrl, Delete, NewAddress, Properties, Quit, Win};
 
-impl RdmApp {
+impl LdmApp {
     /// Something outside the window asked for it (tray, second launch): open Add
     /// URL (`Some("")`: blank) or the batch window, or quit.
     pub fn show_requested(&mut self, add_url: Option<String>, batch: bool, quit: bool) {
@@ -80,7 +80,7 @@ impl RdmApp {
             }
             Action::Queues(q) => self.open_queues(q),
             Action::Options => self.open_options(None),
-            Action::CheckUpdates => self.request(rdm_ipc::api::AppReq::CheckUpdates),
+            Action::CheckUpdates => self.request(ldm_ipc::api::AppReq::CheckUpdates),
             Action::ShowUpdate => {
                 if let Some(view) = self.store.update.clone() {
                     self.open(crate::win::Win::Update(crate::win::Update { view }));
@@ -88,7 +88,7 @@ impl RdmApp {
             }
             Action::SkipUpdate(version) => {
                 self.store.update = None;
-                self.request(rdm_ipc::api::AppReq::SkipUpdate { version });
+                self.request(ldm_ipc::api::AppReq::SkipUpdate { version });
             }
             Action::SelectAll => {
                 self.sel = self.store.index().iter().copied().collect();
@@ -153,7 +153,7 @@ impl RdmApp {
         let unfinished = ids
             .iter()
             .filter_map(|id| self.store.items.get(id))
-            .filter(|i| i.status != rdm_ipc::api::ItemStatus::Completed)
+            .filter(|i| i.status != ldm_ipc::api::ItemStatus::Completed)
             .count();
         self.open(Win::Delete(Delete::new(ids, unfinished)));
     }
@@ -274,8 +274,8 @@ impl RdmApp {
         self.run_acts(
             from,
             vec![
-                crate::win::Act::Send(rdm_ipc::api::BrowserReq::List.into()),
-                crate::win::Act::Send(rdm_ipc::api::SettingsReq::Autostart.into()),
+                crate::win::Act::Send(ldm_ipc::api::BrowserReq::List.into()),
+                crate::win::Act::Send(ldm_ipc::api::SettingsReq::Autostart.into()),
             ],
         );
     }

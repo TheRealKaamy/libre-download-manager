@@ -11,7 +11,7 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, mpsc};
 
-use rdm_core::journal::{Journal, JournalError, JournalRecord};
+use ldm_core::journal::{Journal, JournalError, JournalRecord};
 use tokio::sync::oneshot;
 
 use crate::Catalog;
@@ -40,7 +40,7 @@ impl Db {
     pub fn start(catalog: Arc<Catalog>) -> std::io::Result<Self> {
         let (jobs, rx) = mpsc::channel::<Job>();
         std::thread::Builder::new()
-            .name("rdm-catalog".into())
+            .name("ldm-catalog".into())
             .spawn(move || {
                 for job in rx {
                     // A job that panics loses its answer (the caller gets an error),
@@ -124,7 +124,7 @@ mod tests {
             .call(|_| Ok(std::thread::current().name().map(str::to_string)))
             .await
             .unwrap();
-        assert_eq!(name.as_deref(), Some("rdm-catalog"));
+        assert_eq!(name.as_deref(), Some("ldm-catalog"));
         db.call(|c| c.set_setting("k", &7)).await.unwrap();
         let v: Option<u32> = db.call(|c| c.setting("k")).await.unwrap();
         assert_eq!(v, Some(7));

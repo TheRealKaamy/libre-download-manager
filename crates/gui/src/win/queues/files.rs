@@ -2,7 +2,7 @@
 
 use egui::{Key, Ui, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{ItemId, ItemView, ProgressView, QueueReq, QueueView};
+use ldm_ipc::api::{ItemId, ItemView, ProgressView, QueueReq, QueueView};
 
 use crate::list::{galley, status_text};
 use crate::theme;

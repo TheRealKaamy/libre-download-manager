@@ -106,7 +106,7 @@ async fn session(stream: TcpStream, conn_id: u64, st: Arc<State>) -> io::Result<
         data: DataTarget::None,
         transfer: None,
     };
-    s.reply("220 rdm-testsrv FTP ready").await?;
+    s.reply("220 ldm-testsrv FTP ready").await?;
     loop {
         tokio::select! {
             line = lines.next_line() => {

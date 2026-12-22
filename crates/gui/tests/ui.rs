@@ -11,10 +11,10 @@ use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use jiff::civil::time;
-use rdm_gui::RdmApp;
-use rdm_ipc::api::{AppReq, ItemReq, QueueReq, Settings, SettingsReq};
-use rdm_ipc::api::{ItemId, ItemStatus, Phase, ProgressView, QueueId, Request, Snapshot};
-use rdm_model::schedule::{Days, Schedule};
+use ldm_gui::LdmApp;
+use ldm_ipc::api::{AppReq, ItemReq, QueueReq, Settings, SettingsReq};
+use ldm_ipc::api::{ItemId, ItemStatus, Phase, ProgressView, QueueId, Request, Snapshot};
+use ldm_model::schedule::{Days, Schedule};
 
 /// The settings a request writes: (stored key, value) pairs.
 fn set_pairs(r: &Request) -> Vec<(String, serde_json::Value)> {
@@ -52,22 +52,22 @@ fn three() -> Snapshot {
     )
 }
 
-fn harness(snap: Snapshot) -> (Harness<'static, RdmApp>, Fake) {
+fn harness(snap: Snapshot) -> (Harness<'static, LdmApp>, Fake) {
     harness_sized(snap, egui::vec2(1200.0, 700.0))
 }
 
-fn harness_sized(snap: Snapshot, size: egui::Vec2) -> (Harness<'static, RdmApp>, Fake) {
+fn harness_sized(snap: Snapshot, size: egui::Vec2) -> (Harness<'static, LdmApp>, Fake) {
     let fake = Fake::new(snap);
-    let app = RdmApp::new(Box::new(fake.clone()));
+    let app = LdmApp::new(Box::new(fake.clone()));
     let mut h = Harness::builder()
         .with_size(size)
-        .build_ui_state(|ui, app: &mut RdmApp| app.frame(ui), app);
+        .build_ui_state(|ui, app: &mut LdmApp| app.frame(ui), app);
     h.run();
     (h, fake)
 }
 
 /// The text field labelled `label` (rows also have a plain label with that text).
-fn input<'a>(h: &'a Harness<'_, RdmApp>, label: &'a str) -> egui_kittest::Node<'a> {
+fn input<'a>(h: &'a Harness<'_, LdmApp>, label: &'a str) -> egui_kittest::Node<'a> {
     h.query_all_by_label(label)
         .find(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput)
         .expect("text field")
@@ -75,7 +75,7 @@ fn input<'a>(h: &'a Harness<'_, RdmApp>, label: &'a str) -> egui_kittest::Node<'
 
 /// A few frames, for windows that ask for timed repaints (the batch list while it
 /// looks up sizes), where `run` would wait for the UI to settle.
-fn steps(h: &mut Harness<'_, RdmApp>, n: usize) {
+fn steps(h: &mut Harness<'_, LdmApp>, n: usize) {
     for _ in 0..n {
         h.step();
     }
@@ -85,7 +85,7 @@ fn sent(f: &Fake) -> Vec<Request> {
     f.sent()
 }
 
-fn disabled(h: &Harness<'_, RdmApp>, label: &str) -> bool {
+fn disabled(h: &Harness<'_, LdmApp>, label: &str) -> bool {
     h.get_by_label(label).accesskit_node().is_disabled()
 }
 
@@ -223,7 +223,7 @@ fn add_url_probes_then_file_info_starts_the_download() {
 #[test]
 fn a_download_from_the_browser_opens_file_info_and_keeps_its_cookies() {
     let (mut h, f) = harness(three());
-    f.s.lock().unwrap().captures.push(rdm_ipc::api::Capture {
+    f.s.lock().unwrap().captures.push(ldm_ipc::api::Capture {
         url: "https://example.invalid/members/talk.mp4".into(),
         referer: Some("https://example.invalid/videos".into()),
         cookies: Some("session=abc".into()),
@@ -231,7 +231,7 @@ fn a_download_from_the_browser_opens_file_info_and_keeps_its_cookies() {
         file_name: Some("/home/user/Downloads/talk.mp4".into()),
         ..Default::default()
     });
-    f.push_event(rdm_ipc::api::Event::Captured);
+    f.push_event(ldm_ipc::api::Event::Captured);
     // A focused field blinks its cursor: step frames instead of waiting for idle.
     h.run_steps(6);
     let probe = sent(&f).into_iter().find_map(|r| match r {
@@ -310,7 +310,7 @@ fn file_info_fills_in_the_servers_checksum() {
 /// to it with its own cookies and the page as referrer.
 #[test]
 fn selected_links_from_the_browser_go_into_a_new_queue() {
-    use rdm_ipc::api::{BrowserLink, LinkBatch};
+    use ldm_ipc::api::{BrowserLink, LinkBatch};
     let (mut h, f) = harness(three());
     let links: Vec<BrowserLink> = (1..=4)
         .map(|i| BrowserLink {
@@ -324,7 +324,7 @@ fn selected_links_from_the_browser_go_into_a_new_queue() {
         user_agent: Some("TestBrowser/1".into()),
         links,
     });
-    f.push_event(rdm_ipc::api::Event::Captured);
+    f.push_event(ldm_ipc::api::Event::Captured);
     // The window looks up sizes, so it keeps repainting: step frames.
     h.run_steps(4);
     assert!(
@@ -383,7 +383,7 @@ fn starting_at_sign_in_is_an_option() {
     let (mut h, f) = harness(three());
     h.get_by_label("Options").click();
     h.run();
-    let cb = h.get_by_label("Start rdm when I sign in");
+    let cb = h.get_by_label("Start LDM when I sign in");
     cb.click();
     h.run();
     assert!(
@@ -429,7 +429,7 @@ fn view_menu_choices_are_saved() {
     h.run();
     h.get_by_label("Compact").click();
     h.run();
-    assert_eq!(h.state().density(), rdm_gui::Density::Compact);
+    assert_eq!(h.state().density(), ldm_gui::Density::Compact);
     h.get_by_label("View").click();
     h.run();
     h.get_by_label("Light").click();
@@ -461,9 +461,9 @@ fn menu_entries_share_one_height_and_width() {
         })
         .collect();
     for r in &rects {
-        assert_eq!(r.height(), rdm_gui::theme::MENU_ITEM_H);
+        assert_eq!(r.height(), ldm_gui::theme::MENU_ITEM_H);
         assert_eq!(r.width(), rects[0].width());
-        assert!(r.width() >= rdm_gui::theme::MENU_MIN_W && r.width() < 400.0);
+        assert!(r.width() >= ldm_gui::theme::MENU_MIN_W && r.width() < 400.0);
     }
 }
 
@@ -477,7 +477,7 @@ fn header_right_click_opens_the_column_chooser() {
 
 #[test]
 fn dragging_a_header_reorders_columns() {
-    use rdm_gui::store::Col;
+    use ldm_gui::store::Col;
     let (mut h, _f) = harness(three());
     let from = h.get_by_label("Sort by Speed").rect().center();
     let to = h.get_by_label("Sort by Size").rect().left_center() + egui::vec2(4.0, 0.0);
@@ -504,7 +504,7 @@ fn dragging_a_header_reorders_columns() {
 
 #[test]
 fn clicking_a_header_still_sorts() {
-    use rdm_gui::store::Col;
+    use ldm_gui::store::Col;
     let (mut h, _f) = harness(three());
     h.get_by_label("Sort by Size").click();
     h.run();
@@ -561,7 +561,7 @@ fn enter_on_an_unfinished_download_opens_its_progress_window() {
 
 #[test]
 fn finished_download_shows_the_complete_window_unless_switched_off() {
-    use rdm_ipc::api::Event;
+    use ldm_ipc::api::Event;
     let (mut h, f) = harness(three());
     f.push_event(Event::Finished {
         id: ItemId(2),
@@ -589,7 +589,7 @@ fn finished_download_shows_the_complete_window_unless_switched_off() {
 
 #[test]
 fn queue_runs_get_no_complete_window() {
-    use rdm_ipc::api::Event;
+    use ldm_ipc::api::Event;
     let (mut h, f) = harness(three());
     f.push_event(Event::Finished {
         id: ItemId(2),
@@ -601,7 +601,7 @@ fn queue_runs_get_no_complete_window() {
 
 #[test]
 fn properties_save_only_what_changed() {
-    fn field<'a>(h: &'a Harness<'_, RdmApp>) -> egui_kittest::Node<'a> {
+    fn field<'a>(h: &'a Harness<'_, LdmApp>) -> egui_kittest::Node<'a> {
         h.query_all_by_label("Description")
             .find(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput)
             .expect("description field")
@@ -716,7 +716,7 @@ fn duplicate_file_can_be_replaced() {
         sent(&f)
             .iter()
             .any(|r| matches!(r, Request::Items(ItemReq::Add(a))
-        if a.on_duplicate == Some(rdm_ipc::api::DuplicateChoice::Overwrite)))
+        if a.on_duplicate == Some(ldm_ipc::api::DuplicateChoice::Overwrite)))
     );
     assert!(
         h.query_by_label("Start download").is_none(),
@@ -777,7 +777,7 @@ fn added_addresses_are_remembered_and_can_be_cleared() {
 
 #[test]
 fn when_done_choice_opens_the_folder_instead_of_the_complete_window() {
-    use rdm_ipc::api::Event;
+    use ldm_ipc::api::Event;
     let (mut h, f) = harness(three());
     h.key_press(Key::ArrowDown);
     h.run();
@@ -830,7 +830,7 @@ fn batch_pattern_adds_each_checked_address_to_the_queue() {
 #[test]
 fn pasting_several_links_opens_the_batch_list() {
     let (mut h, _f) = harness(three());
-    h.state_mut().act(rdm_gui::Action::AddUrl(Some(
+    h.state_mut().act(ldm_gui::Action::AddUrl(Some(
         "http://h/a.r00\nhttp://h/a.r01 http://h/a.r00".into(),
     )));
     steps(&mut h, 3);
@@ -840,7 +840,7 @@ fn pasting_several_links_opens_the_batch_list() {
 
 #[test]
 fn tray_requests_open_add_url_or_the_batch_window() {
-    use rdm_ipc::api::Event;
+    use ldm_ipc::api::Event;
     let (mut h, f) = harness_sized(three(), egui::vec2(1280.0, 900.0));
     f.push_event(Event::ShowUi {
         add_url: Some(String::new()),
@@ -870,23 +870,23 @@ fn exit_quits_the_host_not_only_the_window() {
         vec![item(1, "a.zip", ItemStatus::Paused, 10)],
         vec![],
     ));
-    h.state_mut().act(rdm_gui::Action::Quit);
+    h.state_mut().act(ldm_gui::Action::Quit);
     h.run();
     assert!(f.sent().contains(&Request::App(AppReq::Quit)));
 }
 
 #[test]
 fn quitting_while_downloading_asks_first() {
-    use rdm_ipc::api::Event;
+    use ldm_ipc::api::Event;
     let (mut h, f) = harness(three());
-    h.state_mut().act(rdm_gui::Action::Quit);
+    h.state_mut().act(ldm_gui::Action::Quit);
     h.run();
     h.get_by_label_contains("1 download is running");
     assert!(
         !f.sent().contains(&Request::App(AppReq::Quit)),
         "not before the answer"
     );
-    // Escape keeps rdm running.
+    // Escape keeps LDM running.
     h.key_press(Key::Escape);
     h.run();
     assert!(h.query_by_label_contains("1 download is running").is_none());
@@ -908,7 +908,7 @@ fn quitting_while_downloading_asks_first() {
 
 #[test]
 fn shutdown_after_this_download_is_sent_to_the_host() {
-    use rdm_ipc::api::WhenDone;
+    use ldm_ipc::api::WhenDone;
     let (mut h, f) = harness(three());
     h.key_press(Key::ArrowDown);
     h.run();
@@ -926,10 +926,10 @@ fn shutdown_after_this_download_is_sent_to_the_host() {
 
 #[test]
 fn setting_when_done_on_a_queue_moves_it_off_the_download() {
-    use rdm_gui::store::Holder;
-    use rdm_ipc::api::WhenDone;
+    use ldm_gui::store::Holder;
+    use ldm_ipc::api::WhenDone;
     let (mut h, f) = harness(three());
-    h.state_mut().act(rdm_gui::Action::SetWhenDone(
+    h.state_mut().act(ldm_gui::Action::SetWhenDone(
         Holder::Item(ItemId(3)),
         Some(WhenDone::Sleep),
     ));
@@ -945,7 +945,7 @@ fn setting_when_done_on_a_queue_moves_it_off_the_download() {
         let has = |t: Option<String>| t.is_some_and(|v| v.contains("Sleep after"));
         has(n.value()) || has(n.label())
     }));
-    h.state_mut().act(rdm_gui::Action::SetWhenDone(
+    h.state_mut().act(ldm_gui::Action::SetWhenDone(
         Holder::Queue(QueueId(1)),
         Some(WhenDone::Shutdown),
     ));
@@ -966,7 +966,7 @@ fn setting_when_done_on_a_queue_moves_it_off_the_download() {
 
 #[test]
 fn countdown_window_cancels_on_escape_and_runs_on_request() {
-    use rdm_ipc::api::{CountdownView, Event, WhenDone};
+    use ldm_ipc::api::{CountdownView, Event, WhenDone};
     let (mut h, f) = harness(three());
     let cd = CountdownView {
         action: WhenDone::Sleep,
@@ -1008,7 +1008,7 @@ fn queue_snapshot() -> Snapshot {
     s.queues.push(common::queue(
         7,
         "nightly",
-        rdm_ipc::api::QueueKind::Download,
+        ldm_ipc::api::QueueKind::Download,
         false,
     ));
     s.queues[0].items = vec![ItemId(1), ItemId(3)];
@@ -1263,9 +1263,9 @@ fn speed_limit_from_the_download_window() {
 
 #[test]
 fn new_address_replaces_the_link_and_resumes() {
-    use rdm_ipc::api::ItemPatch;
+    use ldm_ipc::api::ItemPatch;
     let (mut h, f) = harness(three());
-    h.state_mut().act(rdm_gui::Action::NewAddress(ItemId(2)));
+    h.state_mut().act(ldm_gui::Action::NewAddress(ItemId(2)));
     h.run();
     h.step();
     h.get_by_label("New address")
@@ -1294,7 +1294,7 @@ fn new_address_replaces_the_link_and_resumes() {
 fn batch_checks_sizes_and_warns_when_the_folder_is_too_small() {
     use std::time::Duration;
     let (mut h, f) = harness_sized(three(), egui::vec2(1280.0, 900.0));
-    h.state_mut().act(rdm_gui::Action::Batch(Some(
+    h.state_mut().act(ldm_gui::Action::Batch(Some(
         (1..=8)
             .map(|i| format!("https://files.example.org/movie.part{i}.rar"))
             .collect::<Vec<_>>()
@@ -1325,7 +1325,7 @@ fn batch_checks_sizes_and_warns_when_the_folder_is_too_small() {
 #[test]
 fn batch_action_is_set_for_the_new_downloads_in_list_order_before_they_start() {
     let (mut h, f) = harness_sized(three(), egui::vec2(1280.0, 1000.0));
-    h.state_mut().act(rdm_gui::Action::Batch(Some(
+    h.state_mut().act(ldm_gui::Action::Batch(Some(
         "http://h/set.part1.rar\nhttp://h/set.part2.rar".into(),
     )));
     steps(&mut h, 3);
@@ -1369,7 +1369,7 @@ fn batch_action_is_set_for_the_new_downloads_in_list_order_before_they_start() {
     assert!(ids[0] < ids[1]);
     assert_eq!(
         *action,
-        rdm_ipc::api::GroupAction::RunProgram {
+        ldm_ipc::api::GroupAction::RunProgram {
             program: "/usr/bin/7z".into(),
             args: vec!["x".into(), "[File]".into(), "-y".into()],
         }
@@ -1421,11 +1421,11 @@ fn an_open_menu_follows_the_pointer_to_the_next_title() {
 /// what's new, and "Skip this version" tells the host and hides the note.
 #[test]
 fn an_offered_update_can_be_skipped() {
-    use rdm_ipc::api::Event;
+    use ldm_ipc::api::Event;
     let (mut h, f) = harness(three());
     f.push_event(Event::UpdateAvailable(common::update_view()));
     h.run();
-    h.get_by_label_contains("rdm 0.15.0 is out").click();
+    h.get_by_label_contains("LDM 0.15.0 is out").click();
     h.run();
     assert!(h.query_by_label_contains("resume faster").is_some());
     h.get_by_label("Skip this version").click();
@@ -1434,7 +1434,7 @@ fn an_offered_update_can_be_skipped() {
         r,
         Request::App(AppReq::SkipUpdate { version }) if version == "0.15.0"
     )));
-    assert!(h.query_by_label_contains("rdm 0.15.0 is out").is_none());
+    assert!(h.query_by_label_contains("LDM 0.15.0 is out").is_none());
     assert!(h.query_by_label("Skip this version").is_none());
 }
 

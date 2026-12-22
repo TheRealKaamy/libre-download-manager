@@ -1,15 +1,15 @@
 # Releases
 
-How rdm's releases are made, how to check a download, and how rdm finds new
+How LDM's releases are made, how to check a download, and how LDM finds new
 versions.
 
 ## What a release contains
 
 | File | What |
 |---|---|
-| `rdm-<version>-linux-x86_64.tar.gz` | Linux, with an install script |
-| `rdm-<version>-windows-x86_64.msi` | Windows installer |
-| `rdm-<version>-windows-x86_64.zip` | Windows, portable |
+| `libre-download-manager-<version>-linux-x86_64.tar.gz` | Linux, with an install script |
+| `libre-download-manager-<version>-windows-x86_64.msi` | Windows installer |
+| `libre-download-manager-<version>-windows-x86_64.zip` | Windows, portable |
 | `SHA256SUMS` | the checksums of the packages |
 | `update.json` | the version, a short summary and the packages, for the update check |
 | `SHA256SUMS.minisig`, `update.json.minisig` | the signatures of these two files |
@@ -22,7 +22,7 @@ The packages are built on GitHub, from the code of the release's tag. You can
 check that a file is the one that was built there:
 
 ```sh
-gh attestation verify rdm-<version>-linux-x86_64.tar.gz --repo TheRealKaamy/rdm
+gh attestation verify libre-download-manager-<version>-linux-x86_64.tar.gz --repo TheRealKaamy/libre-download-manager
 ```
 
 Or check the signature and the checksums with
@@ -34,11 +34,11 @@ minisign -V -p update-key.pub -m SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-## How rdm finds a new version
+## How LDM finds a new version
 
-The first time you open rdm each day, it reads `update.json` of the newest
-release from GitHub. If rdm keeps running, it looks again the next day. When
-there is a newer version, the status bar shows it. rdm doesn't download or
+The first time you open LDM each day, it reads `update.json` of the newest
+release from GitHub. If LDM keeps running, it looks again the next day. When
+there is a newer version, the status bar shows it. LDM doesn't download or
 install it by itself.
 
 You can look at any time with Help > Check for updates, and turn the daily
@@ -52,7 +52,7 @@ Releases are signed with a pair of keys:
 - The **private key** makes the signatures. It is secret and is never in this
   repository.
 - The **public key** can only check them. It is in this repository and is
-  built into rdm, so rdm can tell a real `update.json` from a fake one.
+  built into LDM, so LDM can tell a real `update.json` from a fake one.
 
 Nobody can sign anything with the public key, so it is safe to share. It has
 to be public, or nobody could check a release.
@@ -66,7 +66,7 @@ to be public, or nobody could check a release.
    the packages and puts them on a draft release.
 3. The packages are tried on Linux and Windows: install, upgrade from the
    last release, uninstall.
-4. The draft is published, and running copies of rdm start to offer it.
+4. The draft is published, and running copies of LDM start to offer it.
 
 ## Build the packages yourself
 
@@ -75,5 +75,5 @@ tools are missing. The Linux package is built in a Debian 12 container, so it
 also runs on older systems. Run `just build-image` once to make the container
 image.
 
-If you package rdm for a Linux distribution, build with `RDM_UPDATES=off`.
-This turns the update check off, because the package manager updates rdm.
+If you package LDM for a Linux distribution, build with `LDM_UPDATES=off`.
+This turns the update check off, because the package manager updates LDM.

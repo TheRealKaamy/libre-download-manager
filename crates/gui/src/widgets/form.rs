@@ -9,8 +9,8 @@ use egui::{
     Align, Color32, CornerRadius, Id, Key, Layout, Rect, Response, Sense, Stroke, Ui, UiBuilder,
     WidgetInfo, WidgetType, pos2, vec2,
 };
-use rdm_ipc::api::ChecksumSource;
-use rdm_model::num;
+use ldm_ipc::api::ChecksumSource;
+use ldm_model::num;
 
 use crate::list::galley;
 use crate::theme;
@@ -511,20 +511,20 @@ pub fn field_info_row(
 /// (`source` "server" or "checksum-file").
 pub fn server_checksum_info(source: ChecksumSource) -> &'static str {
     if source == ChecksumSource::ChecksumFile {
-        "rdm found this checksum in a checksum file next to the download on the \
-         server. When the download finishes, rdm checks the file with it.\n\n\
+        "LDM found this checksum in a checksum file next to the download on the \
+         server. When the download finishes, LDM checks the file with it.\n\n\
          If the website shows a different checksum, paste that one here instead."
     } else {
         "The server sent this checksum with the file. When the download finishes, \
-         rdm checks the file with it.\n\n\
+         LDM checks the file with it.\n\n\
          If the website shows a different checksum, paste that one here instead."
     }
 }
 
 /// What to say about a download's checksum, if it has one.
-pub fn checksum_state(it: &rdm_ipc::api::ItemView) -> Option<String> {
+pub fn checksum_state(it: &ldm_ipc::api::ItemView) -> Option<String> {
     let c = it.checksum.as_deref()?;
-    let kind = rdm_ipc::text::checksum_kind(c).unwrap_or("Checksum");
+    let kind = ldm_ipc::text::checksum_kind(c).unwrap_or("Checksum");
     let kind = match it.checksum_source {
         Some(ChecksumSource::ChecksumFile) => format!("{kind} from a checksum file"),
         Some(ChecksumSource::Server) => format!("{kind} from the server"),
@@ -533,7 +533,7 @@ pub fn checksum_state(it: &rdm_ipc::api::ItemView) -> Option<String> {
     Some(match it.verified {
         Some(true) => format!("{kind}: the file matches"),
         Some(false) => format!("{kind}: the file doesn't match"),
-        None if it.status == rdm_ipc::api::ItemStatus::Completed => {
+        None if it.status == ldm_ipc::api::ItemStatus::Completed => {
             format!("{kind}: checking...")
         }
         None => format!("{kind}: checked when the download finishes"),
@@ -547,7 +547,7 @@ pub fn checksum_hex(stored: &str) -> &str {
 
 /// The info text for checksum fields.
 pub const CHECKSUM_INFO: &str = "Some download pages show a code next to the file, \
-     called MD5, SHA-1 or SHA-256. Paste it here. When the download finishes, rdm uses it \
+     called MD5, SHA-1 or SHA-256. Paste it here. When the download finishes, LDM uses it \
      to make sure the file is complete and not damaged.";
 
 pub fn folder_row(

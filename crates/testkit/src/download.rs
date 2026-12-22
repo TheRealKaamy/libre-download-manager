@@ -4,12 +4,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rdm_core::alloc::AllocConfig;
-use rdm_core::download::{
+use ldm_core::alloc::AllocConfig;
+use ldm_core::download::{
     self, Completed, DownloadError, DownloadRequest, DownloadView, Outcome, Policy,
 };
-use rdm_core::journal::{Journal, MemJournal};
-use rdm_core::proto::DigestAlgo;
+use ldm_core::journal::{Journal, MemJournal};
+use ldm_core::proto::DigestAlgo;
 use tokio::sync::watch;
 use url::Url;
 

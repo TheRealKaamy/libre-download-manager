@@ -2,7 +2,7 @@
 
 use egui::{Ui, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{ApiError, ItemId, ItemPatch, ItemReq, Reply, Request};
+use ldm_ipc::api::{ApiError, ItemId, ItemPatch, ItemReq, Reply, Request};
 
 use super::frame::{footer, size};
 use super::{Act, Shared, Spec, Window, close_requested, failed};
@@ -60,7 +60,7 @@ impl Window for NewAddress {
             crate::widgets::form::info(
                 ui,
                 "If the old link stopped working (for example, it expired), get a new \
-                 link to the same file from the website and paste it here. rdm makes \
+                 link to the same file from the website and paste it here. LDM makes \
                  sure it is the same file and goes on from where it stopped. Nothing \
                  is downloaded twice.",
             );

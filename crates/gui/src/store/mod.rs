@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     CategoryView, CountdownView, DetailView, Event, EventMsg, HostInfo, ItemId, ItemStatus,
     ItemView, ProgressView, QueueId, QueueView, Settings, Snapshot, UpdateView, WhenDone,
 };
@@ -24,11 +24,11 @@ pub struct Store {
     pub categories: Vec<CategoryView>,
     /// A "when done" countdown in progress.
     pub countdown: Option<CountdownView>,
-    /// False while rdm waits for the network.
+    /// False while LDM waits for the network.
     pub offline: bool,
     /// The global speed limit in force (bytes/s).
     pub global_limit: Option<u64>,
-    /// A newer version of rdm, while not skipped or dismissed.
+    /// A newer version of LDM, while not skipped or dismissed.
     pub update: Option<UpdateView>,
     /// The user's settings, as last read or changed.
     pub settings: Settings,
@@ -49,7 +49,7 @@ pub struct Store {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Holder {
     Item(ItemId),
-    Queue(rdm_ipc::api::QueueId),
+    Queue(ldm_ipc::api::QueueId),
 }
 
 /// The armed "when done" action and where it is set.
@@ -67,12 +67,12 @@ impl Store {
         if let Some(q) = self
             .queues
             .iter()
-            .find_map(|q| rdm_model::actions::when_done_of(&q.actions).map(|a| (q, a)))
+            .find_map(|q| ldm_model::actions::when_done_of(&q.actions).map(|a| (q, a)))
         {
             return Some(Armed {
                 action: q.1,
                 holder: Holder::Queue(q.0.id),
-                what: format!("the queue \"{}\"", rdm_model::queue_display_name(&q.0.name)),
+                what: format!("the queue \"{}\"", ldm_model::queue_display_name(&q.0.name)),
             });
         }
         self.items.values().find_map(|i| {

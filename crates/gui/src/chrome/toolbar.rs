@@ -3,10 +3,10 @@
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, CornerRadius, Painter, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
-use rdm_model::num;
+use ldm_model::num;
 
 use super::shortcut;
-use crate::app::{Action, RdmApp};
+use crate::app::{Action, LdmApp};
 use crate::list::galley;
 use crate::theme::{self, Palette};
 use crate::widgets::menu;
@@ -163,7 +163,7 @@ fn divider(ui: &mut Ui, pal: &Palette, h: f32) {
     );
 }
 
-impl RdmApp {
+impl LdmApp {
     /// The toolbar's buttons in order; `None` marks a group divider.
     fn tools(&self) -> Vec<Option<Tool>> {
         let q = self.focused_queue();

@@ -1,4 +1,4 @@
-# How rdm works
+# How LDM works
 
 This page gives you the big picture: which programs there are, what each crate
 does, and how a download moves from a link to a finished file. The code
@@ -6,24 +6,25 @@ comments have the details.
 
 ## Programs
 
-- **`rdm`** is the app. Only one copy runs at a time. It holds the download
-  engine, the download list, the scheduler, the tray icon and the window.
-  Closing the window keeps it running in the tray. `rdm --headless` runs it
-  without a window.
-- **`rdm-cli`** is the command line tool. It is a client of the app: each
+- **`libre-download-manager`** is the app. Only one copy runs at a time. It
+  holds the download engine, the download list, the scheduler, the tray icon
+  and the window. Closing the window keeps it running in the tray.
+  `libre-download-manager --headless` runs it without a window.
+- **`ldm-cli`** is the command line tool. It is a client of the app: each
   command is a request over the socket. When no app runs, it starts
-  `rdm --exit-when-idle`, which has no window and quits a few seconds after
-  its work is done. So only the app ever writes the download list.
-- **`rdm-nmh`** is a small helper that the browser starts. It passes messages
+  `libre-download-manager --exit-when-idle`, which has no window and quits a
+  few seconds after its work is done. So only the app ever writes the download
+  list.
+- **`ldm-nmh`** is a small helper that the browser starts. It passes messages
   between the browser add-on and the app (this is called native messaging).
 - **`extension/`** is the browser add-on, written in TypeScript.
 
 The app listens on a local socket (a named pipe on Windows). Clients send
 JSON-RPC 2.0 messages, each one prefixed with its length. The message types
-live in `crates/ipc`. When a second copy of `rdm` starts, it finds the first
-one through this socket and hands over to it. A client that sends
-`app.subscribe` also gets every event, as `app.event` messages between the
-answers (this is how `rdm-cli` follows a download).
+live in `crates/ipc`. When a second copy of `libre-download-manager` starts, it
+finds the first one through this socket and hands over to it. A client that
+sends `app.subscribe` also gets every event, as `app.event` messages between
+the answers (this is how `ldm-cli` follows a download).
 
 ## Crates
 
@@ -34,18 +35,18 @@ answers (this is how `rdm-cli` follows a download).
 | `sched` | Schedules, queues, download limits over time, and "when done" actions. |
 | `platform` | Everything that differs between Linux, Windows and macOS: tray, notifications, sleep and shut down, network state, browser setup. |
 | `ipc` | The messages between the app and its clients. |
-| `host` | The `rdm` program itself: the services that answer requests and tie the engine, catalog and scheduler together. |
+| `host` | The `libre-download-manager` program itself: the services that answer requests and tie the engine, catalog and scheduler together. |
 | `gui` | The window, built with egui. It only talks to the host through the `ipc` types. |
-| `cli` | `rdm-cli`, a client of the app. |
-| `nmh` | `rdm-nmh`, the browser helper. |
+| `cli` | `ldm-cli`, a client of the app. |
+| `nmh` | `ldm-nmh`, the browser helper. |
 | `testsrv` | A local test server for HTTP, HTTPS and FTP that can act like a bad server on purpose. |
-| `xtask` | Tools: the crash test (kills the app while it downloads), the benchmark and icon drawing. The benchmark runs the engine alone with `core/examples/fetch.rs`, and through the app with `rdm-cli`. |
+| `xtask` | Tools: the crash test (kills the app while it downloads), the benchmark and icon drawing. The benchmark runs the engine alone with `core/examples/fetch.rs`, and through the app with `ldm-cli`. |
 
 ## A download, step by step
 
 ### 1. Checking the link
 
-rdm first asks the server about the file: its size, its name, whether it
+LDM first asks the server about the file: its size, its name, whether it
 supports range requests (asking for one piece of the file), and anything that
 identifies this exact version of the file, like the ETag and Last-Modified
 headers. This identity is saved. Later, resume uses it to tell whether the
@@ -67,26 +68,26 @@ A connection only writes bytes it has claimed in the table, and each byte can
 be claimed once. So two connections never write the same place, even while
 racing.
 
-rdm starts with the most connections allowed (16 by default, up to 32). If the
-server pushes back (HTTP 429 or 503, or refused connections), rdm lowers the
+LDM starts with the most connections allowed (16 by default, up to 32). If the
+server pushes back (HTTP 429 or 503, or refused connections), LDM lowers the
 number and remembers it for that server for a week. While things go well, it
 tries a few more now and then, and keeps them if the speed goes up.
 
 ### 3. Connections
 
-rdm talks HTTP/1.1 through hyper, with rustls for TLS. Each connection is its
-own TCP socket, so rdm decides when to reuse a connection, drain it or close
+LDM talks HTTP/1.1 through hyper, with rustls for TLS. Each connection is its
+own TCP socket, so LDM decides when to reuse a connection, drain it or close
 it. After a part is done, the same connection asks for the next part instead of
 opening a new one.
 
 Every range request carries `If-Range` with the file's ETag. If the file on the
-server changed, the server sends the whole new file instead of a piece, and rdm
+server changed, the server sends the whole new file instead of a piece, and LDM
 notices.
 
 ### 4. Writing to disk
 
-While downloading, the file is called `name.rdm-part` and sits next to where
-the final file goes. rdm checks for free space first and makes the file its full
+While downloading, the file is called `name.ldm-part` and sits next to where
+the final file goes. LDM checks for free space first and makes the file its full
 size up front (as a sparse file, so it doesn't fill the disk with zeros).
 
 Each connection collects data in a buffer and writes it out in large blocks.
@@ -94,13 +95,13 @@ All buffers together share one memory budget, and only a few writes run at a
 time. When the disk is slow, connections simply wait, and TCP slows the server
 down.
 
-When everything is saved, rdm checks the size, checks the checksum if there is
+When everything is saved, LDM checks the size, checks the checksum if there is
 one, and renames the file to its final name. It never replaces a file that is
 already there.
 
 ### 5. The journal: surviving a crash
 
-Every few seconds, rdm writes down which bytes are safely on disk. The order
+Every few seconds, LDM writes down which bytes are safely on disk. The order
 matters:
 
 1. Take a copy of the parts table.
@@ -108,22 +109,22 @@ matters:
 3. Save the table in SQLite, in one transaction.
 
 Because the flush happens before the journal is saved, the journal never claims
-more than what is really on disk. After a crash, a power cut or `kill -9`, rdm
+more than what is really on disk. After a crash, a power cut or `kill -9`, LDM
 reads the journal and downloads only what was not saved yet. A new download
-writes its journal entry before it creates the `.rdm-part` file, so there is
-never a temp file that rdm doesn't know about.
+writes its journal entry before it creates the `.ldm-part` file, so there is
+never a temp file that LDM doesn't know about.
 
 `just crash` tests this: it kills downloads at random moments, resumes them and
 compares the result byte by byte.
 
 ### 6. Resume
 
-Before resuming, rdm asks the server for a small piece of the file that it
+Before resuming, LDM asks the server for a small piece of the file that it
 already has (64 KiB). One request tells it two things: whether the identity
 still matches, and whether those bytes are still the same. If the file
-changed, rdm says so and doesn't mix old and new bytes.
+changed, LDM says so and doesn't mix old and new bytes.
 
-If a link expired, you can give rdm a new address for the same download. rdm
+If a link expired, you can give LDM a new address for the same download. LDM
 checks that the new address gives the same file (size, identity and a sample of
 bytes) before using it.
 
@@ -152,7 +153,7 @@ a second, and the loop is tested against testsrv.
 
 ## The host
 
-Every client (the window, `rdm-cli`, the browser helper, a second launch)
+Every client (the window, `ldm-cli`, the browser helper, a second launch)
 sends the host requests and listens to its events, all defined in `ipc`. A
 request belongs to one group, and its method name says which:
 `app.*`, `items.*`, `queues.*`, `browser.*` or `settings.*`. The first request
@@ -173,7 +174,7 @@ services send it work with `db.call(|c| ...)` and wait for the answer without
 blocking the async tasks. One call can do several reads and writes, so a
 request usually needs only one or two.
 
-The user's settings are one type, `Settings` in `rdm-model`: a field per
+The user's settings are one type, `Settings` in `ldm-model`: a field per
 setting, each with its default and its allowed range. Each one is stored under
 its own key. `settings.get` answers all of them, `settings.update` changes
 some (all are checked first), and every client then gets the whole new
@@ -184,7 +185,7 @@ some (all are checked first), and every client then gets the whole new
 The GUI uses egui (through eframe and wgpu). There is one set of shared widgets
 in `crates/gui/src/widgets`, and all colors and sizes come from
 `crates/gui/src/theme.rs`. The window doesn't redraw while nothing changes, so
-an idle rdm uses no CPU.
+an idle LDM uses no CPU.
 
 The bundled fonts cover Latin, Greek and Cyrillic. When text has a character
 none of them has (a Persian or Japanese file name), `fallback.rs` finds a
@@ -194,7 +195,7 @@ until such text shows up. egui doesn't order text by direction, so `bidi.rs`
 lays out text that has right-to-left letters in reading order. Text fields
 keep egui's typing order.
 
-`RdmApp` holds the connection to the host, the store (what the host told it),
+`LdmApp` holds the connection to the host, the store (what the host told it),
 the main window and a list of the other open windows. Each of those windows is
 a component (`crates/gui/src/win`): a struct with its own state that implements
 `Window`. Its `show` reads what the app shares and changes nothing else; it

@@ -13,11 +13,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rdm_catalog::Db;
-use rdm_catalog::queues::{Item, ItemStatus};
-use rdm_core::download::{Phase, Policy};
-use rdm_core::journal::{Journal, JournalError, RecordState};
-use rdm_model::QueueId;
+use ldm_catalog::Db;
+use ldm_catalog::queues::{Item, ItemStatus};
+use ldm_core::download::{Phase, Policy};
+use ldm_core::journal::{Journal, JournalError, RecordState};
+use ldm_model::QueueId;
 use tokio::sync::{mpsc, watch};
 use tracing::info;
 
@@ -53,7 +53,7 @@ pub struct RunOptions {
     /// If the quota blocks for longer than this, return instead of waiting.
     pub max_quota_wait: Option<Duration>,
     /// Shared download manager (global cap, no double runs). `None`: a private one
-    /// without a global cap (standalone `rdm-cli queue run`).
+    /// without a global cap (standalone `ldm-cli queue run`).
     pub manager: Option<Arc<Manager>>,
 }
 
@@ -421,7 +421,7 @@ impl Session {
                 if self
                     .opts
                     .max_quota_wait
-                    .is_some_and(|w| until - now > rdm_model::num::u64_to_i64(w.as_secs()))
+                    .is_some_and(|w| until - now > ldm_model::num::u64_to_i64(w.as_secs()))
                 {
                     self.summary.stopped =
                         Some(format!("download limit reached until unix time {until}"));

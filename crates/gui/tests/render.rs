@@ -1,7 +1,7 @@
 //! Offscreen renders of the GUI (kittest + wgpu), for looking at the UI without
 //! opening a window on the desktop. Ignored by default (needs a GPU adapter):
 //!
-//! `just renders` writes PNGs to `target/gui-renders/` (or `$RDM_RENDER_DIR`).
+//! `just renders` writes PNGs to `target/gui-renders/` (or `$LDM_RENDER_DIR`).
 
 mod common;
 
@@ -11,11 +11,11 @@ use common::{Fake, demo};
 use egui::{Key, Modifiers, Theme};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use rdm_gui::RdmApp;
-use rdm_ipc::api::{ItemId, Snapshot};
+use ldm_gui::LdmApp;
+use ldm_ipc::api::{ItemId, Snapshot};
 
 fn out_dir() -> PathBuf {
-    let d = std::env::var_os("RDM_RENDER_DIR").map_or_else(
+    let d = std::env::var_os("LDM_RENDER_DIR").map_or_else(
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/gui-renders"),
         PathBuf::from,
     );
@@ -28,7 +28,7 @@ thread_local! {
     static FAKE: std::cell::RefCell<Option<Fake>> = const { std::cell::RefCell::new(None) };
 }
 
-fn program_field<'a>(h: &'a egui_kittest::Harness<'_, rdm_gui::RdmApp>) -> egui_kittest::Node<'a> {
+fn program_field<'a>(h: &'a egui_kittest::Harness<'_, ldm_gui::LdmApp>) -> egui_kittest::Node<'a> {
     h.query_all_by_label("Program")
         .find(|n| {
             egui_kittest::kittest::NodeT::accesskit_node(n).role()
@@ -39,7 +39,7 @@ fn program_field<'a>(h: &'a egui_kittest::Harness<'_, rdm_gui::RdmApp>) -> egui_
 
 /// Let the batch list settle and its size lookups come back (it asks for timed
 /// repaints meanwhile, so `run` would not settle).
-fn settle_batch(h: &mut egui_kittest::Harness<'_, rdm_gui::RdmApp>) {
+fn settle_batch(h: &mut egui_kittest::Harness<'_, ldm_gui::LdmApp>) {
     for _ in 0..3 {
         h.step();
     }
@@ -49,7 +49,7 @@ fn settle_batch(h: &mut egui_kittest::Harness<'_, rdm_gui::RdmApp>) {
     }
 }
 
-fn push(e: rdm_ipc::api::Event) {
+fn push(e: ldm_ipc::api::Event) {
     FAKE.with(|f| f.borrow().as_ref().unwrap().push_event(e));
 }
 
@@ -67,8 +67,8 @@ fn push_detail(id: i64) {
                 0.62, 0.35, 0.48, 0.21, 0.55, 0.3, 0.41, 0.27, 0.5, 0.38, 0.24, 0.45, 0.33, 0.29,
                 0.52, 0.19,
             ][usize::try_from(i).unwrap()];
-            let cursor = start + rdm_model::num::f64_to_u64((end - start) as f64 * frac);
-            rdm_ipc::api::Span {
+            let cursor = start + ldm_model::num::f64_to_u64((end - start) as f64 * frac);
+            ldm_ipc::api::Span {
                 start,
                 end,
                 cursor,
@@ -80,21 +80,21 @@ fn push_detail(id: i64) {
     p.received = p.spans.iter().map(|s| s.cursor - s.start).sum();
     p.durable = p.spans.iter().map(|s| s.durable - s.start).sum();
     let connections = (0..16)
-        .map(|i| rdm_ipc::api::ConnectionView {
+        .map(|i| ldm_ipc::api::ConnectionView {
             id: i + 1,
             peer: format!("203.0.113.{}:443", 10 + i % 3),
             bytes: 4_000_000 + u64::from(i) * 173_000,
             speed: 60e3 + f64::from((i * 7) % 11) * 15e3,
         })
         .collect();
-    push(rdm_ipc::api::Event::Detail(rdm_ipc::api::DetailView {
+    push(ldm_ipc::api::Event::Detail(ldm_ipc::api::DetailView {
         progress: p,
         connections,
         avg_speed: 1.62e6,
     }));
 }
 
-fn open_details(h: &mut Harness<'_, RdmApp>) {
+fn open_details(h: &mut Harness<'_, LdmApp>) {
     h.get_by_label("conference-talk-2026-keynote.mp4").click();
     h.run();
     h.key_press(Key::Enter);
@@ -103,17 +103,17 @@ fn open_details(h: &mut Harness<'_, RdmApp>) {
     h.run();
 }
 
-fn harness(snap: Snapshot, theme: Theme, size: egui::Vec2, ppp: f32) -> Harness<'static, RdmApp> {
+fn harness(snap: Snapshot, theme: Theme, size: egui::Vec2, ppp: f32) -> Harness<'static, LdmApp> {
     let fake = Fake::new(snap);
     FAKE.with(|f| *f.borrow_mut() = Some(fake.clone()));
-    let app = RdmApp::new(Box::new(fake));
+    let app = LdmApp::new(Box::new(fake));
     let mut h = Harness::builder()
         .with_size(size)
         .with_pixels_per_point(ppp)
         .with_theme(theme)
         .wgpu()
         .build_ui_state(
-            |ui, app: &mut RdmApp| {
+            |ui, app: &mut LdmApp| {
                 // A root Ui over the whole viewport, as eframe gives the app (kittest's
                 // own wraps the app in an 8 px margin).
                 let ctx = ui.ctx().clone();
@@ -133,26 +133,26 @@ fn harness(snap: Snapshot, theme: Theme, size: egui::Vec2, ppp: f32) -> Harness<
 }
 
 /// Take the pointer out of the window: no hover card, no painted cursor.
-fn park(h: &mut Harness<'_, RdmApp>) {
+fn park(h: &mut Harness<'_, LdmApp>) {
     h.event(egui::Event::PointerGone);
     h.run();
 }
 
-fn save(h: &mut Harness<'_, RdmApp>, name: &str) {
+fn save(h: &mut Harness<'_, LdmApp>, name: &str) {
     let img = h.render().unwrap();
     let p = out_dir().join(format!("{name}.png"));
     img.save(&p).unwrap();
     eprintln!("wrote {}", p.display());
 }
 
-type Scene = fn(&mut Harness<'_, RdmApp>);
+type Scene = fn(&mut Harness<'_, LdmApp>);
 
 fn scenes() -> Vec<(&'static str, Scene)> {
     vec![
         ("main", |h| park(h)),
         ("main-titlebar-gnome", |h| {
             h.state_mut()
-                .set_fake_titlebar(Some(rdm_gui::TitleStyle::Gnome));
+                .set_fake_titlebar(Some(ldm_gui::TitleStyle::Gnome));
             h.run();
             park(h);
         }),
@@ -173,14 +173,14 @@ fn scenes() -> Vec<(&'static str, Scene)> {
             h.run();
         }),
         ("status-offline", |h| {
-            push(rdm_ipc::api::Event::Network { online: false });
+            push(ldm_ipc::api::Event::Network { online: false });
             h.run();
         }),
         ("context-queue-when-done", |h| {
             // A download holds "shut down"; the queue's menu offers to move it.
-            h.state_mut().act(rdm_gui::Action::SetWhenDone(
-                rdm_gui::store::Holder::Item(ItemId(3)),
-                Some(rdm_ipc::api::WhenDone::Shutdown),
+            h.state_mut().act(ldm_gui::Action::SetWhenDone(
+                ldm_gui::store::Holder::Item(ItemId(3)),
+                Some(ldm_ipc::api::WhenDone::Shutdown),
             ));
             h.run();
             h.get_by_label_contains("Main queue").click_secondary();
@@ -251,7 +251,7 @@ fn scenes() -> Vec<(&'static str, Scene)> {
 /// Names in other scripts: Persian (right to left, with digits), mixed Latin
 /// and Persian, Japanese, an emoji, and a decomposed accent (as macOS writes
 /// file names). Fonts come from the system.
-fn names_scripts(h: &mut Harness<'_, RdmApp>) {
+fn names_scripts(h: &mut Harness<'_, LdmApp>) {
     let base = demo().items[0].clone();
     let names = [
         "گزارش نهایی.pdf",
@@ -262,7 +262,7 @@ fn names_scripts(h: &mut Harness<'_, RdmApp>) {
         "nai\u{308}ve.txt",
     ];
     for (id, n) in (900..).zip(names) {
-        push(rdm_ipc::api::Event::ItemAdded(rdm_ipc::api::ItemView {
+        push(ldm_ipc::api::Event::ItemAdded(ldm_ipc::api::ItemView {
             id: ItemId(id),
             name: n.to_string(),
             ..base.clone()
@@ -276,7 +276,7 @@ fn names_scripts(h: &mut Harness<'_, RdmApp>) {
     park(h);
 }
 
-fn type_url(h: &mut Harness<'_, RdmApp>, url: &str) {
+fn type_url(h: &mut Harness<'_, LdmApp>, url: &str) {
     h.key_press_modifiers(Modifiers::COMMAND, Key::N);
     h.run();
     h.query_all_by_role(egui::accesskit::Role::TextInput)
@@ -356,7 +356,7 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.run();
         }),
         ("dlg-quit", |h| {
-            h.state_mut().act(rdm_gui::Action::Quit);
+            h.state_mut().act(ldm_gui::Action::Quit);
             h.run();
         }),
         ("dlg-progress", open_details),
@@ -374,7 +374,7 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
         }),
         ("dlg-progress-titlebar", |h| {
             h.state_mut()
-                .set_fake_titlebar(Some(rdm_gui::TitleStyle::Windows));
+                .set_fake_titlebar(Some(ldm_gui::TitleStyle::Windows));
             open_details(h);
         }),
         ("dlg-progress-connections", |h| {
@@ -466,7 +466,7 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.run();
         }),
         ("dlg-options-about", |h| {
-            h.state_mut().set_graphics(Some(rdm_gui::GraphicsInfo {
+            h.state_mut().set_graphics(Some(ldm_gui::GraphicsInfo {
                 api: "Vulkan".into(),
                 adapter: "NVIDIA GeForce GTX 1650".into(),
                 kind: "Dedicated".into(),
@@ -479,7 +479,7 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.run();
         }),
         ("dlg-options-about-end", |h| {
-            h.state_mut().set_graphics(Some(rdm_gui::GraphicsInfo {
+            h.state_mut().set_graphics(Some(ldm_gui::GraphicsInfo {
                 api: "DirectX 12".into(),
                 adapter: "Intel(R) UHD Graphics 620".into(),
                 kind: "Integrated".into(),
@@ -526,7 +526,7 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
         }),
         ("dlg-batch-browser", |h| {
             let links = (1..=20)
-                .map(|i| rdm_ipc::api::BrowserLink {
+                .map(|i| ldm_ipc::api::BrowserLink {
                     url: format!("https://dl.example.org/season-2/episode-{i:02}.mkv"),
                     text: Some(format!("Episode {i}")),
                     cookies: Some("session=1".into()),
@@ -540,13 +540,13 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
                     .lock()
                     .unwrap()
                     .link_batches
-                    .push(rdm_ipc::api::LinkBatch {
+                    .push(ldm_ipc::api::LinkBatch {
                         page: Some("https://www.example.org/shows/season-2".into()),
                         user_agent: None,
                         links,
                     });
             });
-            push(rdm_ipc::api::Event::Captured);
+            push(ldm_ipc::api::Event::Captured);
             h.run_steps(4);
             h.get_by_label("https://dl.example.org/season-2/episode-03.mkv")
                 .click();
@@ -570,13 +570,13 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             settle_batch(h);
         }),
         ("dlg-batch-pasted", |h| {
-            h.state_mut().act(rdm_gui::Action::Batch(Some(
+            h.state_mut().act(ldm_gui::Action::Batch(Some(
                 "https://mirror.example.org/set/photos-1.zip\nhttps://mirror.example.org/set/photos-2.zip\nhttps://mirror.example.org/set/photos-3.zip".into(),
             )));
             settle_batch(h);
         }),
         ("dlg-batch-run", |h| {
-            h.state_mut().act(rdm_gui::Action::Batch(Some(
+            h.state_mut().act(ldm_gui::Action::Batch(Some(
                 "https://mirror.example.org/set/backup.part1.rar\nhttps://mirror.example.org/set/backup.part2.rar".into(),
             )));
             settle_batch(h);
@@ -596,9 +596,9 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             settle_batch(h);
         }),
         ("dlg-countdown", |h| {
-            push(rdm_ipc::api::Event::Countdown(
-                rdm_ipc::api::CountdownView {
-                    action: rdm_ipc::api::WhenDone::Shutdown,
+            push(ldm_ipc::api::Event::Countdown(
+                ldm_ipc::api::CountdownView {
+                    action: ldm_ipc::api::WhenDone::Shutdown,
                     reason: "Main queue finished".into(),
                     deadline_unix: jiff::Timestamp::now().as_second() + 47,
                 },
@@ -606,16 +606,16 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.run();
         }),
         ("dlg-complete", |h| {
-            push(rdm_ipc::api::Event::Finished {
+            push(ldm_ipc::api::Event::Finished {
                 id: ItemId(6),
                 by_queue: false,
             });
             h.run();
         }),
         ("dlg-update", |h| {
-            push(rdm_ipc::api::Event::UpdateAvailable(common::update_view()));
+            push(ldm_ipc::api::Event::UpdateAvailable(common::update_view()));
             h.run();
-            h.get_by_label_contains("rdm 0.15.0 is out").click();
+            h.get_by_label_contains("LDM 0.15.0 is out").click();
             h.run();
         }),
         ("dlg-properties", |h| {
@@ -630,7 +630,7 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
 #[test]
 #[ignore = "renders PNGs with wgpu; run with `just renders`"]
 fn render_dialogs() {
-    let only = std::env::var("RDM_RENDER_ONLY").ok();
+    let only = std::env::var("LDM_RENDER_ONLY").ok();
     for (theme, t) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
         for (name, scene) in dialog_scenes() {
             if only.as_deref().is_some_and(|o| !name.contains(o)) {
@@ -657,7 +657,7 @@ fn render_dialogs() {
 #[test]
 #[ignore = "renders PNGs with wgpu; run with `just renders`"]
 fn render_screens() {
-    let only = std::env::var("RDM_RENDER_ONLY").ok();
+    let only = std::env::var("LDM_RENDER_ONLY").ok();
     for (theme, t) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
         for (name, scene) in scenes().into_iter().chain(menu_scenes()) {
             if only.as_deref().is_some_and(|o| !name.contains(o)) {

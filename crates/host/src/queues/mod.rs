@@ -8,11 +8,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use rdm_catalog::Catalog;
-use rdm_catalog::queues::{Category, QueueRow};
-use rdm_ipc::api::{ErrorCode, Event, ItemId, QueuePatch, QueueReq, Reply};
-use rdm_model::QueueId;
-use rdm_sched::service::SessionCmd;
+use ldm_catalog::Catalog;
+use ldm_catalog::queues::{Category, QueueRow};
+use ldm_ipc::api::{ErrorCode, Event, ItemId, QueuePatch, QueueReq, Reply};
+use ldm_model::QueueId;
+use ldm_sched::service::SessionCmd;
 use tokio::sync::{Notify, mpsc, watch};
 
 use scheduler::Timers;
@@ -155,7 +155,7 @@ impl Host {
         let mut takes_when_done = false;
         if let Some(a) = p.actions {
             row.actions_json = serde_json::to_string(&a).map_err(internal)?;
-            let choice = rdm_model::actions::when_done_of(&a);
+            let choice = ldm_model::actions::when_done_of(&a);
             takes_when_done = choice.is_some();
             self.check_supported(choice)?;
         }

@@ -11,7 +11,7 @@
 //!
 //! Everything is laid out in a 120 by 120 design square, the SVG's viewBox.
 
-use rdm_model::num;
+use ldm_model::num;
 
 /// Which icon to draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

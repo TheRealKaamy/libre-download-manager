@@ -12,7 +12,7 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-pub use rdm_model::{ItemId, QueueKind};
+pub use ldm_model::{ItemId, QueueKind};
 
 /// Minimum delay before re-trying a lone failing item (the engine already
 /// retried it for about a minute).

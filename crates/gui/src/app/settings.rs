@@ -3,16 +3,16 @@
 
 use std::time::{Duration, Instant};
 
-use rdm_ipc::api::{Columns, Settings, SettingsPatch, SettingsReq};
+use ldm_ipc::api::{Columns, Settings, SettingsPatch, SettingsReq};
 
-use super::{Density, RdmApp, theme_from_str, theme_str};
+use super::{Density, LdmApp, theme_from_str, theme_str};
 use crate::store::Col;
 use crate::win::Win;
 
 const URL_HISTORY_MAX: usize = 50;
 const ZOOM_STEPS: [f32; 9] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
 
-impl RdmApp {
+impl LdmApp {
     /// Change some settings. The window shows the change at once; if the host
     /// refuses it, the stored settings come back.
     pub(crate) fn update_settings(&mut self, p: SettingsPatch) {
@@ -42,7 +42,7 @@ impl RdmApp {
             self.font = f;
             self.pending_font = Some(f);
         }
-        if std::env::var_os("RDM_THEME").is_none()
+        if std::env::var_os("LDM_THEME").is_none()
             && let Some(t) = theme_from_str(&s.theme)
         {
             self.pending_theme = Some(t);

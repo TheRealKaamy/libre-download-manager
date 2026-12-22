@@ -1,5 +1,5 @@
-//! `RdmApp`: the client, the store, the open windows and the main window. The
-//! main window's panels live in sibling modules as `impl RdmApp`; the other
+//! `LdmApp`: the client, the store, the open windows and the main window. The
+//! main window's panels live in sibling modules as `impl LdmApp`; the other
 //! windows are components ([`crate::win`]) that the app draws and whose acts it
 //! carries out ([`router`]).
 
@@ -11,7 +11,7 @@ mod settings;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     AppReq, BrowserReq, Client, ItemId, NoticeLevel, QueueId, Settings, SettingsReq,
 };
 
@@ -59,14 +59,14 @@ pub enum Action {
     },
     /// Set (or clear) the "when done" action of a download or a queue; the host
     /// takes it away from wherever else it was.
-    SetWhenDone(crate::store::Holder, Option<rdm_ipc::api::WhenDone>),
+    SetWhenDone(crate::store::Holder, Option<ldm_ipc::api::WhenDone>),
     /// Help > Check for updates.
     CheckUpdates,
     /// The update window, for the newer version found.
     ShowUpdate,
     /// Don't offer this version again.
     SkipUpdate(String),
-    /// Quit rdm (the host too, not only this window).
+    /// Quit LDM (the host too, not only this window).
     Quit,
     /// Close the window (the host is quitting).
     CloseWindow,
@@ -97,12 +97,12 @@ pub(crate) struct Notice {
     pub until: Instant,
 }
 
-pub struct RdmApp {
+pub struct LdmApp {
     pub(crate) client: Box<dyn Client>,
     pub(crate) store: Store,
     next_tag: u64,
     /// Requests not answered yet: who sent them, and what they were.
-    pending: HashMap<u64, (From, rdm_ipc::api::Request)>,
+    pending: HashMap<u64, (From, ldm_ipc::api::Request)>,
     // selection
     pub(crate) sel: BTreeSet<ItemId>,
     pub(crate) anchor: Option<ItemId>,
@@ -117,16 +117,16 @@ pub struct RdmApp {
     pub(crate) focus_filter: bool,
     pub(crate) list_viewport: (f32, f32),
     /// Downloads taken from the browser, shown one at a time (File Info).
-    pub(crate) captures: VecDeque<rdm_ipc::api::Capture>,
+    pub(crate) captures: VecDeque<ldm_ipc::api::Capture>,
     /// Link lists selected in the browser, shown one at a time (batch window).
-    pub(crate) link_batches: VecDeque<rdm_ipc::api::LinkBatch>,
+    pub(crate) link_batches: VecDeque<ldm_ipc::api::LinkBatch>,
     /// The other windows, in the order they opened.
     pub(crate) wins: Vec<Open>,
     next_win: u64,
     pub(crate) frames: Frames,
     /// The user agreed to quit (or the host is quitting): don't ask again.
     quit_confirmed: bool,
-    /// Closing the main window quits rdm (no tray to keep it in).
+    /// Closing the main window quits LDM (no tray to keep it in).
     quit_on_close: bool,
     /// The download whose connection detail the host sends.
     watched: Option<ItemId>,
@@ -146,9 +146,9 @@ pub struct RdmApp {
     installed: bool,
 }
 
-impl std::fmt::Debug for RdmApp {
+impl std::fmt::Debug for LdmApp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RdmApp").finish_non_exhaustive()
+        f.debug_struct("LdmApp").finish_non_exhaustive()
     }
 }
 
@@ -195,7 +195,7 @@ pub(crate) fn theme_str(t: egui::ThemePreference) -> &'static str {
     }
 }
 
-impl RdmApp {
+impl LdmApp {
     /// Create the app. Theme and repaint waker are installed on the first frame.
     pub fn new(client: Box<dyn Client>) -> Self {
         let mut app = Self {
@@ -239,7 +239,7 @@ impl RdmApp {
         app.request(BrowserReq::Take);
         app.request(BrowserReq::TakeLinks);
         app.request(SettingsReq::Get);
-        app.pending_theme = std::env::var("RDM_THEME")
+        app.pending_theme = std::env::var("LDM_THEME")
             .ok()
             .as_deref()
             .and_then(theme_from_str);
@@ -277,7 +277,7 @@ impl RdmApp {
         self.frames.titlebar = style;
     }
 
-    /// Closing the main window quits rdm (there is no tray to keep it in), so it
+    /// Closing the main window quits LDM (there is no tray to keep it in), so it
     /// asks first when downloads are running.
     pub fn set_quit_on_close(&mut self, yes: bool) {
         self.quit_on_close = yes;
@@ -288,7 +288,7 @@ impl RdmApp {
         self.store
             .items
             .values()
-            .filter(|i| i.status == rdm_ipc::api::ItemStatus::Downloading)
+            .filter(|i| i.status == ldm_ipc::api::ItemStatus::Downloading)
             .count()
     }
 
@@ -296,7 +296,7 @@ impl RdmApp {
         self.store
             .items
             .values()
-            .any(|i| i.status == rdm_ipc::api::ItemStatus::Completed)
+            .any(|i| i.status == ldm_ipc::api::ItemStatus::Completed)
     }
 
     pub(crate) fn notify(&mut self, level: NoticeLevel, text: impl Into<String>) {
@@ -403,7 +403,7 @@ impl RdmApp {
         } else {
             // Menu row across the top; the sidebar runs down the left; toolbar, list
             // and status strip share the rest.
-            self.fake_title_panel(ui, "main", "rdm");
+            self.fake_title_panel(ui, "main", "Libre Download Manager");
             self.menu_bar(ui);
             if self.sidebar_open {
                 self.sidebar(ui);

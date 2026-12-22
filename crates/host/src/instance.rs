@@ -3,10 +3,10 @@
 //! One host per state folder: an exclusive lock on `host.lock` decides who it is
 //! (two launches at once can't both win). The host listens on a local socket
 //! (Unix socket in `$XDG_RUNTIME_DIR`, a named pipe on Windows) for length-prefixed
-//! JSON-RPC 2.0 requests and answers them with [`Host::handle`]; a second `rdm`
+//! JSON-RPC 2.0 requests and answers them with [`Host::handle`]; a second `libre-download-manager`
 //! forwards `app.show_ui` there and exits. A connection that sends
-//! `app.subscribe` also gets every event (`rdm-cli` follows downloads this way).
-//! A host started by `rdm-cli` quits by itself when idle ([`quit_when_idle`]).
+//! `app.subscribe` also gets every event (`ldm-cli` follows downloads this way).
+//! A host started by `ldm-cli` quits by itself when idle ([`quit_when_idle`]).
 
 use std::fs::File;
 use std::io;
@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use rdm_ipc::api::{ApiError, AppReq, Event, EventMsg, Request};
-use rdm_ipc::local::read_frame;
-use rdm_ipc::{EVENT_METHOD, Response, RpcError, encode_frame};
+use ldm_ipc::api::{ApiError, AppReq, Event, EventMsg, Request};
+use ldm_ipc::local::read_frame;
+use ldm_ipc::{EVENT_METHOD, Response, RpcError, encode_frame};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, info, warn};
@@ -51,11 +51,11 @@ pub fn claim(state_dir: &Path) -> io::Result<Claim> {
     }
 }
 
-pub use rdm_ipc::local::{call, name, socket_path};
+pub use ldm_ipc::local::{call, name, socket_path};
 
-/// Ask the rdm running for `state_dir` to quit (it pauses its downloads
+/// Ask the LDM running for `state_dir` to quit (it pauses its downloads
 /// first), and wait until it has let go of the folder. False when none ran.
-/// The installer uses this before it replaces or removes rdm's files.
+/// The installer uses this before it replaces or removes LDM's files.
 pub fn stop_running(state_dir: &Path, wait: Duration) -> io::Result<bool> {
     if matches!(claim(state_dir)?, Claim::Host(_)) {
         return Ok(false);
@@ -82,7 +82,7 @@ pub fn stop_running(state_dir: &Path, wait: Duration) -> io::Result<bool> {
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
-        "the running rdm didn't quit in time",
+        "the running LDM didn't quit in time",
     ))
 }
 
@@ -164,7 +164,7 @@ fn rpc_error(code: i64, message: String) -> RpcError {
 
 /// The typed request in a JSON-RPC frame, with its id, or the error answer.
 fn parse(body: &[u8]) -> Result<(Option<u64>, Request), Response> {
-    let rpc: rdm_ipc::Request = serde_json::from_slice(body)
+    let rpc: ldm_ipc::Request = serde_json::from_slice(body)
         .map_err(|e| response(None, Err(rpc_error(-32700, format!("parse error: {e}")))))?;
     let mut v = serde_json::json!({ "method": rpc.method });
     if !rpc.params.is_null() {
@@ -195,7 +195,7 @@ async fn answer(host: &Arc<Host>, id: Option<u64>, req: Request) -> Response {
 
 /// An event as a JSON-RPC notification.
 fn notification(msg: &EventMsg) -> Option<Vec<u8>> {
-    let n = rdm_ipc::Request {
+    let n = ldm_ipc::Request {
         jsonrpc: "2.0".into(),
         id: None,
         method: EVENT_METHOD.into(),
@@ -315,7 +315,7 @@ pub async fn serve(host: Arc<Host>, state_dir: PathBuf, clients: Clients) -> io:
     }
 }
 
-/// For a host that `rdm-cli` started: ask it to quit once nothing has run and
+/// For a host that `ldm-cli` started: ask it to quit once nothing has run and
 /// no client has been connected for `grace`. Checks once a second.
 pub async fn quit_when_idle(host: Arc<Host>, clients: Clients, grace: Duration) {
     let step = Duration::from_secs(1).min(grace);

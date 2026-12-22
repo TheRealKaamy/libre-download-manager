@@ -1,5 +1,5 @@
 [package]
-name = "rdm-platform"
+name = "ldm-platform"
 description = "OS integration: tray, notifications, autostart, power, connectivity, clipboard"
 version.workspace = true
 edition.workspace = true
@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rdm-model.workspace = true
+ldm-model.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -27,7 +27,7 @@ ksni = { workspace = true, optional = true }
 zbus = { workspace = true, optional = true }
 
 # Tray, notifications, keep-awake and the network check on Windows through
-# Win32 (already in the tree through tokio, mio and rdm-core; no new crates).
+# Win32 (already in the tree through tokio, mio and ldm-core; no new crates).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
@@ -44,12 +44,12 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [features]
-# Tray and notifications (the host); rdm-cli and the Android core don't need them.
+# Tray and notifications (the host); ldm-cli and the Android core don't need them.
 desktop = ["dep:ksni", "dep:zbus", "dep:arboard"]
 
 [dev-dependencies]
 # Tests clean up with the guarded `storage::remove_tree_within`.
-rdm-core.workspace = true
+ldm-core.workspace = true
 
 # Exercises the Windows tray, notifications and keep-awake (run under Wine or Windows).
 [[example]]

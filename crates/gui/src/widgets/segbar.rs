@@ -4,8 +4,8 @@
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, pos2};
-use rdm_ipc::api::Span;
-use rdm_model::num;
+use ldm_ipc::api::Span;
+use ldm_model::num;
 
 use crate::theme::{self, Palette};
 

@@ -1,4 +1,4 @@
-# rdm
+# Libre Download Manager (LDM)
 
 A download manager for Linux and Windows, written in Rust. Fast downloads in
 parts over many connections, and resume that keeps working after crashes,
@@ -15,7 +15,7 @@ fits together) before larger changes. Read only the parts the task needs.
 - **Small test files.** The tools refuse more than 256 MiB without `--allow-large`.
 - **Run tests through `just`** (release mode, low priority). Don't run plain
   `cargo test` in debug mode.
-- **Safe deletes only.** In code: `rdm_core::storage::remove_owned_file` or
+- **Safe deletes only.** In code: `ldm_core::storage::remove_owned_file` or
   `remove_tree_within`, never raw `remove_file`/`remove_dir_all`. In the shell:
   never `rm -rf $VAR/...`; use literal paths under `target/` or a scratch folder.
 - **Engine disk I/O goes through `storage::io_gate`.**
@@ -67,7 +67,7 @@ In the GUI, explanations go in "i" tooltips, not in the layout.
 | Command | What |
 |---------|------|
 | `just build` | release binaries |
-| `just test` / `just t rdm-core download` | all tests / one crate with a filter |
+| `just test` / `just t ldm-core download` | all tests / one crate with a filter |
 | `just lint`, `just fmt`, `just deny`, `just docs` | clippy, format, dependency checks, API docs |
 | `just check` | everything CI runs |
 | `just prop`, `just crash`, `just fuzz` | allocator property test, kill test, fault mixes |
@@ -93,10 +93,10 @@ In the GUI, explanations go in "i" tooltips, not in the layout.
 | `crates/sched/src/` | `schedule.rs`, `queue.rs` `QueueRunner`, `quota.rs`, `actions.rs`, `manager.rs` `Manager` (running downloads, slots), `service.rs` `run_queue` (a `Session` per run) |
 | `crates/testsrv/src/` | `http/` (`mod.rs` routing, `resource.rs` files, `sums.rs` checksum files, `admin.rs` admin API), `ftp.rs`, `stream.rs` (bodies, shared), `faults.rs` (all parameters), `state.rs`, `content.rs` |
 | `crates/host/src/` | `host.rs` `Host` (the services and the router), `ctx.rs` (shared lookups, catalog calls, events), services `app/` (snapshot, `after.rs` "when done"), `items/` (add, checksum, progress), `queues/` (runs, `scheduler.rs`), `browser.rs`, `settings.rs`; `publish.rs` (views to events), `instance.rs` (single instance, socket), `capture.rs` and `browsers.rs` (pure rules and setup), `updates.rs` (the daily update check), `net.rs`, `clip.rs`, `desktop.rs` |
-| `crates/gui/src/` | `app/` `RdmApp` (`router.rs` requests, answers and window acts; `actions.rs` commands and keys; `settings.rs`), `chrome/` (menus, toolbar, status bar, title bar), `sidebar.rs`, `list/` (header, rows, text), `store/`, `win/` the other windows as components (`mod.rs` `Window`, `Win`, `Act`; `frame.rs` the OS window around each; `progress/`, `queues/`, `options/` one file per page, `batch/`), `theme.rs` (all colors and sizes), `widgets/` (the one shared widget set; `binder.rs` forms from a list of fields) |
+| `crates/gui/src/` | `app/` `LdmApp` (`router.rs` requests, answers and window acts; `actions.rs` commands and keys; `settings.rs`), `chrome/` (menus, toolbar, status bar, title bar), `sidebar.rs`, `list/` (header, rows, text), `store/`, `win/` the other windows as components (`mod.rs` `Window`, `Win`, `Act`; `frame.rs` the OS window around each; `progress/`, `queues/`, `options/` one file per page, `batch/`), `theme.rs` (all colors and sizes), `widgets/` (the one shared widget set; `binder.rs` forms from a list of fields) |
 | `crates/model/src/` | Shared types: `ids.rs`, `kinds.rs`, `actions.rs`, `schedule.rs`, `settings.rs` (`Settings`: one field per stored key, with default and range; `SettingsPatch`), `num.rs` |
 | `crates/ipc` | API types (`Request` grouped per service: `AppReq`, `ItemReq`, `QueueReq`, `BrowserReq`, `SettingsReq`), in-process client, `local.rs` socket client (blocking `call`, async `Conn` with events) |
 | `crates/platform` | Tray, notifications, power, network, browser registration, per OS |
-| `crates/cli`, `crates/nmh`, `extension/` | `rdm-cli`, a client of the app (`connect.rs` starts `rdm --exit-when-idle` when none runs, `get.rs`, `queue.rs`, `show.rs`); browser helper; browser add-on (`just extension`) |
+| `crates/cli`, `crates/nmh`, `extension/` | `ldm-cli`, a client of the app (`connect.rs` starts `libre-download-manager --exit-when-idle` when none runs, `get.rs`, `queue.rs`, `show.rs`); browser helper; browser add-on (`just extension`) |
 | `xtask/src/` | `main.rs` `crash` (kills the app), `bench`, `icons`; `licenses.rs` and `update_info.rs` (for releases); `apps.rs` (build, start, stop the app); the bench's engine runner is `crates/core/examples/fetch.rs` |
 | Tests | `crates/core/tests/`, `crates/sched/tests/service.rs`, `crates/testsrv/tests/`, `crates/host/tests/`, `crates/cli/tests/cli.rs` (the binary against an in-process app), `crates/gui/tests/{ui,render}.rs`, unit tests in each module |

@@ -17,8 +17,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use egui::{Align, Key, Layout, Ui, vec2};
-use rdm_ipc::api::{DetailView, ItemId, ItemReq, ItemView, ProgressView, Span};
-use rdm_model::num;
+use ldm_ipc::api::{DetailView, ItemId, ItemReq, ItemView, ProgressView, Span};
+use ldm_model::num;
 
 use crate::app::Action;
 use crate::list::{bar_state, galley};
@@ -322,7 +322,7 @@ impl ProgressWin {
                 }
             }
             _ => {
-                let finished = it.status == rdm_ipc::api::ItemStatus::Completed;
+                let finished = it.status == ldm_ipc::api::ItemStatus::Completed;
                 let holder = crate::store::Holder::Item(it.id);
                 let tip = crate::win::queues::when_done_tip(sh.store.armed(), holder);
                 if let Some(a) =

@@ -1,6 +1,6 @@
 //! The tray icon on Windows: `Shell_NotifyIconW` on a hidden
 //! window that lives on its own thread with a Win32 message loop, so the icon and
-//! its menu work whether or not rdm's main window is open. Notifications are the
+//! its menu work whether or not LDM's main window is open. Notifications are the
 //! icon's balloons (Windows 10 and 11 show them as toasts).
 //!
 //! Other threads talk to the tray thread only by posting window messages; the
@@ -40,7 +40,7 @@ const WM_CLOSE_TRAY: u32 = WM_APP + 4;
 
 /// Menu entries: (id, label, command); id 0 is a separator.
 const MENU: [(usize, &str, Option<TrayCmd>); 7] = [
-    (1, "Open rdm", Some(TrayCmd::Open)),
+    (1, "Open LDM", Some(TrayCmd::Open)),
     (2, "Add URL\u{2026}", Some(TrayCmd::AddUrl)),
     (3, "Add many downloads\u{2026}", Some(TrayCmd::AddMany)),
     (0, "", None),
@@ -49,7 +49,7 @@ const MENU: [(usize, &str, Option<TrayCmd>); 7] = [
     (5, "Quit", Some(TrayCmd::Quit)),
 ];
 
-/// Shared between the tray thread and the rest of rdm.
+/// Shared between the tray thread and the rest of LDM.
 #[derive(Default)]
 struct Shared {
     state: Mutex<TrayState>,
@@ -108,7 +108,7 @@ impl WinTray {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let sh = shared.clone();
         std::thread::Builder::new()
-            .name("rdm-tray".into())
+            .name("ldm-tray".into())
             .spawn(move || {
                 // The menu callback may spawn tokio tasks.
                 let _rt = rt.enter();
@@ -189,9 +189,9 @@ fn make_icon(active: bool) -> HICON {
 
 fn tooltip(s: &TrayState) -> String {
     match s.downloading {
-        0 => "rdm: nothing is downloading".into(),
-        1 => "rdm: 1 download running".into(),
-        n => format!("rdm: {n} downloads running"),
+        0 => "LDM: nothing is downloading".into(),
+        1 => "LDM: 1 download running".into(),
+        n => format!("LDM: {n} downloads running"),
     }
 }
 
@@ -222,8 +222,8 @@ fn with_ctx<R>(f: impl FnOnce(&Ctx) -> R) -> Option<R> {
 
 /// The tray thread: window, icon, message loop.
 fn run(shared: Arc<Shared>, on: OnCmd, ready: tokio::sync::oneshot::Sender<Result<isize, String>>) {
-    let class = wide("rdm-tray-window");
-    let title = wide("rdm");
+    let class = wide("ldm-tray-window");
+    let title = wide("Libre Download Manager");
     let taskbar = wide("TaskbarCreated");
     // SAFETY: every pointer passed points into a live local buffer (`class`,
     // `title`, `taskbar`, `wc`, `msg`) that outlives the call using it; the window

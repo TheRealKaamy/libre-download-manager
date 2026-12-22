@@ -1,4 +1,4 @@
-//! rdm download engine.
+//! LDM download engine.
 //!
 //! See `docs/ARCHITECTURE.md` for how a download works. This crate has no UI,
 //! desktop or SQLite dependencies, so it can be built for Android.

@@ -7,11 +7,11 @@
 
 use std::path::PathBuf;
 
-use rdm_core::journal::{Journal, RecordState};
-use rdm_model::schedule::Schedule;
-use rdm_model::settings::Quota;
-use rdm_model::{ChecksumSource, CompletionAction, ItemId, ItemStatus};
-use rdm_testkit::TmpDir;
+use ldm_core::journal::{Journal, RecordState};
+use ldm_model::schedule::Schedule;
+use ldm_model::settings::Quota;
+use ldm_model::{ChecksumSource, CompletionAction, ItemId, ItemStatus};
+use ldm_testkit::TmpDir;
 use rusqlite::Connection;
 
 use super::{MIGRATIONS, SCHEMA_VERSION};
@@ -21,7 +21,7 @@ use crate::{Catalog, CatalogError};
 const V1_ROWS: &str = r#"
 INSERT INTO downloads (id, key, state, part_path, dest_path, total_size, resumable, etag,
   etag_weak, last_modified, content_type, bytes_durable, journal_gen, updated_unix)
-VALUES (1, 'host|18f0a-0', 'paused', '/d/a.bin.rdm-part', '/d/a.bin', 1000, 1, '"abc"', 0,
+VALUES (1, 'host|18f0a-0', 'paused', '/d/a.bin.ldm-part', '/d/a.bin', 1000, 1, '"abc"', 0,
   'Wed, 21 Oct 2015 07:28:00 GMT', 'application/octet-stream', 400, 3, 1700000000);
 INSERT INTO sources VALUES
   (1, 0, 'http://example.test/a.bin', 'http://cdn.example.test/a.bin',
@@ -111,7 +111,7 @@ fn tables(path: &std::path::Path) -> Vec<String> {
 
 #[test]
 fn every_older_schema_opens_with_its_data() {
-    let dir = TmpDir::new("rdm-cat-", "migrate");
+    let dir = TmpDir::new("ldm-cat-", "migrate");
     for schema in 1..MIGRATIONS.len() {
         let path = old_file(&dir, schema);
         let c = Catalog::open(&path).unwrap();
@@ -198,7 +198,7 @@ fn check_list(c: &Catalog, schema: usize) {
 
 #[test]
 fn a_migrated_file_has_the_same_tables_as_a_new_one() {
-    let dir = TmpDir::new("rdm-cat-", "same-tables");
+    let dir = TmpDir::new("ldm-cat-", "same-tables");
     let new = dir.join("new.db");
     drop(Catalog::open(&new).unwrap());
     for schema in 1..MIGRATIONS.len() {
@@ -211,7 +211,7 @@ fn a_migrated_file_has_the_same_tables_as_a_new_one() {
 
 #[test]
 fn a_file_from_a_newer_version_is_refused_and_left_alone() {
-    let dir = TmpDir::new("rdm-cat-", "too-new");
+    let dir = TmpDir::new("ldm-cat-", "too-new");
     let path = dir.join("newer.db");
     let conn = Connection::open(&path).unwrap();
     for sql in MIGRATIONS {

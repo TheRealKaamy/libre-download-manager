@@ -2,16 +2,16 @@
 
 use egui::{Align, Color32, CornerRadius, Layout, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::QueueId;
+use ldm_ipc::api::QueueId;
 
 use super::{shortcut, shortcut_sym};
-use crate::app::{Action, Density, RdmApp};
+use crate::app::{Action, Density, LdmApp};
 use crate::fmt;
 use crate::list::galley;
 use crate::theme::{self, Palette};
 use crate::widgets::menu::{self, Lead};
 
-impl RdmApp {
+impl LdmApp {
     /// The "when done" choices for one download or queue (radio items), plus a
     /// note when another holder has it now (choosing moves it).
     pub(crate) fn when_done_items(&mut self, ui: &mut Ui, holder: crate::store::Holder) {
@@ -80,7 +80,7 @@ impl RdmApp {
                 );
                 ui.separator();
             }
-            menu::note(ui, &format!("rdm {}", env!("CARGO_PKG_VERSION")));
+            menu::note(ui, &format!("LDM {}", env!("CARGO_PKG_VERSION")));
             menu::note(ui, "MIT license");
         });
         bar.end(ui);
@@ -221,7 +221,7 @@ impl RdmApp {
             .map(|q| (q.id, q.name.clone(), q.running))
             .collect();
         for (id, name, running) in queues {
-            let name = rdm_model::queue_display_name(&name);
+            let name = ldm_model::queue_display_name(&name);
             if running {
                 let label = format!("Stop {name}");
                 self.entry(

@@ -5,7 +5,7 @@ use egui::{
     Color32, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, Style, TextStyle, Theme,
     Visuals,
 };
-use rdm_model::num;
+use ldm_model::num;
 
 /// Colour tokens of one theme.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -435,7 +435,7 @@ pub fn fonts(choice: UiFont) -> egui::FontDefinitions {
 }
 
 fn installed_id() -> egui::Id {
-    egui::Id::new("rdm-theme-installed")
+    egui::Id::new("ldm-theme-installed")
 }
 
 pub fn is_installed(ctx: &egui::Context) -> bool {

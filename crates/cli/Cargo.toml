@@ -1,6 +1,6 @@
 [package]
-name = "rdm-cli"
-description = "rdm-cli: the command line client of the rdm app"
+name = "ldm-cli"
+description = "ldm-cli: the command line client of the LDM app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,15 +8,15 @@ rust-version.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "rdm-cli"
+name = "ldm-cli"
 path = "src/main.rs"
 
 [dependencies]
-rdm-model = { workspace = true, features = ["schedule", "settings"] }
+ldm-model = { workspace = true, features = ["schedule", "settings"] }
 anyhow.workspace = true
 clap.workspace = true
-rdm-ipc = { workspace = true, features = ["client"] }
-rdm-platform.workspace = true
+ldm-ipc = { workspace = true, features = ["client"] }
+ldm-platform.workspace = true
 jiff.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true
@@ -25,9 +25,9 @@ tracing-subscriber.workspace = true
 workspace = true
 
 [dev-dependencies]
-# The tests run rdm-cli against an app in the test process, over the socket.
-rdm-catalog.workspace = true
-rdm-core.workspace = true
-rdm-host.workspace = true
-rdm-testkit.workspace = true
-rdm-testsrv.workspace = true
+# The tests run ldm-cli against an app in the test process, over the socket.
+ldm-catalog.workspace = true
+ldm-core.workspace = true
+ldm-host.workspace = true
+ldm-testkit.workspace = true
+ldm-testsrv.workspace = true

@@ -1,8 +1,8 @@
 //! The Limits page: how much queues may download, and the total speed.
 
 use egui::{RichText, Ui, vec2};
-use rdm_ipc::api::{GlobalLimit, Quota, SettingsPatch};
-use rdm_model::num;
+use ldm_ipc::api::{GlobalLimit, Quota, SettingsPatch};
+use ldm_model::num;
 
 use crate::theme;
 use crate::widgets::controls;

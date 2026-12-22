@@ -1,11 +1,11 @@
-//! `rdm-nmh`: the browser's native-messaging host.
+//! `ldm-nmh`: the browser's native-messaging host.
 //!
-//! The browser starts it for the rdm extension and talks over stdin/stdout: each
+//! The browser starts it for the LDM extension and talks over stdin/stdout: each
 //! message is a 4-byte length in the machine's byte order, then UTF-8 JSON. It
-//! relays the extension's requests to the rdm host over its local socket, starting
+//! relays the extension's requests to the LDM host over its local socket, starting
 //! the host (in the tray) first if it isn't running, and answers:
 //! - `{"type":"capture", url, referer, cookies, user_agent, file_name, size, mime,
-//!   forced}`, answered with `{"taken": bool}`: rdm takes the download (the browser cancels
+//!   forced}`, answered with `{"taken": bool}`: LDM takes the download (the browser cancels
 //!   its own) or leaves it to the browser;
 //! - `{"type":"links", page, user_agent, links: [{url, text, cookies}]}`,
 //!   answered with `{"taken": bool}`: several links chosen at once (a selection
@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use rdm_ipc::api::BrowserReq;
-use rdm_ipc::api::{Capture, LinkBatch, Reply, Request};
+use ldm_ipc::api::BrowserReq;
+use ldm_ipc::api::{Capture, LinkBatch, Reply, Request};
 use serde_json::{Value, json};
 
 /// Browsers send at most 64 MiB to a host. A list of every link on a big page,
@@ -63,12 +63,14 @@ fn write_msg(w: &mut impl Write, v: &Value) -> io::Result<()> {
     w.flush()
 }
 
-/// The `rdm` program next to this one.
-fn rdm_exe() -> Option<PathBuf> {
+/// The `libre-download-manager` program next to this one.
+fn ldm_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let p = exe
-        .parent()?
-        .join(if cfg!(windows) { "rdm.exe" } else { "rdm" });
+    let p = exe.parent()?.join(if cfg!(windows) {
+        "libre-download-manager.exe"
+    } else {
+        "libre-download-manager"
+    });
     p.is_file().then_some(p)
 }
 
@@ -102,14 +104,14 @@ fn start_host(exe: &Path) -> io::Result<()> {
 
 /// Send `req` to the host, starting it if needed.
 fn call(state_dir: &Path, req: &Request) -> Result<Reply, String> {
-    match rdm_ipc::local::call(state_dir, req, Duration::from_millis(300)) {
+    match ldm_ipc::local::call(state_dir, req, Duration::from_millis(300)) {
         Ok(r) => return r,
-        Err(e) => eprintln!("rdm-nmh: host not reachable ({e}); starting it"),
+        Err(e) => eprintln!("ldm-nmh: host not reachable ({e}); starting it"),
     }
-    let exe = rdm_exe().ok_or("rdm isn't installed next to rdm-nmh")?;
-    start_host(&exe).map_err(|e| format!("couldn't start rdm: {e}"))?;
-    rdm_ipc::local::call(state_dir, req, Duration::from_secs(20))
-        .map_err(|e| format!("rdm didn't start: {e}"))?
+    let exe = ldm_exe().ok_or("LDM isn't installed next to ldm-nmh")?;
+    start_host(&exe).map_err(|e| format!("couldn't start LDM: {e}"))?;
+    ldm_ipc::local::call(state_dir, req, Duration::from_secs(20))
+        .map_err(|e| format!("LDM didn't start: {e}"))?
 }
 
 /// The answer to one message.
@@ -143,7 +145,7 @@ fn answer(msg: &Value, call: &mut dyn FnMut(&Request) -> Result<Reply, String>) 
 }
 
 fn main() {
-    let state_dir = rdm_platform::paths::data_dir();
+    let state_dir = ldm_platform::paths::data_dir();
     let (stdin, stdout) = (io::stdin(), io::stdout());
     let (mut input, mut output) = (stdin.lock(), stdout.lock());
     let mut relay = |r: &Request| call(&state_dir, r);
@@ -152,7 +154,7 @@ fn main() {
             Ok(Some(m)) => m,
             Ok(None) => return,
             Err(e) => {
-                eprintln!("rdm-nmh: {e}");
+                eprintln!("ldm-nmh: {e}");
                 let _ = write_msg(&mut output, &json!({ "error": e.to_string() }));
                 return;
             }
@@ -215,10 +217,10 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        let mut down = |_: &Request| Err("rdm didn't start".to_string());
+        let mut down = |_: &Request| Err("LDM didn't start".to_string());
         assert_eq!(
             answer(&msg, &mut down),
-            json!({"error": "rdm didn't start"})
+            json!({"error": "LDM didn't start"})
         );
         assert_eq!(answer(&json!({"type": "ping"}), &mut down)["ok"], true);
         assert!(answer(&json!({"type": "nope"}), &mut down)["error"].is_string());

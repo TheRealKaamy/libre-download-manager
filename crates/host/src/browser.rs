@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     AddOutcome, AddRequest, BrowserReq, BrowserSetup, BrowserView, Capture, ErrorCode, Event,
     LinkBatch, Reply,
 };
@@ -57,7 +57,7 @@ impl Host {
         Rules::new(s.browser_capture, &s.browser_types, &s.browser_skip_sites)
     }
 
-    /// A download the browser started. The answer says whether rdm takes it.
+    /// A download the browser started. The answer says whether LDM takes it.
     async fn capture(self: &Arc<Self>, c: Capture) -> ApiResult<Reply> {
         if let Err(why) = decide(&c, &self.capture_rules().await) {
             debug!(?why, "left to the browser");
@@ -90,7 +90,7 @@ impl Host {
     }
 
     /// Links the user chose in the browser. Always taken (the user asked for
-    /// rdm); the window shows them as a list to pick from.
+    /// LDM); the window shows them as a list to pick from.
     async fn capture_links(self: &Arc<Self>, mut b: LinkBatch) -> Reply {
         clean_links(&mut b);
         if b.links.is_empty() {
@@ -121,14 +121,14 @@ impl Host {
 
     fn browsers(&self) -> Vec<BrowserView> {
         let own = self.ctx.cfg.browser.as_ref().map(|p| p.own.as_path());
-        rdm_platform::browsers::BROWSERS
+        ldm_platform::browsers::BROWSERS
             .iter()
             .map(|b| browsers::view(b, own))
             .collect()
     }
 
     async fn setup_browser(&self, id: &str) -> ApiResult<BrowserSetup> {
-        let b = rdm_platform::browsers::by_id(id)
+        let b = ldm_platform::browsers::by_id(id)
             .ok_or_else(|| err(ErrorCode::NotFound, format!("no browser called {id}")))?;
         let p = self.ctx.cfg.browser.clone().ok_or_else(|| {
             err(

@@ -3,19 +3,19 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rdm_catalog::Catalog;
-use rdm_catalog::queues::{Item, ItemStatus, NewItem};
-use rdm_core::download::Policy;
-use rdm_model::ItemId;
-use rdm_sched::manager::{Done, Manager, Origin};
-use rdm_sched::queue::{ItemOutcome, QueueKind};
-use rdm_sched::service::{RunOptions, run_queue};
-use rdm_testkit::{TmpDir, within};
-use rdm_testsrv::TestServer;
+use ldm_catalog::Catalog;
+use ldm_catalog::queues::{Item, ItemStatus, NewItem};
+use ldm_core::download::Policy;
+use ldm_model::ItemId;
+use ldm_sched::manager::{Done, Manager, Origin};
+use ldm_sched::queue::{ItemOutcome, QueueKind};
+use ldm_sched::service::{RunOptions, run_queue};
+use ldm_testkit::{TmpDir, within};
+use ldm_testsrv::TestServer;
 use tokio::sync::watch;
 
 fn tmpdir(tag: &str) -> TmpDir {
-    TmpDir::new("rdm-mgr-", tag)
+    TmpDir::new("ldm-mgr-", tag)
 }
 
 fn item(c: &Catalog, url: String, dir: &std::path::Path) -> Item {
@@ -49,7 +49,7 @@ async fn global_cap_holds_back_the_second_download() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("cap");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 1).await;
+    let m = Manager::new(ldm_catalog::Db::start(c.clone()).unwrap(), 1).await;
     // ~0.5 s each at 1 MB/s.
     let a = item(&c, srv.url("/file/a.bin?size=512KiB&rate=1MB"), &dir);
     let b = item(&c, srv.url("/file/b.bin?size=64KiB"), &dir);
@@ -82,7 +82,7 @@ async fn second_start_joins_the_running_download() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("join");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 4).await;
+    let m = Manager::new(ldm_catalog::Db::start(c.clone()).unwrap(), 4).await;
     let a = item(&c, srv.url("/file/j.bin?size=512KiB&rate=2MB"), &dir);
     let mut events = m.subscribe();
     let h1 = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
@@ -92,7 +92,7 @@ async fn second_start_joins_the_running_download() {
     assert_eq!(d1, d2);
     let mut starts = 0;
     while let Ok(e) = events.try_recv() {
-        if matches!(e, rdm_sched::manager::ManagerEvent::Started { .. }) {
+        if matches!(e, ldm_sched::manager::ManagerEvent::Started { .. }) {
             starts += 1;
         }
     }
@@ -108,7 +108,7 @@ async fn stop_while_waiting_for_a_slot_pauses() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("wait");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 1).await;
+    let m = Manager::new(ldm_catalog::Db::start(c.clone()).unwrap(), 1).await;
     let a = item(&c, srv.url("/file/w1.bin?size=1MiB&rate=1MB"), &dir);
     let b = item(&c, srv.url("/file/w2.bin?size=64KiB"), &dir);
     let ha = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
@@ -133,7 +133,7 @@ async fn queue_respects_shared_cap() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("queue");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 1).await;
+    let m = Manager::new(ldm_catalog::Db::start(c.clone()).unwrap(), 1).await;
     let main = c.queue_by_name("main").unwrap().unwrap();
     let mut q = main.clone();
     q.max_parallel = 3;
@@ -162,11 +162,11 @@ async fn queue_respects_shared_cap() {
     let mut finished = 0;
     while finished < 3 {
         match within(events.recv()).await.unwrap() {
-            rdm_sched::manager::ManagerEvent::Active { .. } => {
+            ldm_sched::manager::ManagerEvent::Active { .. } => {
                 active += 1;
                 peak = peak.max(active);
             }
-            rdm_sched::manager::ManagerEvent::Finished { .. } => {
+            ldm_sched::manager::ManagerEvent::Finished { .. } => {
                 active -= 1;
                 finished += 1;
             }
@@ -187,7 +187,7 @@ async fn start_while_pausing_runs_again_afterwards() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("again");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 4).await;
+    let m = Manager::new(ldm_catalog::Db::start(c.clone()).unwrap(), 4).await;
     let a = item(&c, srv.url("/file/r.bin?size=1MiB&rate=1MB"), &dir);
     let h1 = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
     within(h1.progress.clone().wait_for(|v| v.received > 0))
@@ -222,7 +222,7 @@ async fn pausing_a_waiting_rerun_never_runs_twice() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("twice");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 4).await;
+    let m = Manager::new(ldm_catalog::Db::start(c.clone()).unwrap(), 4).await;
     let a = item(&c, srv.url("/file/t.bin?size=1MiB&rate=1MB"), &dir);
     let h1 = m.start(a.clone(), QueueKind::Download, &policy(), Origin::Manual);
     within(h1.progress.clone().wait_for(|v| v.received > 0))
@@ -253,7 +253,7 @@ async fn status_is_recorded_before_the_end_is_announced() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("order");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
-    let m = Manager::new(rdm_catalog::Db::start(c.clone()).unwrap(), 4).await;
+    let m = Manager::new(ldm_catalog::Db::start(c.clone()).unwrap(), 4).await;
     // A queue's run too: listeners read the catalog as soon as they hear of the end.
     let a = item(&c, srv.url("/file/o.bin?size=1MiB&rate=1MB"), &dir);
     let mut events = m.subscribe();
@@ -268,7 +268,7 @@ async fn status_is_recorded_before_the_end_is_announced() {
     m.stop(a.id);
     within(async {
         loop {
-            if let rdm_sched::manager::ManagerEvent::Finished { replaced, .. } =
+            if let ldm_sched::manager::ManagerEvent::Finished { replaced, .. } =
                 events.recv().await.unwrap()
             {
                 assert!(!replaced);

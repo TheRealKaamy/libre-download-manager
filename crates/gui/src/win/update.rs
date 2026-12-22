@@ -1,8 +1,8 @@
-//! "A new version of rdm is out": what changed, and where to get it.
+//! "A new version of LDM is out": what changed, and where to get it.
 
 use egui::{Key, RichText, Ui};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{NoticeLevel, UpdateView};
+use ldm_ipc::api::{NoticeLevel, UpdateView};
 
 use super::frame::{footer, heading, muted, pressed, size};
 use super::{Act, Shared, Spec, Window, close_requested};
@@ -34,7 +34,7 @@ impl Window for Update {
                     .size(theme::ICON_TOOL + 2.0)
                     .color(pal.accent_a),
             );
-            heading(ui, &format!("rdm {} is out", self.view.version));
+            heading(ui, &format!("LDM {} is out", self.view.version));
         });
         let current = sh.store.info.as_ref().map_or("", |i| i.version.as_str());
         muted(ui, &format!("You have version {current}."));

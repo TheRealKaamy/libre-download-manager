@@ -32,7 +32,7 @@ pub use options::GraphicsInfo;
 use std::time::Duration;
 
 use egui::{Ui, ViewportId};
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     ApiError, ItemId, ItemReq, NoticeLevel, QueueId, QueuePatch, Reply, Request, SettingsPatch,
 };
 
@@ -125,7 +125,7 @@ pub(crate) enum Act {
     Reorder(QueueId, Vec<ItemId>),
     /// Change a download's speed limit: shown at once, then sent.
     SpeedLimit(ItemId, Option<u64>),
-    /// The user said yes to "Quit rdm?".
+    /// The user said yes to "Quit LDM?".
     QuitNow,
     /// The countdown was answered: run the action now (`true`) or cancel it.
     Countdown(bool),
@@ -155,7 +155,7 @@ pub(crate) fn failure_message(req: &Request, e: &ApiError) -> String {
 
 /// "Couldn't ..." for a request that failed.
 pub(crate) fn failure_text(req: &Request) -> Option<&'static str> {
-    use rdm_ipc::api::{AppReq, QueueReq};
+    use ldm_ipc::api::{AppReq, QueueReq};
     Some(match req {
         Request::Items(r) => match r {
             ItemReq::Start { .. } => "Couldn't resume",
@@ -188,7 +188,7 @@ pub(crate) fn failure_text(req: &Request) -> Option<&'static str> {
             AppReq::SkipUpdate { .. } => "Couldn't skip that version",
             _ => return None,
         },
-        Request::Settings(rdm_ipc::api::SettingsReq::Update(_)) => "Couldn't save the setting",
+        Request::Settings(ldm_ipc::api::SettingsReq::Update(_)) => "Couldn't save the setting",
         _ => return None,
     })
 }
@@ -197,7 +197,7 @@ pub(crate) fn failure_text(req: &Request) -> Option<&'static str> {
 /// its download window.
 pub(crate) fn activate(store: &Store, id: ItemId) -> Option<Action> {
     let it = store.items.get(&id)?;
-    Some(if it.status == rdm_ipc::api::ItemStatus::Completed {
+    Some(if it.status == ldm_ipc::api::ItemStatus::Completed {
         Action::Open(id)
     } else {
         Action::ShowProgress(id)
@@ -374,7 +374,7 @@ impl Win {
 /// An answer to a window of the add flow. `Err`: the add failed, with why;
 /// the window shows it. Other requests that fail are reported as usual.
 pub(crate) fn add_answer(req: &Request, r: Result<Reply, ApiError>) -> Result<Vec<Act>, String> {
-    use rdm_ipc::api::AddOutcome;
+    use ldm_ipc::api::AddOutcome;
     let Request::Items(ItemReq::Add(add)) = req else {
         return Ok(r.err().map(|e| failed(req, &e)).into_iter().collect());
     };

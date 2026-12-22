@@ -2,18 +2,18 @@
 
 use egui::{CornerRadius, FontId, Painter, Rect, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{ItemId, ItemStatus, ItemView, ProgressView, QueueId};
+use ldm_ipc::api::{ItemId, ItemStatus, ItemView, ProgressView, QueueId};
 
 use super::text::{cell_text, two_lines};
 use super::{PAD, bar_state, galley, status_text, type_icon};
-use crate::app::{Action, Density, RdmApp};
+use crate::app::{Action, Density, LdmApp};
 use crate::fmt;
 use crate::store::{Col, Shown, View, shown};
 use crate::theme::{self, Palette};
 use crate::widgets::menu::{self, Lead};
 use crate::widgets::segbar::{self, Bar};
 
-impl RdmApp {
+impl LdmApp {
     pub(super) fn rows(&mut self, ui: &mut Ui, cols: &[(Col, f32, f32)], pal: &Palette) {
         let row_h = self.row_h();
         let ids: Vec<ItemId> = self.store.index().to_vec();
@@ -247,7 +247,7 @@ impl RdmApp {
         let current = self.store.items.get(&id).and_then(|i| i.queue);
         menu::submenu(ui, Lead::Icon(icon::QUEUE), "Move to queue", |ui| {
             for (q, name) in queues {
-                let label = rdm_model::queue_display_name(&name);
+                let label = ldm_model::queue_display_name(&name);
                 if menu::item(ui, Lead::Radio(current == Some(q)), label, None, true).clicked() {
                     self.act(Action::MoveToQueue(Some(q)));
                 }
@@ -375,7 +375,7 @@ fn name_cell(painter: &Painter, cell: Rect, r: &RowCtx<'_>) {
 /// The percentage and the bar with the parts.
 fn progress_cell(painter: &Painter, cell: Rect, r: &RowCtx<'_>) {
     let (it, pal, s) = (r.it, r.pal, r.s);
-    let (done, total, spans): (u64, Option<u64>, &[rdm_ipc::api::Span]) = match r.p {
+    let (done, total, spans): (u64, Option<u64>, &[ldm_ipc::api::Span]) = match r.p {
         Some(p) => (p.received, p.total.or(it.total), &p.spans),
         None => (it.done, it.total, &[]),
     };

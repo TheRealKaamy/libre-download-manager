@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use rdm_ipc::api::{AppReq, Reply, Request};
+use ldm_ipc::api::{AppReq, Reply, Request};
 
 /// Release builds only: debug builds of the app are slow and heavy to make.
 pub fn build(packages: &[&str], example: Option<&str>) -> anyhow::Result<PathBuf> {
@@ -33,10 +33,10 @@ pub fn exe(dir: &Path, name: &str) -> PathBuf {
 
 /// One blocking request to the app for `state`, waiting up to `wait` for it.
 pub fn call(state: &Path, req: impl Into<Request>, wait: Duration) -> anyhow::Result<Reply> {
-    rdm_ipc::local::call(state, &req.into(), wait)?.map_err(|e| anyhow::anyhow!(e))
+    ldm_ipc::local::call(state, &req.into(), wait)?.map_err(|e| anyhow::anyhow!(e))
 }
 
-/// Start `rdm --headless` for `state` and wait until it answers. Fails when
+/// Start `libre-download-manager --headless` for `state` and wait until it answers. Fails when
 /// another app already runs there (it would be the wrong one to kill).
 pub fn start(app: &Path, state: &Path) -> anyhow::Result<Child> {
     // Made first, so the app and its clients name the same socket.
@@ -49,11 +49,11 @@ pub fn start(app: &Path, state: &Path) -> anyhow::Result<Child> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .context("starting rdm")?;
-    call(state, AppReq::Snapshot, Duration::from_secs(15)).context("rdm doesn't answer")?;
+        .context("starting LDM")?;
+    call(state, AppReq::Snapshot, Duration::from_secs(15)).context("LDM doesn't answer")?;
     if let Some(status) = child.try_wait()? {
         bail!(
-            "rdm exited ({status}): another one runs for {}",
+            "LDM exited ({status}): another one runs for {}",
             state.display()
         );
     }
@@ -71,7 +71,7 @@ pub fn wait_for_item(state: &Path) -> anyhow::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    bail!("no download showed up in rdm")
+    bail!("no download showed up in LDM")
 }
 
 /// Ask the app for `state` to quit, if one runs, and wait until it has.
@@ -87,7 +87,7 @@ pub fn stop(state: &Path) -> anyhow::Result<()> {
         match lock.try_lock() {
             Ok(()) => return Ok(()),
             Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => bail!("rdm for {} didn't quit: {e}", state.display()),
+            Err(e) => bail!("LDM for {} didn't quit: {e}", state.display()),
         }
     }
 }

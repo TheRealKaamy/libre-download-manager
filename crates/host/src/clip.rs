@@ -2,14 +2,14 @@
 //! copying several opens the batch list. A link counts when its extension belongs
 //! to a category (zip, iso, mp4 and so on), so copying a web page address does
 //! nothing.
-//! Links already in the list are skipped (this also covers rdm's own "Copy
+//! Links already in the list are skipped (this also covers LDM's own "Copy
 //! address").
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use rdm_ipc::api::Event;
-use rdm_ipc::text::{links_in, url_extension};
+use ldm_ipc::api::Event;
+use ldm_ipc::text::{links_in, url_extension};
 use tracing::debug;
 
 use crate::host::Host;
@@ -65,7 +65,7 @@ impl Host {
 /// Watch the clipboard for the life of the host. The platform calls back on a
 /// thread of its own; the work runs on `rt`.
 pub fn watch(host: Arc<Host>, rt: tokio::runtime::Handle) {
-    rdm_platform::clipboard::watch(move |text| {
+    ldm_platform::clipboard::watch(move |text| {
         if host.is_quitting() {
             return false;
         }

@@ -1,4 +1,4 @@
-//! IPC protocol between the host and its clients (GUI, `rdm-cli`, `rdm-nmh`).
+//! IPC protocol between the host and its clients (GUI, `ldm-cli`, `ldm-nmh`).
 //!
 //! Transport: local socket (Unix domain socket / Windows named pipe) carrying
 //! length-prefixed JSON-RPC 2.0. Each frame is a 4-byte big-endian length followed by
@@ -27,7 +27,7 @@ pub const EVENT_METHOD: &str = "app.event";
 /// broken length prefix: a snapshot of a long download list is big (about
 /// 1 KiB per download), and clients that need less ask for less
 /// ([`api::ItemReq::Get`], [`api::QueueReq::List`]). The browser's own
-/// 1 MiB limit applies only between `rdm-nmh` and the browser.
+/// 1 MiB limit applies only between `ldm-nmh` and the browser.
 pub const MAX_FRAME_BYTES: u32 = 64 << 20;
 
 /// JSON-RPC 2.0 request.

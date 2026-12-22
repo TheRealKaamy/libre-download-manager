@@ -1,17 +1,17 @@
 //! Checksums the server offers: every header form servers use, and
 //! checksum files next to the download (only when switched on). Loopback only.
 
-use rdm_core::download::{self, DownloadError, Outcome, Policy};
-use rdm_core::proto::DigestOrigin;
-use rdm_core::storage::remove_tree_within;
-use rdm_testkit::TmpDir;
-use rdm_testkit::download::Fetch;
-use rdm_testsrv::{TestServer, content};
+use ldm_core::download::{self, DownloadError, Outcome, Policy};
+use ldm_core::proto::DigestOrigin;
+use ldm_core::storage::remove_tree_within;
+use ldm_testkit::TmpDir;
+use ldm_testkit::download::Fetch;
+use ldm_testsrv::{TestServer, content};
 use sha2::Digest;
 use url::Url;
 
 fn tmpdir(tag: &str) -> TmpDir {
-    TmpDir::new("rdm-ck-", tag)
+    TmpDir::new("ldm-ck-", tag)
 }
 
 fn origin(o: &Result<Outcome, DownloadError>) -> Option<DigestOrigin> {
@@ -30,7 +30,7 @@ async fn every_header_form_is_checked_and_a_wrong_one_refused() {
         ("repr", "", DigestOrigin::ReprDigest),
         ("repr512", "", DigestOrigin::ReprDigest),
         ("legacy", "", DigestOrigin::Digest),
-        // Sent only because rdm asks for it (Want-Digest).
+        // Sent only because LDM asks for it (Want-Digest).
         ("want", "", DigestOrigin::Digest),
         ("goog", "", DigestOrigin::GoogHash),
         ("content", "&no_range=1", DigestOrigin::ContentDigest),

@@ -2,7 +2,7 @@
 //! each looks for native-messaging hosts, and opening its extensions page.
 //!
 //! A native-messaging host is registered with a small JSON manifest that names the
-//! program (`rdm-nmh`) and the extension allowed to start it. Chromium-family
+//! program (`ldm-nmh`) and the extension allowed to start it. Chromium-family
 //! browsers and Firefox read it from a per-user folder on Linux and macOS, and from
 //! a per-user registry key on Windows (set here with `reg.exe`, argv only).
 //! Browsers installed as Flatpak or Snap packages can't start programs outside
@@ -13,12 +13,12 @@ use std::path::{Path, PathBuf};
 
 /// Name of the native-messaging host (manifest `name`; lower case, dots and
 /// underscores only).
-pub const HOST_NAME: &str = "rdm_bridge";
+pub const HOST_NAME: &str = "ldm_bridge";
 /// The extension's ID in Chromium browsers. Fixed by the public key in its manifest
 /// (`extension/manifest.chromium.json`), so every unpacked copy gets this ID.
 pub const CHROMIUM_EXTENSION_ID: &str = "eghnfphineofeifdcoieniijimiddfdl";
 /// The extension's ID in Firefox (`browser_specific_settings.gecko.id`).
-pub const FIREFOX_EXTENSION_ID: &str = "browser-integration@rdm.local";
+pub const FIREFOX_EXTENSION_ID: &str = "browser-integration@libre-download-manager";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
@@ -26,7 +26,7 @@ pub enum Family {
     Firefox,
 }
 
-/// One browser rdm knows how to set up.
+/// One browser LDM knows how to set up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Browser {
     /// Stable key (`chrome`, `edge`, `firefox` and so on).
@@ -61,7 +61,7 @@ impl Browser {
     }
 }
 
-/// Every browser rdm can set up.
+/// Every browser LDM can set up.
 pub const BROWSERS: [Browser; 7] = [
     Browser {
         id: "chrome",
@@ -170,7 +170,7 @@ fn linux_profile(b: &Browser) -> PathBuf {
 }
 
 /// Where the browser looks for host manifests (Linux, macOS). On Windows the
-/// manifest goes in rdm's own folder and a registry value points at it.
+/// manifest goes in LDM's own folder and a registry value points at it.
 pub fn manifest_dir(b: &Browser) -> PathBuf {
     if cfg!(target_os = "macos") {
         return home()
@@ -239,12 +239,12 @@ pub fn manifest_json(b: &Browser, nmh: &Path) -> String {
         })
         .collect();
     format!(
-        "{{\n  \"name\": \"{HOST_NAME}\",\n  \"description\": \"rdm download manager\",\n  \
+        "{{\n  \"name\": \"{HOST_NAME}\",\n  \"description\": \"Libre Download Manager\",\n  \
          \"path\": \"{path}\",\n  \"type\": \"stdio\",\n  {allowed}\n}}\n"
     )
 }
 
-/// The manifest file for `b`. `own_dir` is rdm's data folder (used on Windows).
+/// The manifest file for `b`. `own_dir` is LDM's data folder (used on Windows).
 pub fn manifest_path(b: &Browser, own_dir: &Path) -> PathBuf {
     if cfg!(windows) {
         let fam = match b.family {
@@ -259,7 +259,7 @@ pub fn manifest_path(b: &Browser, own_dir: &Path) -> PathBuf {
     }
 }
 
-/// rdm is registered with `b` (its manifest is in place).
+/// LDM is registered with `b` (its manifest is in place).
 pub fn registered(b: &Browser, own_dir: &Path) -> bool {
     let file = manifest_path(b, own_dir);
     if !file.is_file() {
@@ -284,9 +284,9 @@ pub fn register(b: &Browser, nmh: &Path, own_dir: &Path) -> io::Result<PathBuf> 
     Ok(file)
 }
 
-/// Windows: remove the registry value that points `b` at rdm's manifest, when
-/// it points at the one in `own_dir` (another copy of rdm may own it). The
-/// manifest file itself stays with rdm's data. Elsewhere there is no registry
+/// Windows: remove the registry value that points `b` at LDM's manifest, when
+/// it points at the one in `own_dir` (another copy of LDM may own it). The
+/// manifest file itself stays with LDM's data. Elsewhere there is no registry
 /// entry, so this does nothing.
 pub fn unregister(b: &Browser, own_dir: &Path) -> io::Result<()> {
     if !cfg!(windows) {
@@ -373,7 +373,7 @@ pub fn open_in(b: &Browser, url: &str) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // Its own process group: it outlives rdm.
+        // Its own process group: it outlives LDM.
         c.process_group(0);
     }
     match c.spawn() {
@@ -397,15 +397,15 @@ mod tests {
     fn manifests_name_the_host_program_and_our_extension_only() {
         let chrome = by_id("chrome").unwrap();
         let ff = by_id("firefox").unwrap();
-        let p = Path::new(r#"C:\Users\a "b"\rdm\rdm-nmh.exe"#);
+        let p = Path::new(r#"C:\Users\a "b"\LDM\ldm-nmh.exe"#);
         let c = manifest_json(&chrome, p);
         assert!(
-            c.contains(r#""path": "C:\\Users\\a \"b\"\\rdm\\rdm-nmh.exe""#),
+            c.contains(r#""path": "C:\\Users\\a \"b\"\\LDM\\ldm-nmh.exe""#),
             "{c}"
         );
         assert!(c.contains(&format!("chrome-extension://{CHROMIUM_EXTENSION_ID}/")));
         assert!(!c.contains("allowed_extensions"));
-        let f = manifest_json(&ff, Path::new("/home/u/.local/bin/rdm-nmh"));
+        let f = manifest_json(&ff, Path::new("/home/u/.local/bin/ldm-nmh"));
         assert!(f.contains(FIREFOX_EXTENSION_ID));
         assert!(f.contains(&format!("\"name\": \"{HOST_NAME}\"")));
         assert!(!f.contains("allowed_origins"));
@@ -416,13 +416,13 @@ mod tests {
     fn linux_manifest_folders() {
         let p = manifest_path(&by_id("brave").unwrap(), Path::new("/x"));
         assert!(
-            p.ends_with(".config/BraveSoftware/Brave-Browser/NativeMessagingHosts/rdm_bridge.json")
-                || p.ends_with("BraveSoftware/Brave-Browser/NativeMessagingHosts/rdm_bridge.json"),
+            p.ends_with(".config/BraveSoftware/Brave-Browser/NativeMessagingHosts/ldm_bridge.json")
+                || p.ends_with("BraveSoftware/Brave-Browser/NativeMessagingHosts/ldm_bridge.json"),
             "{p:?}"
         );
         let f = manifest_path(&by_id("firefox").unwrap(), Path::new("/x"));
         assert!(
-            f.ends_with(".mozilla/native-messaging-hosts/rdm_bridge.json"),
+            f.ends_with(".mozilla/native-messaging-hosts/ldm_bridge.json"),
             "{f:?}"
         );
     }

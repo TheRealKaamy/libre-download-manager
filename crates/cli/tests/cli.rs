@@ -1,4 +1,4 @@
-//! `rdm-cli` against an app in this process, over the real socket (loopback
+//! `ldm-cli` against an app in this process, over the real socket (loopback
 //! testsrv, no internet).
 
 use std::path::Path;
@@ -6,13 +6,13 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rdm_catalog::Catalog;
-use rdm_core::download::Policy;
-use rdm_host::{Host, HostConfig, instance};
-use rdm_ipc::api::{AppReq, ItemStatus, Reply, SettingsReq};
-use rdm_ipc::local::Conn;
-use rdm_testkit::{TmpDir, sha256_file, within};
-use rdm_testsrv::{TestServer, content};
+use ldm_catalog::Catalog;
+use ldm_core::download::Policy;
+use ldm_host::{Host, HostConfig, instance};
+use ldm_ipc::api::{AppReq, ItemStatus, Reply, SettingsReq};
+use ldm_ipc::local::Conn;
+use ldm_testkit::{TmpDir, sha256_file, within};
+use ldm_testsrv::{TestServer, content};
 
 /// An app serving the socket for `dir`, ready to answer.
 async fn app(dir: &Path) -> Arc<Host> {
@@ -43,7 +43,7 @@ async fn app(dir: &Path) -> Arc<Host> {
 }
 
 fn cli(state: &Path, args: &[&str]) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_rdm-cli"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ldm-cli"));
     c.arg("--state-dir").arg(state).args(args);
     c
 }
@@ -62,7 +62,7 @@ fn text(b: &[u8]) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn get_downloads_through_the_app_and_a_second_copy_gets_a_new_name() {
     let srv = TestServer::start().await.unwrap();
-    let dir = TmpDir::new("rdm-cli-", "get");
+    let dir = TmpDir::new("ldm-cli-", "get");
     let (state, dl) = (dir.join("state"), dir.join("dl"));
     std::fs::create_dir_all(&state).unwrap();
     let _app = app(&state).await;
@@ -100,7 +100,7 @@ async fn get_downloads_through_the_app_and_a_second_copy_gets_a_new_name() {
 #[tokio::test(flavor = "multi_thread")]
 async fn ctrl_c_pauses_and_the_same_command_resumes() {
     let srv = TestServer::start().await.unwrap();
-    let dir = TmpDir::new("rdm-cli-", "pause");
+    let dir = TmpDir::new("ldm-cli-", "pause");
     let (state, dl) = (dir.join("state"), dir.join("dl"));
     std::fs::create_dir_all(&state).unwrap();
     let h = app(&state).await;
@@ -147,7 +147,7 @@ async fn ctrl_c_pauses_and_the_same_command_resumes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn queues_are_made_filled_listed_and_run_through_the_app() {
     let srv = TestServer::start().await.unwrap();
-    let dir = TmpDir::new("rdm-cli-", "queue");
+    let dir = TmpDir::new("ldm-cli-", "queue");
     let (state, dl) = (dir.join("state"), dir.join("dl"));
     std::fs::create_dir_all(&state).unwrap();
     let h = app(&state).await;
@@ -220,7 +220,7 @@ async fn queues_are_made_filled_listed_and_run_through_the_app() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_quota_is_set_and_removed_through_the_app() {
-    let dir = TmpDir::new("rdm-cli-", "quota");
+    let dir = TmpDir::new("ldm-cli-", "quota");
     let h = app(&dir).await;
     let quota = || async {
         let Reply::Settings(s) = h.handle(SettingsReq::Get).await.unwrap() else {
@@ -239,11 +239,11 @@ async fn the_quota_is_set_and_removed_through_the_app() {
 }
 
 /// A list whose snapshot is far over the browser's 1 MiB message limit:
-/// `rdm-cli` asks only for what it needs, and the snapshot still fits a frame.
+/// `ldm-cli` asks only for what it needs, and the snapshot still fits a frame.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_long_download_list_doesnt_stop_the_cli() {
     let srv = TestServer::start().await.unwrap();
-    let dir = TmpDir::new("rdm-cli-", "long");
+    let dir = TmpDir::new("ldm-cli-", "long");
     let (state, dl) = (dir.join("state"), dir.join("dl"));
     std::fs::create_dir_all(&state).unwrap();
     let h = app(&state).await;
@@ -253,7 +253,7 @@ async fn a_long_download_list_doesnt_stop_the_cli() {
         .db()
         .call(move |c| {
             for n in 0..2000 {
-                let it = rdm_catalog::queues::NewItem {
+                let it = ldm_catalog::queues::NewItem {
                     url: format!("http://127.0.0.1:9/file/{n}.bin?sig={sig}"),
                     dest_dir: std::path::PathBuf::from("/nowhere"),
                     file_name: None,

@@ -2,13 +2,13 @@
 //! Linux reads `/proc/self/status`, Windows asks `GetProcessMemoryInfo`, macOS
 //! is not done yet.
 
-/// Memory of the running rdm process, in bytes.
+/// Memory of the running LDM process, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessMemory {
     /// In RAM right now (Linux `VmRSS`, Windows working set), shared library pages
     /// included.
     pub resident: u64,
-    /// Memory that belongs to rdm alone (Linux `RssAnon`, Windows private bytes):
+    /// Memory that belongs to LDM alone (Linux `RssAnon`, Windows private bytes):
     /// heap, buffers and driver allocations, not program code.
     pub private: u64,
     /// Threads, where the OS says.
@@ -51,7 +51,7 @@ mod tests {
 
     #[test]
     fn parses_proc_status() {
-        let s = "Name:\trdm\nVmRSS:\t  190236 kB\nRssAnon:\t   46620 kB\nRssFile:\t  1 kB\nThreads:\t25\n";
+        let s = "Name:\tldm\nVmRSS:\t  190236 kB\nRssAnon:\t   46620 kB\nRssFile:\t  1 kB\nThreads:\t25\n";
         assert_eq!(
             parse_status(s),
             Some(ProcessMemory {
@@ -60,7 +60,7 @@ mod tests {
                 threads: Some(25),
             })
         );
-        assert_eq!(parse_status("Name:\trdm\n"), None);
+        assert_eq!(parse_status("Name:\tldm\n"), None);
     }
 
     #[cfg(any(target_os = "linux", windows))]

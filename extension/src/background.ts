@@ -1,22 +1,22 @@
-// rdm browser integration.
+// LDM browser integration.
 //
-// Every download the browser starts is paused for a moment and offered to rdm
-// through the native-messaging host `rdm_bridge` (the `rdm-nmh` program). rdm
+// Every download the browser starts is paused for a moment and offered to LDM
+// through the native-messaging host `ldm_bridge` (the `ldm-nmh` program). LDM
 // decides with the user's settings (file types, sites to leave alone, on/off) and
 // answers whether it takes it. Taken: the browser's own download is cancelled and
-// removed from its list. Not taken, or rdm can't be reached: it simply continues.
+// removed from its list. Not taken, or LDM can't be reached: it simply continues.
 //
-// "Download with rdm" in the menu of a link, video or audio always goes to rdm.
+// "Download with LDM" in the menu of a link, video or audio always goes to LDM.
 // With several links selected on the page, it (and "Download selected links with
-// rdm" in the menu of a selection) sends all of them as one list: rdm shows them
+// LDM" in the menu of a selection) sends all of them as one list: LDM shows them
 // with check boxes, a folder and a queue.
 //
-// Private-window downloads always stay in the browser (they would end up in rdm's
+// Private-window downloads always stay in the browser (they would end up in LDM's
 // list otherwise).
 
-const HOST = "rdm_bridge";
-const MENU_ID = "rdm-download";
-const MENU_SELECTED = "rdm-download-selected";
+const HOST = "ldm_bridge";
+const MENU_ID = "ldm-download";
+const MENU_SELECTED = "ldm-download-selected";
 
 const api: WebExt = typeof browser !== "undefined" && browser ? browser : chrome;
 const isFirefox = api.runtime.getURL("").startsWith("moz-extension:");
@@ -57,14 +57,14 @@ async function setProblem(problem: string | null): Promise<void> {
     await api.action.setBadgeText({ text: problem ? "!" : "" });
     if (problem) await api.action.setBadgeBackgroundColor({ color: "#c62828" });
     await api.action.setTitle({
-      title: problem ? `rdm: ${problem}. Downloads stay in the browser.` : "rdm is ready",
+      title: problem ? `LDM: ${problem}. Downloads stay in the browser.` : "LDM is ready",
     });
   } catch {
     // The button can't be changed (old browser): nothing else to do.
   }
 }
 
-/** Offer a download to rdm. True when rdm takes it. */
+/** Offer a download to LDM. True when LDM takes it. */
 async function offer(msg: CaptureMsg): Promise<boolean> {
   try {
     const reply = await api.runtime.sendNativeMessage(HOST, msg);
@@ -75,7 +75,7 @@ async function offer(msg: CaptureMsg): Promise<boolean> {
     await setProblem(null);
     return reply?.taken === true;
   } catch (e) {
-    // Usually: rdm isn't set up for this browser (Options > Browsers in rdm).
+    // Usually: LDM isn't set up for this browser (Options > Browsers in LDM).
     await setProblem(e instanceof Error ? e.message : String(e));
     return false;
   }
@@ -132,12 +132,12 @@ function makeMenu(): void {
     .then(() => {
       api.contextMenus.create({
         id: MENU_ID,
-        title: "Download with rdm",
+        title: "Download with LDM",
         contexts: ["link", "video", "audio"],
       });
       api.contextMenus.create({
         id: MENU_SELECTED,
-        title: "Download selected links with rdm",
+        title: "Download selected links with LDM",
         contexts: ["selection"],
       });
     })
@@ -237,7 +237,7 @@ api.contextMenus.onClicked.addListener((info, tab) => {
   })();
 });
 
-// The toolbar button checks the connection to rdm.
+// The toolbar button checks the connection to LDM.
 api.action.onClicked.addListener(() => {
   void (async () => {
     try {

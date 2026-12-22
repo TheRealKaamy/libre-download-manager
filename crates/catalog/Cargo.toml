@@ -1,5 +1,5 @@
 [package]
-name = "rdm-catalog"
+name = "ldm-catalog"
 description = "SQLite catalog: downloads, sources, segments, rules, queues, history, settings"
 version.workspace = true
 edition.workspace = true
@@ -8,8 +8,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-rdm-model = { workspace = true, features = ["sqlite", "settings"] }
-rdm-core.workspace = true
+ldm-model = { workspace = true, features = ["sqlite", "settings"] }
+ldm-core.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -18,8 +18,8 @@ tokio = { workspace = true, default-features = false, features = ["sync"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
-rdm-model = { workspace = true, features = ["schedule"] }
-rdm-testkit.workspace = true
+ldm-model = { workspace = true, features = ["schedule"] }
+ldm-testkit.workspace = true
 
 [lints]
 workspace = true

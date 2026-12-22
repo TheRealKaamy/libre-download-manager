@@ -1,11 +1,11 @@
-//! Give memory that rdm has freed back to the system.
+//! Give memory that LDM has freed back to the system.
 //!
 //! On Linux, glibc's malloc keeps freed memory inside the process to reuse it
 //! later. After a big burst (the window open, or many downloads at once) that can
-//! be tens of MiB that rdm no longer uses. `malloc_trim` hands it back. Other
+//! be tens of MiB that LDM no longer uses. `malloc_trim` hands it back. Other
 //! systems give memory back on their own, so there this does nothing.
 
-/// Hand freed memory back to the system. Call it when rdm goes quiet (the window
+/// Hand freed memory back to the system. Call it when LDM goes quiet (the window
 /// closed, downloads stopped), not in a loop: it locks the allocator while it
 /// walks the heap.
 pub fn give_back() {

@@ -3,15 +3,15 @@
 
 use egui::{CornerRadius, FontId, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{QueueId, Schedule};
+use ldm_ipc::api::{QueueId, Schedule};
 
-use crate::app::{Action, RdmApp};
+use crate::app::{Action, LdmApp};
 use crate::list::galley;
 use crate::store::View;
 use crate::theme::{self, Palette};
 use crate::widgets::menu::{self, Lead};
 
-impl RdmApp {
+impl LdmApp {
     pub(crate) fn sidebar(&mut self, ui: &mut Ui) {
         let pal = theme::palette(ui.ctx());
         let g = theme::margin(theme::GUTTER);
@@ -89,7 +89,7 @@ impl RdmApp {
                     q.name.clone(),
                     q.running,
                     q.schedule.as_ref().is_some_and(Schedule::is_set),
-                    q.kind == rdm_ipc::api::QueueKind::Sync,
+                    q.kind == ldm_ipc::api::QueueKind::Sync,
                 )
             })
             .collect();
@@ -104,7 +104,7 @@ impl RdmApp {
                 (false, true) => Some((icon::CLOCK, pal.text2, "Scheduled")),
                 _ => None,
             };
-            let label = rdm_model::queue_display_name(&name);
+            let label = ldm_model::queue_display_name(&name);
             let r = self.node(ui, pal, View::Queue(id), glyph, label, 0, badge);
             egui::Popup::context_menu(&r)
                 .style(menu::style())

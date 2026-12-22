@@ -1,8 +1,8 @@
 //! The Downloads page: folder, connections, windows.
 
 use egui::{Key, Ui};
-use rdm_ipc::api::Settings;
-use rdm_model::settings::MAX_PARALLEL;
+use ldm_ipc::api::Settings;
+use ldm_model::settings::MAX_PARALLEL;
 
 use super::PickFor;
 use crate::theme;
@@ -75,8 +75,8 @@ pub(super) fn download_fields() -> Vec<Field<Settings>> {
             "per download, at most",
         )
         .info(
-            "rdm splits each file into parts and downloads the parts at the same \
-             time. More parts is usually faster. If a server allows fewer, rdm uses \
+            "LDM splits each file into parts and downloads the parts at the same \
+             time. More parts is usually faster. If a server allows fewer, LDM uses \
              fewer.",
         ),
         F::space(theme::SP2),
@@ -95,8 +95,8 @@ pub(super) fn download_fields() -> Vec<Field<Settings>> {
              downloading. The screen can still turn off.",
         ),
         F::check("Offer to download links I copy", |s| &mut s.clipboard_watch).info(
-            "When you copy a link to a file, like a .zip or .mp4, rdm asks if \
-             you want to download it. If you copy many links at once, rdm shows \
+            "When you copy a link to a file, like a .zip or .mp4, LDM asks if \
+             you want to download it. If you copy many links at once, LDM shows \
              them in a list so you can pick.",
         ),
         F::check("Look for a checksum file next to each download", |s| {
@@ -105,7 +105,7 @@ pub(super) fn download_fields() -> Vec<Field<Settings>> {
         .info(
             "Many sites put a small file with the checksum next to a download, \
              like file.iso.sha256 or SHA256SUMS. When the server doesn't send a \
-             checksum itself, rdm looks for such a file and uses it to check \
+             checksum itself, LDM looks for such a file and uses it to check \
              that the download is complete and not damaged.\n\n\
              This makes a few small extra requests for each download.",
         ),
@@ -115,7 +115,7 @@ pub(super) fn download_fields() -> Vec<Field<Settings>> {
             &mut s.show_file_info
         })
         .info(
-            "Before a download starts, rdm shows a window where you can change \
+            "Before a download starts, LDM shows a window where you can change \
              the name and the folder. If this is off, downloads start at once \
              and go to the usual folder.",
         ),

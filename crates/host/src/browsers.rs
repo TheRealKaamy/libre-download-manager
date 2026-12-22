@@ -1,20 +1,20 @@
-//! Setting up browsers from inside rdm (Options > Browsers).
+//! Setting up browsers from inside LDM (Options > Browsers).
 //!
-//! The extension isn't in the browsers' stores, so rdm installs it the way a
+//! The extension isn't in the browsers' stores, so LDM installs it the way a
 //! developer would, with the user clicking through a few steps:
-//! 1. register `rdm-nmh` with the browser (native-messaging manifest),
-//! 2. copy the extension into rdm's own folder (a path that stays the same across
+//! 1. register `ldm-nmh` with the browser (native-messaging manifest),
+//! 2. copy the extension into LDM's own folder (a path that stays the same across
 //!    updates; the browser keeps loading it from there),
 //! 3. open the browser's extensions page; the window shows what to click.
 //!
 //! At start-up [`refresh`] brings an existing setup up to date: the extension copy
-//! gets this version's files and the manifests point at this `rdm-nmh`.
+//! gets this version's files and the manifests point at this `ldm-nmh`.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rdm_ipc::api::{BrowserSetup, BrowserView, ErrorCode};
-use rdm_platform::browsers::{self, Browser, Family};
+use ldm_ipc::api::{BrowserSetup, BrowserView, ErrorCode};
+use ldm_platform::browsers::{self, Browser, Family};
 use tracing::{info, warn};
 
 use crate::ctx::{ApiResult, err};
@@ -22,23 +22,23 @@ use crate::ctx::{ApiResult, err};
 /// Where the browser pieces live.
 #[derive(Debug, Clone)]
 pub struct BrowserPaths {
-    /// rdm's own folder for them (`<data dir>/browser`).
+    /// LDM's own folder for them (`<data dir>/browser`).
     pub own: PathBuf,
     /// The extension as shipped (`chromium/` and `firefox/` inside), if found.
     pub bundle: Option<PathBuf>,
-    /// The `rdm-nmh` program.
+    /// The `ldm-nmh` program.
     pub nmh: PathBuf,
 }
 
 impl BrowserPaths {
-    /// The usual places, next to the running `rdm`.
+    /// The usual places, next to the running `libre-download-manager`.
     pub fn find(own: PathBuf) -> Option<Self> {
         let exe = std::env::current_exe().ok()?;
         let bin = exe.parent()?.to_path_buf();
         let nmh = bin.join(if cfg!(windows) {
-            "rdm-nmh.exe"
+            "ldm-nmh.exe"
         } else {
-            "rdm-nmh"
+            "ldm-nmh"
         });
         Some(Self {
             own,
@@ -59,15 +59,16 @@ fn family_dir(f: Family) -> &'static str {
     }
 }
 
-/// The shipped extension: `RDM_EXTENSION_DIR`, then next to the program (Windows
-/// zip, Linux tarball before install), then `share/rdm/extension` (installed),
+/// The shipped extension: `LDM_EXTENSION_DIR`, then next to the program (Windows
+/// zip, Linux tarball before install), then `share/libre-download-manager/extension` (installed),
 /// then `target/extension` (a development build in `target/<profile>/`).
 fn find_bundle(bin: &Path) -> Option<PathBuf> {
-    let env = std::env::var_os("RDM_EXTENSION_DIR").map(PathBuf::from);
+    let env = std::env::var_os("LDM_EXTENSION_DIR").map(PathBuf::from);
     let candidates = [
         env,
         Some(bin.join("extension")),
-        bin.parent().map(|p| p.join("share/rdm/extension")),
+        bin.parent()
+            .map(|p| p.join("share/libre-download-manager/extension")),
         bin.parent().map(|p| p.join("extension")),
     ];
     candidates
@@ -104,7 +105,7 @@ pub(crate) fn view(b: &Browser, own: Option<&Path>) -> BrowserView {
     }
 }
 
-/// Take back rdm's registration with every browser (the uninstaller).
+/// Take back LDM's registration with every browser (the uninstaller).
 pub fn unregister_all(own: &Path) {
     for b in &browsers::BROWSERS {
         if let Err(e) = browsers::unregister(b, own) {
@@ -141,7 +142,7 @@ pub(crate) fn setup(b: &Browser, p: &BrowserPaths) -> ApiResult<BrowserSetup> {
         return Err(err(
             ErrorCode::Unsupported,
             format!(
-                "{} is missing. Install rdm again to fix this.",
+                "{} is missing. Install LDM again to fix this.",
                 p.nmh.display()
             ),
         ));
@@ -149,7 +150,7 @@ pub(crate) fn setup(b: &Browser, p: &BrowserPaths) -> ApiResult<BrowserSetup> {
     let src = p.bundle.as_ref().ok_or_else(|| {
         err(
             ErrorCode::Unsupported,
-            "The browser extension isn't included in this copy of rdm.",
+            "The browser extension isn't included in this copy of LDM.",
         )
     })?;
     let fam = family_dir(b.family);
@@ -161,16 +162,16 @@ pub(crate) fn setup(b: &Browser, p: &BrowserPaths) -> ApiResult<BrowserSetup> {
         )
     })?;
     let xpi = (b.family == Family::Firefox)
-        .then(|| src.join("rdm-firefox.xpi"))
+        .then(|| src.join("ldm-firefox.xpi"))
         .filter(|x| x.is_file())
         .and_then(|x| {
-            let to = p.own.join("rdm-firefox.xpi");
+            let to = p.own.join("ldm-firefox.xpi");
             std::fs::copy(&x, &to).ok().map(|_| to)
         });
     browsers::register(b, &p.nmh, &p.own).map_err(|e| {
         err(
             ErrorCode::Internal,
-            format!("couldn't register rdm with {}: {e}", b.name),
+            format!("couldn't register LDM with {}: {e}", b.name),
         )
     })?;
     // A signed Firefox package installs from its file; otherwise the page where an
@@ -196,7 +197,7 @@ mod tests {
 
     #[test]
     fn copies_nested_files_and_finds_a_bundle() {
-        let base = std::env::temp_dir().join(format!("rdm-brtest-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("ldm-brtest-{}", std::process::id()));
         let src = base.join("bin/extension/chromium");
         std::fs::create_dir_all(src.join("icons")).unwrap();
         std::fs::write(src.join("manifest.json"), "{}").unwrap();
@@ -210,6 +211,6 @@ mod tests {
             find_bundle(&base.join("bin")),
             Some(base.join("bin/extension"))
         );
-        rdm_core::storage::remove_tree_within(&base, &std::env::temp_dir(), "rdm-brtest-").unwrap();
+        ldm_core::storage::remove_tree_within(&base, &std::env::temp_dir(), "ldm-brtest-").unwrap();
     }
 }

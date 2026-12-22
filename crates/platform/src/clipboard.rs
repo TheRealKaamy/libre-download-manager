@@ -10,7 +10,7 @@ use std::time::Duration;
 /// clipboard can't be opened.
 pub fn watch(mut on_change: impl FnMut(String) -> bool + Send + 'static) {
     let spawned = std::thread::Builder::new()
-        .name("rdm-clipboard".into())
+        .name("ldm-clipboard".into())
         .spawn(move || {
             let mut cb = match arboard::Clipboard::new() {
                 Ok(c) => c,

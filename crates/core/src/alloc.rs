@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use rdm_model::num;
+use ldm_model::num;
 
 /// Identifies a worker (one connection).
 pub type WorkerId = u32;

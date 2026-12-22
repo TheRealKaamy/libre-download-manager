@@ -3,7 +3,7 @@ mod common;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rdm_testsrv::TestServer;
+use ldm_testsrv::TestServer;
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -41,7 +41,7 @@ async fn https_get_and_alpn() {
     let mut c = common::connect_io(hyper_util::rt::TokioIo::new(s), "localhost".into()).await;
     let r = c.get("/file/t?size=50000&seed=2", &[]).await;
     assert_eq!(r.status, 200);
-    assert_eq!(r.body, rdm_testsrv::content::bytes(2, 0, 0, 50_000));
+    assert_eq!(r.body, ldm_testsrv::content::bytes(2, 0, 0, 50_000));
     let st = srv.stats("t");
     assert!(st.log[0].tls);
     assert_eq!(st.log[0].http_version, "HTTP/1.1");

@@ -1,6 +1,6 @@
 [package]
-name = "rdm-gui"
-description = "egui/eframe user interface (hosted by the rdm binary)"
+name = "ldm-gui"
+description = "egui/eframe user interface (hosted by the LDM binary)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,14 +11,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rdm-model = { workspace = true, features = ["schedule", "settings"] }
+ldm-model = { workspace = true, features = ["schedule", "settings"] }
 egui-phosphor.workspace = true
 rfd.workspace = true
 jiff.workspace = true
 open.workspace = true
 url.workspace = true
 serde_json.workspace = true
-rdm-ipc.workspace = true
+ldm-ipc.workspace = true
 eframe.workspace = true
 egui.workspace = true
 tracing.workspace = true

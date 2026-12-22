@@ -1,6 +1,6 @@
 [package]
-name = "rdm-host"
-description = "The rdm host process: engine + IPC server + tray + GUI"
+name = "ldm-host"
+description = "The LDM host process: engine + IPC server + tray + GUI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,22 +14,22 @@ workspace = true
 path = "src/lib.rs"
 
 [[bin]]
-name = "rdm"
+name = "libre-download-manager"
 path = "src/main.rs"
 
 [dependencies]
 minisign-verify.workspace = true
-rdm-model = { workspace = true, features = ["schedule", "settings"] }
+ldm-model = { workspace = true, features = ["schedule", "settings"] }
 anyhow.workspace = true
 interprocess.workspace = true
 jiff.workspace = true
-rdm-catalog.workspace = true
-rdm-core.workspace = true
-rdm-gui.workspace = true
-rdm-ipc = { workspace = true, features = ["client"] }
-rdm-platform = { workspace = true, features = ["desktop"] }
+ldm-catalog.workspace = true
+ldm-core.workspace = true
+ldm-gui.workspace = true
+ldm-ipc = { workspace = true, features = ["client"] }
+ldm-platform = { workspace = true, features = ["desktop"] }
 open.workspace = true
-rdm-sched.workspace = true
+ldm-sched.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -38,7 +38,7 @@ tracing-subscriber.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-rdm-testkit.workspace = true
-rdm-testsrv.workspace = true
+ldm-testkit.workspace = true
+ldm-testsrv.workspace = true
 # The soak test checks every finished file byte for byte.
 sha2.workspace = true

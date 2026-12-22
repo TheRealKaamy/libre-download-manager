@@ -131,12 +131,12 @@ impl AwakeHold {
         #[cfg(target_os = "linux")]
         {
             // `systemd-inhibit` holds a "sleep" block for as long as its command
-            // runs ("idle" would also keep the screen on under some idle daemons). The command is `cat` reading our pipe: if rdm dies, the pipe
+            // runs ("idle" would also keep the screen on under some idle daemons). The command is `cat` reading our pipe: if LDM dies, the pipe
             // closes, `cat` ends and the hold goes with it.
             let child = Command::new("systemd-inhibit")
                 .args([
                     "--what=sleep",
-                    "--who=rdm",
+                    "--who=Libre Download Manager",
                     &format!("--why={why}"),
                     "--mode=block",
                     "cat",

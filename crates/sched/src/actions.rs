@@ -12,7 +12,7 @@ use std::time::Duration;
 /// Grace period before any power action, shown as a cancelable countdown.
 pub const POWER_GRACE: Duration = Duration::from_secs(60);
 
-pub use rdm_model::CompletionAction;
+pub use ldm_model::CompletionAction;
 
 /// What the host should do when a queue finishes naturally.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

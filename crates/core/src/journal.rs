@@ -1,6 +1,6 @@
 //! Journal interface: what the engine saves so a download can resume after a
 //! crash. The SQLite implementation lives in
-//! `rdm-catalog`; [`MemJournal`] is for tests.
+//! `ldm-catalog`; [`MemJournal`] is for tests.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

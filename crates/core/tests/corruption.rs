@@ -7,29 +7,29 @@
 //! server that lies about the range it sends, no range support, chunked bodies,
 //! weak or missing validators, wrong digests, the file changing on the server
 //! (between runs and during a run), and the user stopping and resuming at random
-//! times. `RDM_FUZZ_CASES` (default 12) sets how many cases; `RDM_FUZZ_SEED`
-//! repeats a run; `RDM_FUZZ_DIR` picks the disk (default: the temp folder).
+//! times. `LDM_FUZZ_CASES` (default 12) sets how many cases; `LDM_FUZZ_SEED`
+//! repeats a run; `LDM_FUZZ_DIR` picks the disk (default: the temp folder).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rdm_core::alloc::AllocConfig;
-use rdm_core::download::{self, DownloadError, DownloadRequest, DownloadView, Outcome, Policy};
-use rdm_core::journal::{Journal, MemJournal};
-use rdm_core::storage::remove_tree_within;
-use rdm_testkit::TmpDir;
-use rdm_testkit::sha256_file;
-use rdm_testsrv::{Faults, Script, TestServer, content};
+use ldm_core::alloc::AllocConfig;
+use ldm_core::download::{self, DownloadError, DownloadRequest, DownloadView, Outcome, Policy};
+use ldm_core::journal::{Journal, MemJournal};
+use ldm_core::storage::remove_tree_within;
+use ldm_testkit::TmpDir;
+use ldm_testkit::sha256_file;
+use ldm_testsrv::{Faults, Script, TestServer, content};
 use tokio::sync::watch;
 use url::Url;
 
 fn tmpdir(tag: &str) -> TmpDir {
-    TmpDir::new_in(base_dir(), "rdm-fz-", tag)
+    TmpDir::new_in(base_dir(), "ldm-fz-", tag)
 }
 
 fn base_dir() -> PathBuf {
-    std::env::var_os("RDM_FUZZ_DIR").map_or_else(std::env::temp_dir, PathBuf::from)
+    std::env::var_os("LDM_FUZZ_DIR").map_or_else(std::env::temp_dir, PathBuf::from)
 }
 
 /// xorshift64*: small and reproducible.
@@ -57,7 +57,7 @@ fn leftovers(dir: &Path) -> Vec<String> {
         .unwrap()
         .filter_map(std::result::Result::ok)
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(".rdm-part") || n.ends_with(".rdm-tmp"))
+        .filter(|n| n.ends_with(".ldm-part") || n.ends_with(".ldm-tmp"))
         .collect()
 }
 
@@ -152,9 +152,9 @@ async fn a_partial_file_cut_short_is_downloaded_again() {
             other => panic!("expected a pause, got {other:?}"),
         };
         assert!(durable > 0, "nothing was saved before the stop");
-        let part = dir.join(format!("cut{i}.bin.rdm-part"));
+        let part = dir.join(format!("cut{i}.bin.ldm-part"));
         let f = std::fs::OpenOptions::new().write(true).open(&part).unwrap();
-        f.set_len(rdm_model::num::f64_to_u64(size as f64 * cut))
+        f.set_len(ldm_model::num::f64_to_u64(size as f64 * cut))
             .unwrap();
         drop(f);
         match run(&url, &dir, pol, j, None).await {
@@ -478,11 +478,11 @@ fn script(r: &mut Rng) -> Script {
     reason = "one long scenario that reads top to bottom"
 )]
 async fn random_faults_never_complete_a_wrong_file() {
-    let cases: u64 = std::env::var("RDM_FUZZ_CASES")
+    let cases: u64 = std::env::var("LDM_FUZZ_CASES")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(12);
-    let seed: u64 = std::env::var("RDM_FUZZ_SEED")
+    let seed: u64 = std::env::var("LDM_FUZZ_SEED")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| {
@@ -491,7 +491,7 @@ async fn random_faults_never_complete_a_wrong_file() {
                 .map_or(1, |d| d.as_secs() ^ u64::from(d.subsec_nanos()))
         })
         | 1;
-    eprintln!("fuzz: {cases} cases, RDM_FUZZ_SEED={seed}");
+    eprintln!("fuzz: {cases} cases, LDM_FUZZ_SEED={seed}");
     let srv = Arc::new(TestServer::start().await.unwrap());
     let dir = tmpdir("cases");
     let mut r = Rng(seed);

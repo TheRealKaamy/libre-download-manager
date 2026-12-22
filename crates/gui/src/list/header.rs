@@ -5,12 +5,12 @@ use egui_phosphor::regular as icon;
 
 use super::text::cell_text;
 use super::{HEADER_H, MIN_COL, PAD};
-use crate::app::RdmApp;
+use crate::app::LdmApp;
 use crate::store::{Col, Sort};
 use crate::theme::{self, Palette};
 use crate::widgets::menu::{self, Lead};
 
-impl RdmApp {
+impl LdmApp {
     pub(super) fn header(&mut self, ui: &mut Ui, cols: &[(Col, f32, f32)], pal: &Palette) {
         let width = cols.last().map_or(0.0, |c| c.2) - cols.first().map_or(0.0, |c| c.1);
         let (rect, resp) = ui.allocate_exact_size(vec2(width, HEADER_H), Sense::click());

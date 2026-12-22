@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use rdm_model::num;
+use ldm_model::num;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, sleep_until};
 

@@ -2,7 +2,7 @@
 
 use egui::{RichText, Ui};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{BrowserReq, BrowserSetup, BrowserView, Settings};
+use ldm_ipc::api::{BrowserReq, BrowserSetup, BrowserView, Settings};
 
 use crate::theme;
 use crate::widgets::binder::{self, Field, Save};
@@ -26,9 +26,9 @@ impl OptionsWin {
             );
             form::info(
                 ui,
-                "Your browser needs a small add-on to send downloads to rdm. It isn't \
+                "Your browser needs a small add-on to send downloads to LDM. It isn't \
                  in the Chrome or Firefox add-on store yet, so you add it yourself. \
-                 Click Set up, and rdm shows you what to do.",
+                 Click Set up, and LDM shows you what to do.",
             );
         });
         let shown: Vec<BrowserView> = if self.browsers.iter().any(|b| b.installed) {
@@ -88,15 +88,15 @@ pub(super) fn browser_fields() -> Vec<Field<Settings>> {
             &mut s.browser_capture
         })
         .info(
-            "When you download one of these file types in your browser, rdm \
+            "When you download one of these file types in your browser, LDM \
              downloads it instead of the browser.\n\n\
              For any other link, right-click it in the browser and choose \
-             \"Download with rdm\".",
+             \"Download with LDM\".",
         ),
         F::text("File types", |s| &mut s.browser_types, "")
             .when(capturing)
             .info(
-                "The file types rdm takes from the browser: the ending of the file \
+                "The file types LDM takes from the browser: the ending of the file \
                  name, with spaces between them. Example: zip exe mp4",
             ),
         F::text("Skip sites", |s| &mut s.browser_skip_sites, "")
@@ -126,7 +126,7 @@ fn setup_steps(ui: &mut Ui, s: &BrowserSetup) -> Option<String> {
     };
     let with_copy_page = !s.page_opened;
     if s.xpi.is_some() {
-        steps.push(format!("{name} asks to add rdm. Click Add."));
+        steps.push(format!("{name} asks to add LDM. Click Add."));
     } else if s.browser.firefox {
         steps.push(open);
         steps.push("Click \"Load Temporary Add-on...\".".into());
@@ -172,7 +172,7 @@ fn setup_steps(ui: &mut Ui, s: &BrowserSetup) -> Option<String> {
     }
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("{}.", last + 1)).color(pal.text2));
-        ui.label(format!("Done. Downloads from {name} now come to rdm."));
+        ui.label(format!("Done. Downloads from {name} now come to LDM."));
     });
     copy
 }

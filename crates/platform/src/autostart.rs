@@ -1,11 +1,11 @@
-//! Start rdm when the user signs in (OPT "start with the system"), minimized to
+//! Start LDM when the user signs in (OPT "start with the system"), minimized to
 //! the tray.
 //!
-//! - Windows: the per-user `Run` key, value `rdm` = `"<exe>" --minimized`, set with
+//! - Windows: the per-user `Run` key, value `libre-download-manager` = `"<exe>" --minimized`, set with
 //!   `reg.exe` (argv only). Task Manager's "Startup apps" can switch an entry off
 //!   without removing it (a `StartupApproved\Run` value whose first byte is odd);
 //!   such an entry counts as off, and turning the option on clears that mark.
-//! - Linux and other XDG desktops: `$XDG_CONFIG_HOME/autostart/rdm.desktop` (the
+//! - Linux and other XDG desktops: `$XDG_CONFIG_HOME/autostart/libre-download-manager.desktop` (the
 //!   file `install.sh --autostart` writes). Off = `Hidden=true` in it, as the
 //!   freedesktop autostart spec defines, so nothing is deleted.
 //! - macOS: not yet.
@@ -14,12 +14,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The name of the entry (registry value, desktop file name).
-const NAME: &str = "rdm";
+const NAME: &str = "libre-download-manager";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED_KEY: &str =
     r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
-/// Whether this system can start rdm at sign-in.
+/// Whether this system can start LDM at sign-in.
 pub fn supported() -> bool {
     !cfg!(target_os = "macos")
 }
@@ -74,7 +74,7 @@ pub fn set(on: bool, exe: &Path) -> io::Result<()> {
     }
 }
 
-/// Keep an existing entry pointing at this program (rdm was moved or updated).
+/// Keep an existing entry pointing at this program (LDM was moved or updated).
 pub fn refresh(exe: &Path) -> io::Result<()> {
     if !enabled() {
         return Ok(());
@@ -95,7 +95,7 @@ pub fn refresh(exe: &Path) -> io::Result<()> {
 
 // -- Windows ----------------------------------------------------------------------
 
-/// `"C:\path\to\rdm.exe" --minimized` (quoted: the path may hold spaces).
+/// `"C:\path\to\libre-download-manager.exe" --minimized` (quoted: the path may hold spaces).
 fn run_command(exe: &Path) -> String {
     format!("\"{}\" --minimized", exe.display())
 }
@@ -127,7 +127,7 @@ fn reg(args: &[&str]) -> io::Result<()> {
     }
 }
 
-/// The data of value `rdm` under `key`, as `reg query` prints it.
+/// The data of value `libre-download-manager` under `key`, as `reg query` prints it.
 fn reg_query(key: &str) -> Option<String> {
     let out = reg_command()
         .args(["query", key, "/v", NAME])
@@ -153,7 +153,7 @@ fn reg_query_binary(key: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// From `    rdm    REG_SZ    "C:\x\rdm.exe" --minimized`, the data after the type.
+/// From `    libre-download-manager    REG_SZ    "C:\x\libre-download-manager.exe" --minimized`, the data after the type.
 fn parse_reg_value(out: &str, kind: &str) -> Option<String> {
     out.lines().find_map(|l| {
         let (name, rest) = l.trim().split_once(kind)?;
@@ -196,8 +196,8 @@ fn exec_arg(p: &Path) -> String {
 
 fn desktop_entry(exe: &Path, on: bool) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName=rdm\nComment=Download manager\n\
-         Exec={} --minimized\nIcon=rdm\nTerminal=false\nX-GNOME-Autostart-enabled={on}\n\
+        "[Desktop Entry]\nType=Application\nName=Libre Download Manager\nComment=Download manager\n\
+         Exec={} --minimized\nIcon=libre-download-manager\nTerminal=false\nX-GNOME-Autostart-enabled={on}\n\
          Hidden={}\n",
         exec_arg(exe),
         !on
@@ -229,13 +229,13 @@ mod tests {
 
     #[test]
     fn desktop_entries_turn_on_and_off_without_deleting() {
-        let dir = std::env::temp_dir().join(format!("rdm-autostart-{}", std::process::id()));
-        let exe = Path::new("/home/u/My Apps/rdm");
+        let dir = std::env::temp_dir().join(format!("ldm-autostart-{}", std::process::id()));
+        let exe = Path::new("/home/u/My Apps/libre-download-manager");
         set_desktop(&dir, true, exe).unwrap();
         let t = std::fs::read_to_string(desktop_file(&dir)).unwrap();
         assert!(desktop_enabled(&t));
         assert!(
-            t.contains(r#"Exec="/home/u/My Apps/rdm" --minimized"#),
+            t.contains(r#"Exec="/home/u/My Apps/libre-download-manager" --minimized"#),
             "{t}"
         );
         set_desktop(&dir, false, exe).unwrap();
@@ -250,7 +250,7 @@ mod tests {
         let other = dir.join("none");
         set_desktop(&other, false, exe).unwrap();
         assert!(!other.exists());
-        rdm_core::storage::remove_tree_within(&dir, &std::env::temp_dir(), "rdm-autostart-")
+        ldm_core::storage::remove_tree_within(&dir, &std::env::temp_dir(), "ldm-autostart-")
             .unwrap();
     }
 
@@ -261,16 +261,20 @@ mod tests {
 
     #[test]
     fn windows_registry_output_and_task_manager_marks() {
-        let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    rdm    REG_SZ    \"C:\\Users\\Sam Lee\\AppData\\Local\\Programs\\rdm\\rdm.exe\" --minimized\r\n\r\n";
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    libre-download-manager    REG_SZ    \"C:\\Users\\Sam Lee\\AppData\\Local\\Programs\\LDM\\libre-download-manager.exe\" --minimized\r\n\r\n";
         assert_eq!(
             parse_reg_value(out, "REG_SZ").as_deref(),
-            Some(r#""C:\Users\Sam Lee\AppData\Local\Programs\rdm\rdm.exe" --minimized"#)
+            Some(
+                r#""C:\Users\Sam Lee\AppData\Local\Programs\LDM\libre-download-manager.exe" --minimized"#
+            )
         );
         assert_eq!(
-            run_command(Path::new(r"C:\Program Files\rdm\rdm.exe")),
-            r#""C:\Program Files\rdm\rdm.exe" --minimized"#
+            run_command(Path::new(
+                r"C:\Program Files\LDM\libre-download-manager.exe"
+            )),
+            r#""C:\Program Files\LDM\libre-download-manager.exe" --minimized"#
         );
-        let approved = "    rdm    REG_BINARY    030000000000000000000000\r\n";
+        let approved = "    libre-download-manager    REG_BINARY    030000000000000000000000\r\n";
         assert_eq!(
             parse_reg_value(approved, "REG_BINARY").as_deref(),
             Some("030000000000000000000000")

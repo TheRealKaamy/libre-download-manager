@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
-use rdm_catalog::Catalog;
-use rdm_ipc::api::{ErrorCode, Event, Reply, Settings, SettingsPatch, SettingsReq};
+use ldm_catalog::Catalog;
+use ldm_ipc::api::{ErrorCode, Event, Reply, Settings, SettingsPatch, SettingsReq};
 use tracing::info;
 
 use crate::ctx::{ApiResult, err, internal};
@@ -19,17 +19,17 @@ impl Host {
             }
             SettingsReq::Update(p) => self.update_settings(*p).await.map(|()| Reply::Ok),
             SettingsReq::Autostart => {
-                let on = tokio::task::spawn_blocking(rdm_platform::autostart::enabled)
+                let on = tokio::task::spawn_blocking(ldm_platform::autostart::enabled)
                     .await
                     .map_err(internal)?;
                 Ok(Reply::Autostart {
-                    supported: rdm_platform::autostart::supported(),
+                    supported: ldm_platform::autostart::supported(),
                     on,
                 })
             }
             SettingsReq::SetAutostart { on } => {
                 let exe = std::env::current_exe().map_err(internal)?;
-                tokio::task::spawn_blocking(move || rdm_platform::autostart::set(on, &exe))
+                tokio::task::spawn_blocking(move || ldm_platform::autostart::set(on, &exe))
                     .await
                     .map_err(internal)?
                     .map_err(|e| {
@@ -46,7 +46,7 @@ impl Host {
                 } else {
                     PathBuf::from(dir.trim())
                 };
-                let free = tokio::task::spawn_blocking(move || rdm_core::storage::free_space(&dir))
+                let free = tokio::task::spawn_blocking(move || ldm_core::storage::free_space(&dir))
                     .await
                     .ok()
                     .flatten();

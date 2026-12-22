@@ -1,7 +1,7 @@
 //! Fresh views of downloads and queues, and the events that carry them. Every
 //! service calls these after it changed something.
 
-use rdm_ipc::api::{Event, ItemId, ItemView, ItemsView, QueueId, QueueView, QueuesView};
+use ldm_ipc::api::{Event, ItemId, ItemView, ItemsView, QueueId, QueueView, QueuesView};
 use tracing::warn;
 
 use crate::ctx::ApiResult;

@@ -2,8 +2,8 @@
 
 use egui::{RichText, Ui, vec2};
 use jiff::civil::{Date, Time};
-use rdm_ipc::api::{QueueId, QueueKind, QueuePatch, QueueView};
-use rdm_model::schedule::{Days, Schedule};
+use ldm_ipc::api::{QueueId, QueueKind, QueuePatch, QueueView};
+use ldm_model::schedule::{Days, Schedule};
 
 use crate::theme;
 use crate::widgets::controls;
@@ -215,8 +215,8 @@ fn sync_row(ui: &mut Ui, id: QueueId, s: &mut Schedule) {
         ui.label(RichText::new("minutes").color(pal.text2));
         form::info(
             ui,
-            "rdm checks the files in this queue again and again, at this \
-             interval. If a file changed on the website, rdm downloads the new \
+            "LDM checks the files in this queue again and again, at this \
+             interval. If a file changed on the website, LDM downloads the new \
              version.",
         );
     });

@@ -1,6 +1,6 @@
 //! Window lifecycle test on the current desktop (hide, reopen, child windows).
 //!
-//! `cargo run -p rdm-gui --example lifecycle -- <mode>`
+//! `cargo run -p ldm-gui --example lifecycle -- <mode>`
 //! - `hide`:    open, hide the root after 1 s (`ViewportCommand::Visible(false)`), show it
 //!   again after 2 s, close at 3 s.
 //! - `reopen`:  `run_and_return`: open and close twice in one process.
@@ -17,8 +17,8 @@ fn main() -> eframe::Result<()> {
     let opts = || eframe::NativeOptions {
         run_and_return: true,
         viewport: egui::ViewportBuilder::default()
-            .with_title("rdm spike")
-            .with_app_id("rdm-spike")
+            .with_title("LDM spike")
+            .with_app_id("ldm-spike")
             .with_inner_size([480.0, 320.0]),
         ..Default::default()
     };
@@ -44,7 +44,7 @@ enum Mode {
 
 fn run(opts: eframe::NativeOptions, mode: Mode) -> eframe::Result<()> {
     eframe::run_native(
-        "rdm-spike",
+        "ldm-spike",
         opts,
         Box::new(move |_cc| {
             Ok(Box::new(Spike {
@@ -90,15 +90,15 @@ impl eframe::App for Spike {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let t = self.t0.elapsed();
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("rdm lifecycle spike");
+            ui.heading("LDM lifecycle spike");
             ui.label(format!("elapsed {:.1}s", t.as_secs_f32()));
         });
         if self.mode == Mode::Dialog {
             ui.ctx().show_viewport_immediate(
                 egui::ViewportId::from_hash_of("dialog"),
                 egui::ViewportBuilder::default()
-                    .with_title("rdm spike dialog")
-                    .with_app_id("rdm-spike")
+                    .with_title("LDM spike dialog")
+                    .with_app_id("ldm-spike")
                     .with_inner_size([320.0, 160.0])
                     .with_resizable(false),
                 |ui, _class| {

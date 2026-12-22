@@ -5,22 +5,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rdm_catalog::Catalog;
-use rdm_core::download::Policy;
-use rdm_host::{Host, HostConfig, LocalClient};
-use rdm_ipc::api::{
+use ldm_catalog::Catalog;
+use ldm_core::download::Policy;
+use ldm_host::{Host, HostConfig, LocalClient};
+use ldm_ipc::api::{
     AddOutcome, AddRequest, Client, CompletionAction, DuplicateChoice, Event, EventMsg, Incoming,
     ItemId, ItemStatus, Phase, QueueId, Reply, Request,
 };
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     AppReq, BrowserReq, GlobalLimit, ItemReq, QueueReq, SettingsPatch, SettingsReq,
 };
-use rdm_testkit::{TmpDir, within};
-use rdm_testsrv::TestServer;
+use ldm_testkit::{TmpDir, within};
+use ldm_testsrv::TestServer;
 use tokio::sync::broadcast;
 
 fn tmpdir(tag: &str) -> TmpDir {
-    TmpDir::new("rdm-host-", tag)
+    TmpDir::new("ldm-host-", tag)
 }
 
 async fn host(dir: &std::path::Path) -> Arc<Host> {
@@ -276,7 +276,7 @@ async fn remove_unfinished_deletes_part_file() {
     let Reply::Snapshot(s) = call(&h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
-    assert_eq!(s.items, [] as [rdm_ipc::api::ItemView; 0]);
+    assert_eq!(s.items, [] as [ldm_ipc::api::ItemView; 0]);
     dir.remove();
 }
 
@@ -343,7 +343,7 @@ async fn probe_suggests_name_size_and_category_folder() {
         }))
         .await
         .unwrap_err();
-    assert_eq!(e.code, rdm_ipc::api::ErrorCode::Network);
+    assert_eq!(e.code, ldm_ipc::api::ErrorCode::Network);
     // A download from the browser is checked with the browser's cookies.
     let gated = srv.url("/file/members.zip?size=1KiB&require_cookie=s%3D1");
     let probe = |cookies: Option<&str>| {
@@ -417,9 +417,9 @@ async fn overwrite_replaces_the_existing_file() {
 fn schedule(
     start: Option<jiff::civil::Time>,
     stop: Option<jiff::civil::Time>,
-) -> rdm_model::schedule::Schedule {
-    rdm_model::schedule::Schedule {
-        start: start.map(|t| (t, rdm_model::schedule::Days::Daily)),
+) -> ldm_model::schedule::Schedule {
+    ldm_model::schedule::Schedule {
+        start: start.map(|t| (t, ldm_model::schedule::Days::Daily)),
         stop,
         sync_every: None,
     }
@@ -456,7 +456,7 @@ async fn scheduler_starts_a_queue_at_its_start_time() {
         &h,
         Request::Queues(QueueReq::Update {
             id: main,
-            patch: rdm_ipc::api::QueuePatch {
+            patch: ldm_ipc::api::QueuePatch {
                 schedule: Some(Some(schedule(Some(in_secs(2)), None))),
                 ..Default::default()
             },
@@ -505,7 +505,7 @@ async fn stop_time_pauses_a_running_queue() {
         &h,
         Request::Queues(QueueReq::Update {
             id: main,
-            patch: rdm_ipc::api::QueuePatch {
+            patch: ldm_ipc::api::QueuePatch {
                 schedule: Some(Some(schedule(None, Some(in_secs(3))))),
                 ..Default::default()
             },
@@ -541,7 +541,7 @@ async fn queues_can_be_renamed_and_deleted_but_not_builtins() {
         &h,
         Request::Queues(QueueReq::Create {
             name: "nightly".into(),
-            kind: rdm_ipc::api::QueueKind::Download,
+            kind: ldm_ipc::api::QueueKind::Download,
         }),
     )
     .await
@@ -551,7 +551,7 @@ async fn queues_can_be_renamed_and_deleted_but_not_builtins() {
     let dup = h
         .handle(Request::Queues(QueueReq::Create {
             name: "nightly".into(),
-            kind: rdm_ipc::api::QueueKind::Download,
+            kind: ldm_ipc::api::QueueKind::Download,
         }))
         .await;
     assert!(dup.is_err(), "names are unique");
@@ -559,7 +559,7 @@ async fn queues_can_be_renamed_and_deleted_but_not_builtins() {
         &h,
         Request::Queues(QueueReq::Update {
             id,
-            patch: rdm_ipc::api::QueuePatch {
+            patch: ldm_ipc::api::QueuePatch {
                 name: Some("weekend".into()),
                 ..Default::default()
             },
@@ -576,7 +576,7 @@ async fn queues_can_be_renamed_and_deleted_but_not_builtins() {
             .await
             .is_err()
     );
-    let bad = serde_json::from_value::<rdm_ipc::api::QueuePatch>(
+    let bad = serde_json::from_value::<ldm_ipc::api::QueuePatch>(
         serde_json::json!({"schedule": {"start": "soon"}}),
     );
     assert!(
@@ -617,7 +617,7 @@ async fn watching_a_paused_download_sends_its_saved_map() {
     };
     assert_eq!(d.progress.id, id);
     assert_eq!(d.progress.phase, Phase::Paused);
-    assert_eq!(d.connections, [] as [rdm_ipc::api::ConnectionView; 0]);
+    assert_eq!(d.connections, [] as [ldm_ipc::api::ConnectionView; 0]);
     let on_disk: u64 = d.progress.spans.iter().map(|s| s.durable - s.start).sum();
     assert!(on_disk > 0 && on_disk == d.progress.durable);
     dir.remove();
@@ -826,7 +826,7 @@ async fn edited_address_is_checked_and_stored_like_a_new_one() {
     let target = srv.url("/file/e2.bin?size=1KiB");
     // Same address, spelled differently (scheme case, surrounding space).
     let typed = format!("  {}  ", target.replacen("http://", "HTTP://", 1));
-    let patch = |url: &str| rdm_ipc::api::ItemPatch {
+    let patch = |url: &str| ldm_ipc::api::ItemPatch {
         url: Some(url.to_string()),
         ..Default::default()
     };
@@ -876,7 +876,7 @@ async fn edited_address_is_checked_and_stored_like_a_new_one() {
 
 // -- "when done" actions ----------------------------------------------------------
 
-type Ran = Arc<std::sync::Mutex<Vec<rdm_ipc::api::WhenDone>>>;
+type Ran = Arc<std::sync::Mutex<Vec<ldm_ipc::api::WhenDone>>>;
 
 /// A host whose power actions are recorded instead of run, with a short countdown.
 async fn power_host(dir: &std::path::Path, countdown: Duration) -> (Arc<Host>, Ran) {
@@ -912,7 +912,7 @@ async fn power_host_on(
     (h, ran)
 }
 
-async fn snapshot(h: &Arc<Host>) -> rdm_ipc::api::Snapshot {
+async fn snapshot(h: &Arc<Host>) -> ldm_ipc::api::Snapshot {
     let Reply::Snapshot(s) = call(h, Request::App(AppReq::Snapshot)).await else {
         panic!()
     };
@@ -921,7 +921,7 @@ async fn snapshot(h: &Arc<Host>) -> rdm_ipc::api::Snapshot {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_after_a_download_counts_down_then_runs_once() {
-    use rdm_ipc::api::WhenDone;
+    use ldm_ipc::api::WhenDone;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("after-item");
     let (h, ran) = power_host(&dir, Duration::from_millis(300)).await;
@@ -961,7 +961,7 @@ async fn shutdown_after_a_download_counts_down_then_runs_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancelled_countdown_does_nothing() {
-    use rdm_ipc::api::WhenDone;
+    use ldm_ipc::api::WhenDone;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("after-cancel");
     let (h, ran) = power_host(&dir, Duration::from_secs(30)).await;
@@ -990,7 +990,7 @@ async fn a_cancelled_countdown_does_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_one_download_or_queue_holds_the_action() {
-    use rdm_ipc::api::{QueuePatch, WhenDone};
+    use ldm_ipc::api::{QueuePatch, WhenDone};
     let dir = tmpdir("after-one");
     let (h, _ran) = power_host(&dir, Duration::from_secs(30)).await;
     let main = snapshot(&h)
@@ -1044,7 +1044,7 @@ async fn only_one_download_or_queue_holds_the_action() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_queue_runs_its_own_action_when_it_drains() {
-    use rdm_ipc::api::{QueuePatch, WhenDone};
+    use ldm_ipc::api::{QueuePatch, WhenDone};
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("after-queue");
     let (h, ran) = power_host(&dir, Duration::from_millis(200)).await;
@@ -1082,7 +1082,7 @@ async fn a_queue_runs_its_own_action_when_it_drains() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_headless_host_refuses_power_actions() {
-    use rdm_ipc::api::WhenDone;
+    use ldm_ipc::api::WhenDone;
     let dir = tmpdir("after-headless");
     let h = host(&dir).await;
     let id = add(&h, "http://127.0.0.1:9/h.bin".into(), false, None).await;
@@ -1093,7 +1093,7 @@ async fn a_headless_host_refuses_power_actions() {
         }))
         .await;
     assert!(r.is_err());
-    // Quitting rdm needs no power backend.
+    // Quitting LDM needs no power backend.
     call(
         &h,
         Request::App(AppReq::SetWhenDone {
@@ -1109,7 +1109,7 @@ async fn a_headless_host_refuses_power_actions() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_host_per_state_folder_and_requests_over_the_socket() {
-    use rdm_host::instance::{self, Claim};
+    use ldm_host::instance::{self, Claim};
     let dir = tmpdir("instance");
     let lock = instance::claim(&dir).unwrap();
     assert!(matches!(lock, Claim::Host(_)));
@@ -1181,8 +1181,8 @@ async fn one_host_per_state_folder_and_requests_over_the_socket() {
 /// headers it adds are kept with the download.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_subscribed_socket_client_gets_events_and_adds_with_headers() {
-    use rdm_host::instance;
-    use rdm_ipc::local::Conn;
+    use ldm_host::instance;
+    use ldm_ipc::local::Conn;
     let dir = tmpdir("subscribe");
     let h = host(&dir).await;
     let clients = instance::Clients::default();
@@ -1235,7 +1235,7 @@ async fn a_subscribed_socket_client_gets_events_and_adds_with_headers() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&err, rdm_ipc::local::ConnError::Api(e) if e.code == rdm_ipc::api::ErrorCode::NotFound),
+        matches!(&err, ldm_ipc::local::ConnError::Api(e) if e.code == ldm_ipc::api::ErrorCode::NotFound),
         "{err:?}"
     );
     drop(conn);
@@ -1261,16 +1261,16 @@ async fn a_host_without_a_window_refuses_to_show_one() {
             quit: false,
         })
         .await;
-    assert_eq!(r.unwrap_err().code, rdm_ipc::api::ErrorCode::Unsupported);
+    assert_eq!(r.unwrap_err().code, ldm_ipc::api::ErrorCode::Unsupported);
     dir.remove();
 }
 
-/// A host started by rdm-cli quits once it is idle and no client is
+/// A host started by ldm-cli quits once it is idle and no client is
 /// connected, and not before.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_idle_host_with_no_clients_quits() {
-    use rdm_host::instance;
-    use rdm_ipc::local::Conn;
+    use ldm_host::instance;
+    use ldm_ipc::local::Conn;
     let dir = tmpdir("idle-quit");
     let h = host(&dir).await;
     let clients = instance::Clients::default();
@@ -1298,11 +1298,11 @@ async fn an_idle_host_with_no_clients_quits() {
     drop(conn);
     within(quit).await.unwrap();
     // Once it decided to quit, a new client is closed before any answer
-    // (rdm-cli then starts a new app).
+    // (ldm-cli then starts a new app).
     let mut late = within(Conn::connect(&dir)).await.unwrap();
     let r = within(late.call(AppReq::Hello { protocol: 3 })).await;
     assert!(
-        r.as_ref().is_err_and(rdm_ipc::local::ConnError::is_closed),
+        r.as_ref().is_err_and(ldm_ipc::local::ConnError::is_closed),
         "{r:?}"
     );
     dir.remove();
@@ -1312,8 +1312,8 @@ async fn an_idle_host_with_no_clients_quits() {
 /// connected the gate stays open, and after it closed no client gets in.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_and_the_quit_decision_dont_cross() {
-    use rdm_host::instance;
-    use rdm_ipc::local::Conn;
+    use ldm_host::instance;
+    use ldm_ipc::local::Conn;
     let dir = tmpdir("quit-gate");
     let h = host(&dir).await;
     let clients = instance::Clients::default();
@@ -1341,7 +1341,7 @@ async fn a_client_and_the_quit_decision_dont_cross() {
     let mut late = within(Conn::connect(&dir)).await.unwrap();
     let r = within(late.call(AppReq::Snapshot)).await;
     assert!(
-        r.as_ref().is_err_and(rdm_ipc::local::ConnError::is_closed),
+        r.as_ref().is_err_and(ldm_ipc::local::ConnError::is_closed),
         "{r:?}"
     );
     assert_eq!(clients.count(), 0);
@@ -1349,7 +1349,7 @@ async fn a_client_and_the_quit_decision_dont_cross() {
 }
 
 /// A quit asked for before anyone waits for it isn't lost (the installer's
-/// `rdm --quit` can reach a host that is still starting).
+/// `libre-download-manager --quit` can reach a host that is still starting).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_quit_asked_for_early_is_kept() {
     let dir = tmpdir("early-quit");
@@ -1393,7 +1393,7 @@ async fn losing_the_network_pauses_and_getting_it_back_resumes() {
         .into_iter()
         .find(|i| i.id == id)
         .unwrap();
-    assert_eq!(it.status, rdm_ipc::api::ItemStatus::Paused);
+    assert_eq!(it.status, ldm_ipc::api::ItemStatus::Paused);
     // Back online: it starts again by itself and finishes.
     h.set_online(true).await;
     wait_for(
@@ -1407,13 +1407,13 @@ async fn losing_the_network_pauses_and_getting_it_back_resumes() {
         .into_iter()
         .find(|i| i.id == id)
         .unwrap();
-    assert_eq!(it.status, rdm_ipc::api::ItemStatus::Completed);
+    assert_eq!(it.status, ldm_ipc::api::ItemStatus::Completed);
     dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_queue_stopped_by_the_network_resumes_and_only_then_runs_its_action() {
-    use rdm_ipc::api::{QueuePatch, WhenDone};
+    use ldm_ipc::api::{QueuePatch, WhenDone};
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("net-queue");
     let (h, ran) = power_host(&dir, Duration::from_millis(200)).await;
@@ -1541,7 +1541,7 @@ async fn copied_download_links_are_offered_and_others_are_not() {
             .await,
         [] as [std::string::String; 0]
     );
-    // Links already in the list (like rdm's own "Copy address"): nothing.
+    // Links already in the list (like LDM's own "Copy address"): nothing.
     add(&h, "http://127.0.0.1:9/have.zip".into(), false, None).await;
     assert_eq!(
         h.clipboard_offer("http://127.0.0.1:9/have.zip").await,
@@ -1586,7 +1586,7 @@ async fn copied_download_links_are_offered_and_others_are_not() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_action_runs_once_on_the_first_file_when_all_parts_are_done() {
-    use rdm_ipc::api::GroupAction;
+    use ldm_ipc::api::GroupAction;
     type Calls = Arc<std::sync::Mutex<Vec<(GroupAction, PathBuf)>>>;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("group");
@@ -1662,12 +1662,12 @@ async fn a_batch_action_runs_once_on_the_first_file_when_all_parts_are_done() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pasted_checksum_is_checked_and_can_be_added_after_the_download() {
-    use rdm_core::proto::{DigestAlgo, Hasher, hex_encode};
+    use ldm_core::proto::{DigestAlgo, Hasher, hex_encode};
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("checksum");
     let h = host(&dir).await;
     let mut rx = h.subscribe();
-    let data = rdm_testsrv::content::bytes(0, 0, 0, 1 << 20);
+    let data = ldm_testsrv::content::bytes(0, 0, 0, 1 << 20);
     let md5 = |d: &[u8]| {
         let mut x = Hasher::new(DigestAlgo::Md5);
         x.update(d);
@@ -1717,7 +1717,7 @@ async fn a_pasted_checksum_is_checked_and_can_be_added_after_the_download() {
         &h,
         Request::Items(ItemReq::Update {
             id,
-            patch: rdm_ipc::api::ItemPatch {
+            patch: ldm_ipc::api::ItemPatch {
                 checksum: Some(String::from_utf8(wrong).unwrap()),
                 ..Default::default()
             },
@@ -1740,7 +1740,7 @@ async fn a_pasted_checksum_is_checked_and_can_be_added_after_the_download() {
         &h,
         Request::Items(ItemReq::Update {
             id,
-            patch: rdm_ipc::api::ItemPatch {
+            patch: ldm_ipc::api::ItemPatch {
                 checksum: Some(String::new()),
                 ..Default::default()
             },
@@ -1759,7 +1759,7 @@ async fn a_pasted_checksum_is_checked_and_can_be_added_after_the_download() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_action_is_kept_across_a_restart() {
-    use rdm_ipc::api::GroupAction;
+    use ldm_ipc::api::GroupAction;
     type Calls = Arc<std::sync::Mutex<Vec<(GroupAction, PathBuf)>>>;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("group-restart");
@@ -1841,14 +1841,14 @@ async fn a_batch_action_is_kept_across_a_restart() {
     assert!(got[0].1.ends_with("kept.part1.rar"), "{:?}", got[0].1);
     assert_eq!(
         catalog.batches().unwrap(),
-        [] as [rdm_catalog::queues::Batch; 0]
+        [] as [ldm_catalog::queues::Batch; 0]
     );
     dir.remove();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_downloads_when_done_action_is_kept_across_a_restart() {
-    use rdm_ipc::api::WhenDone;
+    use ldm_ipc::api::WhenDone;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("after-restart");
     let c = Arc::new(Catalog::open(&dir.join("catalog.db")).unwrap());
@@ -1862,7 +1862,7 @@ async fn a_downloads_when_done_action_is_kept_across_a_restart() {
         }),
     )
     .await;
-    let when = |s: rdm_ipc::api::Snapshot| s.items.iter().find(|i| i.id == id).unwrap().when_done;
+    let when = |s: ldm_ipc::api::Snapshot| s.items.iter().find(|i| i.id == id).unwrap().when_done;
     // The next run still has it.
     let (h2, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30)).await;
     assert_eq!(when(snapshot(&h2).await), Some(WhenDone::Shutdown));
@@ -1879,7 +1879,7 @@ async fn a_downloads_when_done_action_is_kept_across_a_restart() {
         }),
     )
     .await;
-    c.set_item_status(id, rdm_catalog::queues::ItemStatus::Completed, None)
+    c.set_item_status(id, ldm_catalog::queues::ItemStatus::Completed, None)
         .unwrap();
     let (h4, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30)).await;
     assert_eq!(when(snapshot(&h4).await), None);
@@ -1913,7 +1913,7 @@ async fn waking_from_sleep_restarts_what_ran_once_there_is_a_network() {
         "the old connections are dropped"
     );
     // A network check that says "online" resumes it (no wait in tests: probe at once).
-    rdm_host::net::after_wake(&h, || Some(true)).await;
+    ldm_host::net::after_wake(&h, || Some(true)).await;
     wait_for(
         &mut rx,
         |e| matches!(e, Event::Finished { id: i, .. } if *i == id),
@@ -1926,7 +1926,7 @@ async fn waking_from_sleep_restarts_what_ran_once_there_is_a_network() {
         .into_iter()
         .find(|i| i.id == idle)
         .unwrap();
-    assert_ne!(it.status, rdm_ipc::api::ItemStatus::Completed);
+    assert_ne!(it.status, ldm_ipc::api::ItemStatus::Completed);
     assert!(snapshot(&h).await.online);
     dir.remove();
 }
@@ -1936,7 +1936,7 @@ async fn waking_from_sleep_restarts_what_ran_once_there_is_a_network() {
 /// the settings leave to the browser are refused without being added.
 #[tokio::test(flavor = "multi_thread")]
 async fn browser_downloads_are_taken_with_their_cookies_or_left_to_the_browser() {
-    use rdm_ipc::api::Capture;
+    use ldm_ipc::api::Capture;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("capture");
     let h = host(&dir).await;
@@ -1999,7 +1999,7 @@ async fn browser_downloads_are_taken_with_their_cookies_or_left_to_the_browser()
         call(&h, Request::Browser(BrowserReq::Capture(skipped.clone()))).await,
         Reply::Captured(false)
     );
-    // "Download with rdm" from a link's menu ignores the lists.
+    // "Download with LDM" from a link's menu ignores the lists.
     let forced = Capture {
         forced: true,
         ..skipped
@@ -2017,7 +2017,7 @@ async fn browser_downloads_are_taken_with_their_cookies_or_left_to_the_browser()
 /// (it may be closed at the moment), and the window is told.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_a_window_taken_downloads_wait_until_it_fetches_them() {
-    use rdm_ipc::api::Capture;
+    use ldm_ipc::api::Capture;
     let dir = tmpdir("capture-ui");
     let c = Arc::new(Catalog::open_in_memory().unwrap());
     let h = Host::start(
@@ -2041,7 +2041,7 @@ async fn with_a_window_taken_downloads_wait_until_it_fetches_them() {
     );
     wait_for(&mut rx, |e| matches!(e, Event::Captured)).await;
     // Not added yet: the window shows File Info first.
-    assert_eq!(snapshot(&h).await.items, [] as [rdm_ipc::api::ItemView; 0]);
+    assert_eq!(snapshot(&h).await.items, [] as [ldm_ipc::api::ItemView; 0]);
     assert_eq!(
         call(&h, Request::Browser(BrowserReq::Take)).await,
         Reply::Captures(vec![cap])
@@ -2059,7 +2059,7 @@ async fn with_a_window_taken_downloads_wait_until_it_fetches_them() {
 /// page as referrer. Duplicates and non-web links are dropped.
 #[tokio::test(flavor = "multi_thread")]
 async fn selected_links_from_the_browser_arrive_as_one_list() {
-    use rdm_ipc::api::{BrowserLink, LinkBatch};
+    use ldm_ipc::api::{BrowserLink, LinkBatch};
     let srv = TestServer::start().await.unwrap();
     let link = |name: &str, cookie: &str| {
         BrowserLink {
@@ -2173,7 +2173,7 @@ async fn settings_are_checked_together_stored_and_announced() {
         .handle(SettingsReq::Update(Box::new(bad)))
         .await
         .unwrap_err();
-    assert_eq!(e.code, rdm_ipc::api::ErrorCode::InvalidRequest);
+    assert_eq!(e.code, ldm_ipc::api::ErrorCode::InvalidRequest);
     assert!(e.message.contains("Downloads at once"), "{}", e.message);
     let Reply::Settings(s) = call(&h, SettingsReq::Get).await else {
         panic!("expected settings");
@@ -2219,7 +2219,7 @@ async fn settings_are_checked_together_stored_and_announced() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_installer_can_close_a_running_host() {
-    use rdm_host::instance::{self, Claim};
+    use ldm_host::instance::{self, Claim};
     let dir = tmpdir("installer-quit");
     let wait = Duration::from_secs(5);
     // Nothing runs: nothing to close.
@@ -2227,7 +2227,7 @@ async fn the_installer_can_close_a_running_host() {
     let none = tokio::task::spawn_blocking(move || instance::stop_running(&d, wait));
     assert!(!within(none).await.unwrap().unwrap());
 
-    // A host holds the folder like `rdm` does, and lets go once it quits.
+    // A host holds the folder like `libre-download-manager` does, and lets go once it quits.
     let Claim::Host(lock) = instance::claim(&dir).unwrap() else {
         panic!("the folder is free");
     };
@@ -2292,7 +2292,7 @@ async fn some_items_and_the_queues_without_the_whole_list() {
         panic!()
     };
     let names: Vec<_> = q.queues.iter().map(|q| q.name.as_str()).collect();
-    assert_eq!(names, [rdm_model::MAIN_QUEUE, rdm_model::SYNC_QUEUE]);
+    assert_eq!(names, [ldm_model::MAIN_QUEUE, ldm_model::SYNC_QUEUE]);
     call(&h, ItemReq::Pause { ids: vec![slow] }).await;
     h.shutdown().await;
     dir.remove();

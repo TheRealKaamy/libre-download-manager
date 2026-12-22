@@ -3,18 +3,18 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rdm_catalog::Catalog;
-use rdm_catalog::queues::{ItemStatus, NewItem};
-use rdm_model::{ChecksumSource, ItemId};
-use rdm_sched::actions::CompletionAction;
-use rdm_sched::quota::Quota;
-use rdm_sched::service::{RunOptions, RunSummary, run_queue};
-use rdm_testkit::TmpDir;
-use rdm_testsrv::TestServer;
+use ldm_catalog::Catalog;
+use ldm_catalog::queues::{ItemStatus, NewItem};
+use ldm_model::{ChecksumSource, ItemId};
+use ldm_sched::actions::CompletionAction;
+use ldm_sched::quota::Quota;
+use ldm_sched::service::{RunOptions, RunSummary, run_queue};
+use ldm_testkit::TmpDir;
+use ldm_testsrv::TestServer;
 use tokio::sync::watch;
 
 fn set_quota(c: &Catalog, quota: Option<Quota>) {
-    c.update_settings(&rdm_model::settings::SettingsPatch {
+    c.update_settings(&ldm_model::settings::SettingsPatch {
         quota: Some(quota),
         ..Default::default()
     })
@@ -22,7 +22,7 @@ fn set_quota(c: &Catalog, quota: Option<Quota>) {
 }
 
 fn tmpdir(tag: &str) -> TmpDir {
-    TmpDir::new("rdm-sched-", tag)
+    TmpDir::new("ldm-sched-", tag)
 }
 
 fn add(c: &Catalog, queue: &str, url: String, dir: &std::path::Path) -> ItemId {
@@ -63,7 +63,7 @@ async fn run(
     }
     tokio::time::timeout(
         Duration::from_secs(60),
-        run_queue(rdm_catalog::Db::start(c.clone()).unwrap(), queue, opts, rx),
+        run_queue(ldm_catalog::Db::start(c.clone()).unwrap(), queue, opts, rx),
     )
     .await
     .expect("queue run hung")
@@ -225,8 +225,8 @@ async fn quota_pauses_the_queue() {
         (1..4).contains(&done),
         "quota should stop the queue part-way ({done} done)"
     );
-    let w: Option<rdm_sched::quota::QuotaWindow> =
-        c.setting(rdm_sched::service::QUOTA_WINDOW_KEY).unwrap();
+    let w: Option<ldm_sched::quota::QuotaWindow> =
+        c.setting(ldm_sched::service::QUOTA_WINDOW_KEY).unwrap();
     assert!(w.is_some(), "window persisted");
     dir.remove();
 }
@@ -248,7 +248,7 @@ async fn sync_queue_redownloads_only_changed_files() {
     let body = std::fs::read(dir.join("sb.bin")).unwrap();
     assert_eq!(
         body,
-        rdm_testsrv::content::bytes(0, 1, 0, 512 << 10),
+        ldm_testsrv::content::bytes(0, 1, 0, 512 << 10),
         "file replaced with the new version"
     );
     assert!(
@@ -329,8 +329,8 @@ async fn resumed_bytes_are_not_counted_against_the_limit_again() {
     // Start clean, then resume under a limit the rest fits in but the file doesn't:
     // counting the bytes already on disk again would block the queue.
     c.set_setting(
-        rdm_sched::service::QUOTA_WINDOW_KEY,
-        &rdm_sched::quota::QuotaWindow::default(),
+        ldm_sched::service::QUOTA_WINDOW_KEY,
+        &ldm_sched::quota::QuotaWindow::default(),
     )
     .unwrap();
     set_quota(
@@ -369,9 +369,9 @@ async fn a_servers_checksum_is_recorded_and_a_changed_file_is_checked_against_th
     let s = run(&c, "sync", RunOptions::default(), None).await;
     assert_eq!(s.completed, vec![id]);
     let it = c.item(id).unwrap().unwrap();
-    let v0 = rdm_core::proto::stored_checksum(
-        rdm_core::proto::DigestAlgo::Sha256,
-        &rdm_testsrv::content::sha256(512 << 10, 4, 0),
+    let v0 = ldm_core::proto::stored_checksum(
+        ldm_core::proto::DigestAlgo::Sha256,
+        &ldm_testsrv::content::sha256(512 << 10, 4, 0),
     );
     assert_eq!(it.checksum.as_deref(), Some(v0.as_str()));
     assert_eq!(it.checksum_source, Some(ChecksumSource::Server));
@@ -381,9 +381,9 @@ async fn a_servers_checksum_is_recorded_and_a_changed_file_is_checked_against_th
     let s = run(&c, "sync", RunOptions::default(), None).await;
     assert_eq!(s.completed, vec![id], "{s:?}");
     let it = c.item(id).unwrap().unwrap();
-    let v1 = rdm_core::proto::stored_checksum(
-        rdm_core::proto::DigestAlgo::Sha256,
-        &rdm_testsrv::content::sha256(512 << 10, 4, 1),
+    let v1 = ldm_core::proto::stored_checksum(
+        ldm_core::proto::DigestAlgo::Sha256,
+        &ldm_testsrv::content::sha256(512 << 10, 4, 1),
     );
     assert_eq!(
         it.checksum.as_deref(),

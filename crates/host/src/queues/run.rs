@@ -4,10 +4,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jiff::Zoned;
-use rdm_catalog::queues::ItemStatus as CatStatus;
-use rdm_ipc::api::{NoticeLevel, QueueKind};
-use rdm_model::{QueueId, queue_display_name};
-use rdm_sched::service::{RunOptions, RunSummary, ServiceError, SessionCmd, run_queue_with};
+use ldm_catalog::queues::ItemStatus as CatStatus;
+use ldm_ipc::api::{NoticeLevel, QueueKind};
+use ldm_model::{QueueId, queue_display_name};
+use ldm_sched::service::{RunOptions, RunSummary, ServiceError, SessionCmd, run_queue_with};
 use tokio::sync::{mpsc, watch};
 
 use super::Session;
@@ -89,7 +89,7 @@ impl Host {
     fn open_session(
         &self,
         id: QueueId,
-        members: &[rdm_model::ItemId],
+        members: &[ldm_model::ItemId],
     ) -> ApiResult<Option<(watch::Receiver<bool>, mpsc::UnboundedReceiver<SessionCmd>)>> {
         let Ok(mut sessions) = self.queues.sessions.lock() else {
             return Err(internal("session table unavailable"));

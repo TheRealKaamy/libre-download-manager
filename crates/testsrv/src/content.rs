@@ -4,7 +4,7 @@
 //! be produced in O(len) with no storage, and tests can compute the expected digest
 //! independently of the server.
 
-use rdm_model::num;
+use ldm_model::num;
 use sha2::{Digest, Sha256};
 
 const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;

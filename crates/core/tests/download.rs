@@ -3,17 +3,17 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rdm_core::alloc::AllocConfig;
-use rdm_core::download::{self, DownloadError, Outcome, Policy};
-use rdm_core::journal::{Journal, MemJournal};
-use rdm_testkit::TmpDir;
-use rdm_testkit::download::{Fetch, policy};
-use rdm_testkit::sha256_file;
-use rdm_testsrv::{EdgeConfig, Faults, Script, TestServer, content};
+use ldm_core::alloc::AllocConfig;
+use ldm_core::download::{self, DownloadError, Outcome, Policy};
+use ldm_core::journal::{Journal, MemJournal};
+use ldm_testkit::TmpDir;
+use ldm_testkit::download::{Fetch, policy};
+use ldm_testkit::sha256_file;
+use ldm_testsrv::{EdgeConfig, Faults, Script, TestServer, content};
 use url::Url;
 
 fn tmpdir(tag: &str) -> TmpDir {
-    TmpDir::new("rdm-dl-", tag)
+    TmpDir::new("ldm-dl-", tag)
 }
 
 fn assert_content(c: &download::Completed, size: u64, seed: u64, version: u64) {
@@ -24,7 +24,7 @@ fn assert_content(c: &download::Completed, size: u64, seed: u64, version: u64) {
         content::sha256(size, seed, version),
         "content mismatch"
     );
-    let part = format!("{}.rdm-part", c.path.display());
+    let part = format!("{}.ldm-part", c.path.display());
     assert!(
         !std::path::Path::new(&part).exists(),
         "part file left behind"
@@ -230,7 +230,7 @@ async fn pause_then_resume_completes_without_refetching() {
         panic!("expected pause, got {:?}", r.out)
     };
     assert!(durable > 0, "nothing durable after 1.5 s");
-    assert!(dir.join("pr.bin.rdm-part").exists());
+    assert!(dir.join("pr.bin.ldm-part").exists());
     let sent_before = srv.stats("pr.bin").bytes_sent;
     let r = Fetch::new(&url, &dir).journal(j).run().await;
     let c = r.completed();
@@ -263,7 +263,7 @@ async fn resume_detects_changed_file_and_restarts_only_with_consent() {
         r.out
     );
     assert!(
-        dir.join("cr.bin.rdm-part").exists(),
+        dir.join("cr.bin.ldm-part").exists(),
         "partial data must be kept"
     );
     let r = Fetch::new(&url, &dir)
@@ -344,7 +344,7 @@ async fn digests_verify_or_fail() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pasted_md5_or_sha1_is_checked_before_the_file_gets_its_name() {
-    use rdm_core::proto::{DigestAlgo, Hasher};
+    use ldm_core::proto::{DigestAlgo, Hasher};
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("md5");
     let size = 3usize << 20;
@@ -571,7 +571,7 @@ async fn learned_host_cap_is_used_next_time() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn check_remote_detects_changes() {
-    use rdm_core::download::{RemoteState, check_remote};
+    use ldm_core::download::{RemoteState, check_remote};
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("check");
     let j: Arc<dyn Journal> = Arc::new(MemJournal::default());
@@ -594,7 +594,7 @@ async fn check_remote_detects_changes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn probe_reports_name_size_and_resumability_without_downloading() {
-    use rdm_core::download::probe;
+    use ldm_core::download::probe;
     let srv = TestServer::start().await.unwrap();
     let u = Url::parse(&srv.url(
         "/redirect/2/file/p.bin?size=3MiB&id=pr&cd_star=..%2Freport%20q3.pdf&ctype=application/pdf",
@@ -625,8 +625,8 @@ fn early_record(
     dir: &std::path::Path,
     name: &str,
     size: u64,
-) -> rdm_core::journal::JournalRecord {
-    use rdm_core::journal::{JournalRecord, RecordState, SourceRecord};
+) -> ldm_core::journal::JournalRecord {
+    use ldm_core::journal::{JournalRecord, RecordState, SourceRecord};
     let dest = dir.join(name);
     JournalRecord {
         key: key.into(),
@@ -636,16 +636,16 @@ fn early_record(
             final_url: Some(url.into()),
             headers: vec![],
         }],
-        part_path: rdm_core::storage::part_path_for(&dest),
+        part_path: ldm_core::storage::part_path_for(&dest),
         dest_path: dest,
         resumable: true,
-        identity: rdm_core::proto::Identity {
+        identity: ldm_core::proto::Identity {
             total: Some(size),
             ..Default::default()
         },
         expected_digest: None,
         actual_sha256: None,
-        segments: vec![rdm_core::alloc::SegSnap {
+        segments: vec![ldm_core::alloc::SegSnap {
             start: 0,
             end: size,
             mark: 0,
@@ -692,7 +692,7 @@ async fn crash_right_after_part_file_creation_resumes_into_it() {
         "cc.bin",
         1 << 20,
     );
-    drop(rdm_core::storage::PartFile::create(&rec.part_path, Some(1 << 20)).unwrap());
+    drop(ldm_core::storage::PartFile::create(&rec.part_path, Some(1 << 20)).unwrap());
     j.commit(&rec).unwrap();
     let r = Fetch::new(&url, &dir).journal(j).run().await;
     let c = r.completed();
@@ -723,7 +723,7 @@ async fn a_fully_saved_download_finishes_even_if_the_server_cant_resume() {
     );
     rec.resumable = false;
     rec.segments[0].mark = size;
-    let part = rdm_core::storage::PartFile::create(&rec.part_path, Some(size)).unwrap();
+    let part = ldm_core::storage::PartFile::create(&rec.part_path, Some(size)).unwrap();
     part.write_at(0, &content::bytes(12, 0, 0, usize::try_from(size).unwrap()))
         .unwrap();
     drop(part);
@@ -744,7 +744,7 @@ async fn a_fully_saved_download_finishes_even_if_the_server_cant_resume() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn speed_limit_holds_and_can_change_while_running() {
-    use rdm_core::limit::Limiter;
+    use ldm_core::limit::Limiter;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("limit");
     // 2 MiB at 1 MB/s over one connection. The limiter lets one burst through at
@@ -836,7 +836,7 @@ async fn a_new_address_for_the_same_file_resumes_where_it_stopped() {
         r.out
     );
     assert!(
-        dir.join("big.bin.rdm-part").exists(),
+        dir.join("big.bin.ldm-part").exists(),
         "partial data must be kept"
     );
 
@@ -848,7 +848,7 @@ async fn a_new_address_for_the_same_file_resumes_where_it_stopped() {
     assert_content(c, 72 << 20, 9, 0);
     // Apart from the small check samples, no request asks for a saved byte. (The
     // server's own byte count isn't used: it includes what it pushed into the
-    // socket before a connection rdm no longer needed was closed.)
+    // socket before a connection LDM no longer needed was closed.)
     for l in &srv.stats("new.bin").log {
         let Some((a, b)) = l.range.as_deref().and_then(|r| {
             let (a, b) = r.strip_prefix("bytes=")?.split_once('-')?;

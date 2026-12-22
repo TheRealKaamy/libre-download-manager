@@ -9,7 +9,7 @@
 //! Released versions and their schema: 0.1 and 0.2 at 4, 0.3.0 at 5, 0.3.1 at
 //! 6, 0.4.0 and later at 7.
 
-use rdm_model::num;
+use ldm_model::num;
 use rusqlite::Connection;
 
 use crate::CatalogError;
@@ -135,7 +135,7 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE items ADD COLUMN verified INTEGER;
     ",
     // v6 (additive): a batch's "when every part is done" action, kept
-    // across restarts. `action_json` is rdm-ipc's GroupAction; position 0 is the
+    // across restarts. `action_json` is ldm-ipc's GroupAction; position 0 is the
     // first file. Removing an item drops its membership.
     r"
     CREATE TABLE batches (

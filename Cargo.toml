@@ -9,7 +9,7 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT"
 publish = false
-repository = "https://github.com/TheRealKaamy/rdm"
+repository = "https://github.com/TheRealKaamy/libre-download-manager"
 
 [workspace.dependencies]
 # Clipboard watching: already in the tree through egui-winit; the
@@ -19,16 +19,16 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 png = "0.18"
 windows-sys = "0.61"
 # internal
-rdm-model = { path = "crates/model" }
-rdm-core = { path = "crates/core" }
-rdm-catalog = { path = "crates/catalog" }
-rdm-sched = { path = "crates/sched" }
-rdm-platform = { path = "crates/platform" }
-rdm-ipc = { path = "crates/ipc" }
-rdm-gui = { path = "crates/gui" }
-rdm-host = { path = "crates/host" }
-rdm-testsrv = { path = "crates/testsrv" }
-rdm-testkit = { path = "crates/testkit" }
+ldm-model = { path = "crates/model" }
+ldm-core = { path = "crates/core" }
+ldm-catalog = { path = "crates/catalog" }
+ldm-sched = { path = "crates/sched" }
+ldm-platform = { path = "crates/platform" }
+ldm-ipc = { path = "crates/ipc" }
+ldm-gui = { path = "crates/gui" }
+ldm-host = { path = "crates/host" }
+ldm-testsrv = { path = "crates/testsrv" }
+ldm-testkit = { path = "crates/testkit" }
 
 # async / io
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "fs", "signal"] }
@@ -116,7 +116,7 @@ lto = "thin"
 codegen-units = 1
 # Optimize for size. Measured 2026-12-07 against opt-level 3: download speed and
 # CPU per GB the same (HTTP and HTTPS, 1 and 2 cores, over 10 Gbit/s), SHA-256
-# the same, the window 0.25% of a core more, and rdm 22% smaller (31 to 24 MiB
+# the same, the window 0.25% of a core more, and LDM 22% smaller (31 to 24 MiB
 # stripped). "z" hashed 24% slower, so not that one.
 opt-level = "s"
 

@@ -1,7 +1,7 @@
 //! The General page: look, list rows, font, start at sign-in.
 
 use egui::Ui;
-use rdm_ipc::api::{SettingsPatch, SettingsReq};
+use ldm_ipc::api::{SettingsPatch, SettingsReq};
 
 use crate::app::Density;
 use crate::theme;
@@ -76,10 +76,10 @@ impl OptionsWin {
             form::group(ui, "Startup");
             let changed = ui
                 .horizontal(|ui| {
-                    let c = controls::checkbox(ui, on, "Start rdm when I sign in").changed();
+                    let c = controls::checkbox(ui, on, "Start LDM when I sign in").changed();
                     form::info(
                         ui,
-                        "rdm starts in the background when you sign in to your computer \
+                        "LDM starts in the background when you sign in to your computer \
                          and waits in the tray, near the clock. It can then take downloads \
                          from your browser and run your scheduled queues. No window opens.",
                     );
@@ -95,7 +95,7 @@ impl OptionsWin {
     }
 }
 
-/// "Look for a newer version", when this copy of rdm can.
+/// "Look for a newer version", when this copy of LDM can.
 fn updates_group(ui: &mut Ui, sh: &Shared, acts: &mut Vec<Act>) {
     if !sh.store.info.as_ref().is_some_and(|i| i.updates) {
         return;
@@ -108,7 +108,7 @@ fn updates_group(ui: &mut Ui, sh: &Shared, acts: &mut Vec<Act>) {
             let c = controls::checkbox(ui, &mut on, "Look for a new version once a day").changed();
             form::info(
                 ui,
-                "The first time you open rdm each day, it asks GitHub whether a new \
+                "The first time you open LDM each day, it asks GitHub whether a new \
                  version is out, and shows it in the status bar. It sends nothing about you or your downloads. \
                  The answer is signed, so nobody else can fake an update. Help, \
                  Check for updates works also when this is off.",

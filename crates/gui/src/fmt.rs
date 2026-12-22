@@ -1,6 +1,6 @@
 //! Human-readable sizes, speeds, durations and dates.
 
-use rdm_model::num;
+use ldm_model::num;
 
 /// Decimal units (MB = 10^6), as file managers on Linux/macOS and our quota use.
 pub fn size(b: u64) -> String {
@@ -124,11 +124,11 @@ pub fn full_date(unix: i64, now: &jiff::Zoned) -> String {
 }
 
 /// Choices for "when done" lists, in display order (`None` = do nothing).
-pub const WHEN_DONE_CHOICES: [(Option<rdm_ipc::api::WhenDone>, &str); 6] = {
-    use rdm_ipc::api::WhenDone as W;
+pub const WHEN_DONE_CHOICES: [(Option<ldm_ipc::api::WhenDone>, &str); 6] = {
+    use ldm_ipc::api::WhenDone as W;
     [
         (None, "Do nothing"),
-        (Some(W::Exit), "Quit rdm"),
+        (Some(W::Exit), "Quit LDM"),
         (Some(W::Sleep), "Sleep"),
         (Some(W::Hibernate), "Hibernate"),
         (Some(W::Shutdown), "Shut down"),
@@ -151,10 +151,10 @@ pub fn middle_ellipsis(s: &str, max: usize) -> String {
 }
 
 /// "Shut down", "Sleep" and so on (title case, for buttons and labels).
-pub fn when_done(a: rdm_ipc::api::WhenDone) -> &'static str {
-    use rdm_ipc::api::WhenDone as W;
+pub fn when_done(a: ldm_ipc::api::WhenDone) -> &'static str {
+    use ldm_ipc::api::WhenDone as W;
     match a {
-        W::Exit => "Quit rdm",
+        W::Exit => "Quit LDM",
         W::Sleep => "Sleep",
         W::Hibernate => "Hibernate",
         W::Shutdown | W::ForceShutdown => "Shut down",
@@ -162,10 +162,10 @@ pub fn when_done(a: rdm_ipc::api::WhenDone) -> &'static str {
 }
 
 /// "The computer shuts down in" (followed by the time left).
-pub fn countdown_lead(a: rdm_ipc::api::WhenDone) -> &'static str {
-    use rdm_ipc::api::WhenDone as W;
+pub fn countdown_lead(a: ldm_ipc::api::WhenDone) -> &'static str {
+    use ldm_ipc::api::WhenDone as W;
     match a {
-        W::Exit => "rdm quits in",
+        W::Exit => "LDM quits in",
         W::Sleep => "The computer goes to sleep in",
         W::Hibernate => "The computer hibernates in",
         W::Shutdown | W::ForceShutdown => "The computer shuts down in",

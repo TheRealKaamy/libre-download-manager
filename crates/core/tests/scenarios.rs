@@ -6,14 +6,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rdm_core::journal::{Journal, MemJournal};
-use rdm_testkit::TmpDir;
-use rdm_testkit::download::{Fetch, Run};
-use rdm_testkit::sha256_file;
-use rdm_testsrv::{Faults, Script, TestServer, content};
+use ldm_core::journal::{Journal, MemJournal};
+use ldm_testkit::TmpDir;
+use ldm_testkit::download::{Fetch, Run};
+use ldm_testkit::sha256_file;
+use ldm_testsrv::{Faults, Script, TestServer, content};
 
 fn tmpdir(tag: &str) -> TmpDir {
-    TmpDir::new("rdm-sc-", tag)
+    TmpDir::new("ldm-sc-", tag)
 }
 
 fn assert_content(r: &Run, size: u64, seed: u64) {
@@ -36,7 +36,7 @@ async fn slow_disk_pushes_back_without_piling_up() {
     let dir = tmpdir("slowdisk");
     // 100 ms per 256 KiB write, at most 4 at once (io_gate): ~10-15 MB/s, far
     // below loopback, so the disk is the bottleneck for the whole 64 MiB.
-    rdm_core::storage::slow_disk::set_write_delay(Duration::from_millis(100));
+    ldm_core::storage::slow_disk::set_write_delay(Duration::from_millis(100));
     let size = 64u64 << 20;
     let t = std::time::Instant::now();
     let r = Fetch::new(&srv.url("/file/hdd.bin?size=64MiB&seed=4"), &dir)
@@ -44,13 +44,13 @@ async fn slow_disk_pushes_back_without_piling_up() {
         .run()
         .await;
     let disk_rate = size as f64 / t.elapsed().as_secs_f64();
-    rdm_core::storage::slow_disk::set_write_delay(Duration::ZERO);
+    ldm_core::storage::slow_disk::set_write_delay(Duration::ZERO);
     assert_content(&r, size, 4);
     assert!(r.view.attempt <= 1, "retried: attempt {}", r.view.attempt);
     // 8 connections x 256 KiB = 2 MiB of buffers, plus what the disk writes in
     // about a second before a commit makes it durable (interval + tick + fsync).
     // That depends on the disk's speed, never on the file's size.
-    let bound = (2u64 << 20) + rdm_model::num::f64_to_u64(disk_rate);
+    let bound = (2u64 << 20) + ldm_model::num::f64_to_u64(disk_rate);
     assert!(
         r.peak_ahead <= bound && r.peak_ahead < size / 3,
         "{} MiB received ahead of the disk (bound {} MiB, file {} MiB)",
@@ -68,12 +68,12 @@ async fn a_write_slower_than_the_stall_timeout_is_not_a_stall() {
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("slowwrite");
     // Each write takes 2.5 s; the stall timeout is 2 s.
-    rdm_core::storage::slow_disk::set_write_delay(Duration::from_millis(2500));
+    ldm_core::storage::slow_disk::set_write_delay(Duration::from_millis(2500));
     let r = Fetch::new(&srv.url("/file/usb.bin?size=1MiB&seed=5"), &dir)
         .timeout(Duration::from_secs(90))
         .run()
         .await;
-    rdm_core::storage::slow_disk::set_write_delay(Duration::ZERO);
+    ldm_core::storage::slow_disk::set_write_delay(Duration::ZERO);
     assert_content(&r, 1 << 20, 5);
     assert!(r.view.attempt <= 1, "retried: attempt {}", r.view.attempt);
     dir.remove();
@@ -128,7 +128,7 @@ async fn many_downloads_at_once_all_finish_correctly() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_only_folder_fails_at_once_with_a_clear_error() {
-    use rdm_core::download::DownloadError;
+    use ldm_core::download::DownloadError;
     use std::os::unix::fs::PermissionsExt;
     use url::Url;
     let srv = TestServer::start().await.unwrap();

@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
-Name=rdm
+Name=Libre Download Manager
 GenericName=Download Manager
 Comment=Fast downloads that resume
 Exec=@BIN@ %U
-Icon=rdm
+Icon=libre-download-manager
 Terminal=false
 Categories=Network;FileTransfer;
-Keywords=download;manager;accelerator;
-StartupWMClass=rdm
+Keywords=LDM;download;manager;accelerator;
+StartupWMClass=libre-download-manager
 StartupNotify=true

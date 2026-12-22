@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 
-use rdm_ipc::api::{Client, Event, EventMsg, Incoming, Request};
+use ldm_ipc::api::{Client, Event, EventMsg, Incoming, Request};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::host::Host;

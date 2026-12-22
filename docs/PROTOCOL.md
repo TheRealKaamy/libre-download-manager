@@ -1,23 +1,23 @@
-# The rdm protocol (version 3)
+# The LDM protocol (version 3)
 
-The app (`rdm`, the host) runs every download. The window, `rdm-cli` and the
-browser helper `rdm-nmh` are clients: they ask the host to do things and listen
-to what changes. This page describes how a client talks to the host over the
-local socket. The Rust types in `crates/ipc/src/api.rs` are the exact
-definition; this page explains them.
+The app (`libre-download-manager`, the host) runs every download. The window,
+`ldm-cli` and the browser helper `ldm-nmh` are clients: they ask the host to do
+things and listen to what changes. This page describes how a client talks to
+the host over the local socket. The Rust types in `crates/ipc/src/api.rs` are
+the exact definition; this page explains them.
 
 Version 3 is frozen: it changes only in the ways listed under
 [Compatibility](#compatibility). The browser add-on doesn't speak it:
-`rdm-nmh` translates between the browser's native messaging and this protocol.
+`ldm-nmh` translates between the browser's native messaging and this protocol.
 
 ## Transport
 
 One host runs per state folder. It listens on a local socket:
 
 - Linux and other Unix systems: a Unix socket at
-  `$XDG_RUNTIME_DIR/rdm-<tag>.sock` (the state folder when `XDG_RUNTIME_DIR`
+  `$XDG_RUNTIME_DIR/ldm-<tag>.sock` (the state folder when `XDG_RUNTIME_DIR`
   isn't set).
-- Windows: the named pipe `rdm-<tag>.sock`.
+- Windows: the named pipe `ldm-<tag>.sock`.
 
 `<tag>` is the 64-bit FNV-1a hash of the state folder's full path, in 16 hex
 digits, so two state folders never share a socket. On Linux the runtime
@@ -25,7 +25,7 @@ folder belongs to the user alone, so other users can't reach the socket.
 
 Each message is a frame: the body's length as 4 bytes, big-endian, then the body,
 UTF-8 JSON. A frame is at most 64 MiB. (The browser's own limit of 1 MiB
-applies only between `rdm-nmh` and the browser.)
+applies only between `ldm-nmh` and the browser.)
 
 ## Messages
 
@@ -55,12 +55,12 @@ Answers come in the order the requests were sent on that connection.
 
 1. Send `app.hello` with your protocol version. The answer carries the host's
    version, its protocol version and its default download folder. When the
-   protocol versions differ, stop: tell the user to restart rdm.
+   protocol versions differ, stop: tell the user to restart LDM.
 2. To follow changes, send `app.subscribe`. From then on the host sends every
    event to this connection as a JSON-RPC notification (no `id`):
    `{"jsonrpc": "2.0", "method": "app.event", "params": {"seq": 41, "event": {...}}}`.
 3. Send `app.snapshot`. It holds everything a client shows (downloads, queues,
-   categories, live progress, a running countdown, whether rdm is online, the
+   categories, live progress, a running countdown, whether LDM is online, the
    speed limit in force) and a `seq`. Drop events whose `seq` isn't above it;
    apply the rest in order.
 
@@ -74,8 +74,8 @@ when the host quits (it sends `quitting` first).
 
 A host that has started to quit closes every new connection at once, before it
 answers anything. A client whose connection closes before the answer to
-`app.hello` can connect again once that rdm has exited, or start rdm itself
-(`rdm-cli` does).
+`app.hello` can connect again once that LDM has exited, or start LDM itself
+(`ldm-cli` does).
 
 The host reads the live progress before the list, in `app.snapshot` and in
 `items.get`. A run's final status is saved before the run ends, so a download
@@ -150,8 +150,8 @@ In a patch, a field left out stays as it is. For `retry_cap` and `schedule`,
 
 | Method | Parameters | Answer |
 |---|---|---|
-| `browser.capture` | `url` and what the browser knows (`referer`, `cookies`, `user_agent`, `file_name`, `size`, `mime`, `forced`) | `captured`: `true` when rdm takes it |
-| `browser.take` | | `captures`: the downloads rdm took, oldest first |
+| `browser.capture` | `url` and what the browser knows (`referer`, `cookies`, `user_agent`, `file_name`, `size`, `mime`, `forced`) | `captured`: `true` when LDM takes it |
+| `browser.take` | | `captures`: the downloads LDM took, oldest first |
 | `browser.capture_links` | `links` (each `url`, [`text`], [`cookies`]), [`page`], [`user_agent`] | `ok` |
 | `browser.take_links` | | `link_batches` |
 | `browser.list` | | `browsers` |
@@ -191,10 +191,10 @@ An event is `{"type": ..., "data": ...}` inside `params.event`, with its
 | `network` | `online` | The network went away (downloads paused) or came back. |
 | `global_limit` | bytes per second or `null` | The speed limit in force changed. |
 | `show_ui` | `add_url`, `batch`, `quit` | Someone asked for the window. |
-| `captured` | | rdm took a download from the browser (`browser.take` fetches it). |
+| `captured` | | LDM took a download from the browser (`browser.take` fetches it). |
 | `finished` | `id`, `by_queue` | A download finished. |
 | `notice` | `level`, `text`, [`item`] | A message for the user. |
-| `update_available` | a newer version | The host found a newer version of rdm. |
+| `update_available` | a newer version | The host found a newer version of LDM. |
 | `resync` | | This connection missed events: read the snapshot again. |
 | `quitting` | | The host is shutting down. |
 
@@ -205,7 +205,7 @@ An event is `{"type": ..., "data": ...}` inside `params.event`, with its
 | 1 | invalid request | The request was wrong. |
 | 2 | not found | No such download, queue or browser. |
 | 3 | conflict | It can't be done in this state (a name that is taken, for example). |
-| 4 | internal | Something failed inside rdm (also JSON-RPC's -32603). |
+| 4 | internal | Something failed inside LDM (also JSON-RPC's -32603). |
 | 5 | unsupported | Not possible here (a window from a host without one, for example). |
 | 6 | network | The server couldn't be reached or answered with an error. |
 
@@ -230,13 +230,13 @@ for example), because an older client would fail to read the whole event.
 
 ## History
 
-- Version 3, later additions (rdm 0.14.0): `app.check_updates`,
+- Version 3, later additions (LDM 0.14.0): `app.check_updates`,
   `app.skip_update`, the event `update_available`, `update` in the snapshot,
   `updates` in `hello`.
-- Version 3 (rdm 0.14.0): `items.get` and `queues.list`, frames up to
+- Version 3 (LDM 0.14.0): `items.get` and `queues.list`, frames up to
   64 MiB, and new connections closed while the host quits. It also marks the
   changes that went in after the first builds that said version 2 (between
-  rdm 0.9.0 and 0.10.0): settings are read and changed as a whole
+  LDM 0.9.0 and 0.10.0): settings are read and changed as a whole
   (`settings.get`, `settings.update`, the event `settings_changed`), and in a
   queue patch `null` clears `retry_cap` or `schedule` while a field left out
   stays as it is. Those builds and later ones said the same version but didn't

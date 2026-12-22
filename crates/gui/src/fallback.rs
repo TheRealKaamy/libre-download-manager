@@ -36,7 +36,7 @@ type Shared = Arc<Mutex<State>>;
 
 fn state(ctx: &egui::Context) -> Shared {
     ctx.data_mut(|d| {
-        d.get_temp_mut_or_default::<Shared>(egui::Id::new("rdm-font-fallback"))
+        d.get_temp_mut_or_default::<Shared>(egui::Id::new("ldm-font-fallback"))
             .clone()
     })
 }
@@ -89,7 +89,7 @@ pub fn note(ctx: &egui::Context, text: &str) {
     }
     let ctx = ctx.clone();
     let spawned = std::thread::Builder::new()
-        .name("rdm-fonts".into())
+        .name("ldm-fonts".into())
         .spawn(move || load(&ctx, &st, &wanted));
     if let Err(e) = spawned {
         tracing::warn!(%e, "couldn't look for fonts");

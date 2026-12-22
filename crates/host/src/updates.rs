@@ -1,4 +1,4 @@
-//! Looking for a newer version of rdm.
+//! Looking for a newer version of LDM.
 //!
 //! Each release has `update.json` and its minisign signature
 //! `update.json.minisig` (the release workflow makes both). The host reads
@@ -15,8 +15,8 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use jiff::civil::Date;
-use rdm_core::download::{Policy, fetch_small};
-use rdm_ipc::api::{ApiError, ErrorCode, Event, SettingsPatch, UpdateView};
+use ldm_core::download::{Policy, fetch_small};
+use ldm_ipc::api::{ApiError, ErrorCode, Event, SettingsPatch, UpdateView};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 use url::Url;
@@ -71,7 +71,7 @@ impl Host {
         let Some(src) = &self.ctx.cfg.updates else {
             return Err(ApiError::new(
                 ErrorCode::Unsupported,
-                "This copy of rdm doesn't look for updates (its package manager updates it).",
+                "This copy of LDM doesn't look for updates (its package manager updates it).",
             ));
         };
         let found = newest(&self.ctx.cfg.policy, src).await.map_err(|e| {
@@ -131,7 +131,7 @@ impl Host {
         current.clone_from(&update);
         drop(current);
         if let Some(u) = update {
-            info!(version = %u.version, "a newer version of rdm is out");
+            info!(version = %u.version, "a newer version of LDM is out");
             self.ctx.emit(Event::UpdateAvailable(u));
         }
     }

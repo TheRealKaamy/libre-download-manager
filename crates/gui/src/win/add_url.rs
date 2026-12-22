@@ -3,7 +3,7 @@
 
 use egui::{Key, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{AddRequest, ApiError, ItemReq, QueueId, Reply, Request, SettingsPatch};
+use ldm_ipc::api::{AddRequest, ApiError, ItemReq, QueueId, Reply, Request, SettingsPatch};
 
 use super::frame::{FIELD_X, disclosure, footer, pressed, size};
 use super::{Act, FileInfo, Shared, Spec, Win, Window, add_answer, close_requested};
@@ -185,7 +185,7 @@ impl AddUrl {
     }
 
     /// Go on to File Info (with what the server said, if it answered).
-    fn to_file_info(&self, probe: Option<rdm_ipc::api::ProbeView>, dir: &str) -> Vec<Act> {
+    fn to_file_info(&self, probe: Option<ldm_ipc::api::ProbeView>, dir: &str) -> Vec<Act> {
         let f = FileInfo::new(self, probe, dir);
         vec![Act::Close, Act::Open(Box::new(Win::FileInfo(Box::new(f))))]
     }

@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 
+use ldm_core::alloc::{AllocConfig, Assignment, Estimates, SegId, SegSnap, SegmentTable, WorkerId};
 use proptest::prelude::*;
-use rdm_core::alloc::{AllocConfig, Assignment, Estimates, SegId, SegSnap, SegmentTable, WorkerId};
 
 #[derive(Debug, Clone)]
 enum Op {

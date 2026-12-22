@@ -5,7 +5,7 @@
 //! field, `null` included, as `Some`:
 //!
 //! ```ignore
-//! #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "rdm_model::patch::present")]
+//! #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "ldm_model::patch::present")]
 //! pub schedule: Option<Option<Schedule>>,
 //! ```
 

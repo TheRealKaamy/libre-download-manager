@@ -1,4 +1,4 @@
-//! `rdm-cli queue` and `rdm-cli quota`: queues and the download limit, as
+//! `ldm-cli queue` and `ldm-cli quota`: queues and the download limit, as
 //! requests to the app.
 
 use std::collections::HashMap;
@@ -8,12 +8,12 @@ use std::process::ExitCode;
 
 use anyhow::{Context, bail};
 use jiff::civil::Time;
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     AddOutcome, AddRequest, DuplicateChoice, Event, ItemId, ItemReq, ItemStatus, QueueKind,
     QueuePatch, QueueReq, QueueView, QueuesView, Quota, Reply, SettingsPatch, SettingsReq,
 };
-use rdm_ipc::local::Conn;
-use rdm_model::schedule::{Days, Schedule};
+use ldm_ipc::local::Conn;
+use ldm_model::schedule::{Days, Schedule};
 
 use crate::get::{absolute_dir, items, parse_headers};
 use crate::show::out;
@@ -24,7 +24,7 @@ pub enum QueueCmd {
     /// Add URLs to a queue.
     Add {
         urls: Vec<String>,
-        #[arg(short, long, default_value = rdm_model::MAIN_QUEUE)]
+        #[arg(short, long, default_value = ldm_model::MAIN_QUEUE)]
         queue: String,
         #[arg(short = 'o', long = "dir", default_value = ".")]
         dir: PathBuf,
@@ -40,7 +40,7 @@ pub enum QueueCmd {
     },
     /// Start a queue and wait until it finishes (Ctrl-C stops it).
     Run {
-        #[arg(short, long, default_value = rdm_model::MAIN_QUEUE)]
+        #[arg(short, long, default_value = ldm_model::MAIN_QUEUE)]
         queue: String,
     },
     /// Create a queue.
@@ -81,7 +81,7 @@ pub enum QueueCmd {
     Move {
         id: i64,
         position: usize,
-        #[arg(short, long, default_value = rdm_model::MAIN_QUEUE)]
+        #[arg(short, long, default_value = ldm_model::MAIN_QUEUE)]
         queue: String,
     },
 }
@@ -191,7 +191,7 @@ pub async fn quota(conn: &mut Conn, q: QuotaCmd) -> anyhow::Result<ExitCode> {
     let quota = match q {
         QuotaCmd::Set { mb, hours } => Some(Quota {
             limit_bytes: mb.saturating_mul(1_000_000),
-            window_secs: (i64::from(hours.max(1)) * 3600).min(rdm_model::settings::MAX_WINDOW_SECS),
+            window_secs: (i64::from(hours.max(1)) * 3600).min(ldm_model::settings::MAX_WINDOW_SECS),
         }),
         QuotaCmd::Off => None,
     };
@@ -207,7 +207,7 @@ pub async fn quota(conn: &mut Conn, q: QuotaCmd) -> anyhow::Result<ExitCode> {
 async fn queues(conn: &mut Conn) -> anyhow::Result<QueuesView> {
     match conn.call(QueueReq::List).await? {
         Reply::Queues(v) => Ok(v),
-        other => bail!("unexpected answer from rdm: {other:?}"),
+        other => bail!("unexpected answer from LDM: {other:?}"),
     }
 }
 
@@ -219,7 +219,7 @@ async fn find_at(conn: &mut Conn, name: &str) -> anyhow::Result<(u64, QueueView)
         .queues
         .into_iter()
         .find(|q| q.name == name)
-        .with_context(|| format!("no queue named {name:?} (see `rdm-cli queue list`)"))?;
+        .with_context(|| format!("no queue named {name:?} (see `ldm-cli queue list`)"))?;
     Ok((v.seq, q))
 }
 
@@ -245,11 +245,11 @@ async fn add_to_queue(conn: &mut Conn, req: AddRequest) -> anyhow::Result<()> {
             };
             match conn.call(ItemReq::Add(again)).await? {
                 Reply::Added(AddOutcome::Added(id)) => id,
-                other => bail!("unexpected answer from rdm: {other:?}"),
+                other => bail!("unexpected answer from LDM: {other:?}"),
             }
         }
         Reply::Added(AddOutcome::Added(id) | AddOutcome::Existing(id)) => id,
-        other => bail!("unexpected answer from rdm: {other:?}"),
+        other => bail!("unexpected answer from LDM: {other:?}"),
     };
     out!("{id}\t{url}");
     Ok(())
@@ -406,7 +406,7 @@ async fn run_queue(conn: &mut Conn, name: &str) -> anyhow::Result<ExitCode> {
             m = conn.next_event() => m,
         };
         let Some(m) = msg else {
-            eprintln!("rdm stopped");
+            eprintln!("LDM stopped");
             return Ok(ExitCode::from(EXIT_PAUSED));
         };
         if m.event != Event::Resync && m.seq <= seen {
@@ -415,9 +415,9 @@ async fn run_queue(conn: &mut Conn, name: &str) -> anyhow::Result<ExitCode> {
         seen = seen.max(m.seq);
         match m.event {
             Event::QueueChanged(v) if v.id == q.id => running = v.running,
-            Event::QueueRemoved(x) if x == q.id => bail!("the queue was deleted in rdm"),
+            Event::QueueRemoved(x) if x == q.id => bail!("the queue was deleted in LDM"),
             Event::Quitting => {
-                eprintln!("rdm stopped");
+                eprintln!("LDM stopped");
                 return Ok(ExitCode::from(EXIT_PAUSED));
             }
             Event::Resync => {

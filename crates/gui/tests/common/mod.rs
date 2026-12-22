@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use jiff::civil::time;
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     AddOutcome, ApiError, BrowserSetup, BrowserView, Capture, CategoryView, ChecksumSource, Client,
     ErrorCode, Event, EventMsg, HostInfo, Incoming, ItemId, ItemStatus, ItemView, Phase, ProbeView,
     ProgressView, QueueId, QueueKind, QueueView, Reply, Request, Snapshot, Span,
 };
-use rdm_ipc::api::{AppReq, BrowserReq, ItemReq, QueueReq, SettingsReq};
-use rdm_model::num;
-use rdm_model::schedule::{Days, Schedule};
+use ldm_ipc::api::{AppReq, BrowserReq, ItemReq, QueueReq, SettingsReq};
+use ldm_model::num;
+use ldm_model::schedule::{Days, Schedule};
 
 #[derive(Default)]
 pub struct Shared {
@@ -22,7 +22,7 @@ pub struct Shared {
     /// Downloads "taken from the browser", handed out by `browser.take`.
     pub captures: Vec<Capture>,
     /// Link lists from the browser, handed out by `browser.take_links`.
-    pub link_batches: Vec<rdm_ipc::api::LinkBatch>,
+    pub link_batches: Vec<ldm_ipc::api::LinkBatch>,
     /// Refuse changes to queues (updates and deletes).
     pub refuse_queue_changes: bool,
 }
@@ -72,7 +72,7 @@ impl Client for Fake {
             ))),
             Request::Browser(BrowserReq::List) => Ok(Reply::Browsers(browsers())),
             Request::App(AppReq::Diagnostics) => {
-                Ok(Reply::Diagnostics(rdm_ipc::api::DiagnosticsView {
+                Ok(Reply::Diagnostics(ldm_ipc::api::DiagnosticsView {
                     version: "0.6.0".into(),
                     os: "linux".into(),
                     arch: "x86_64".into(),
@@ -83,8 +83,8 @@ impl Client for Fake {
                     buffer_bytes: 12 << 20,
                     buffer_budget_bytes: 256 << 20,
                     running: 2,
-                    state_dir: Some("/home/sam/.local/share/rdm".into()),
-                    log_file: Some("/home/sam/.local/share/rdm/rdm.log".into()),
+                    state_dir: Some("/home/sam/.local/share/ldm".into()),
+                    log_file: Some("/home/sam/.local/share/ldm/ldm.log".into()),
                 }))
             }
             Request::Browser(BrowserReq::TakeLinks) => Ok(Reply::LinkBatches(std::mem::take(
@@ -102,7 +102,7 @@ impl Client for Fake {
                         registered: true,
                         ..b
                     },
-                    extension_dir: "/home/sam/.local/share/rdm/browser/chromium".into(),
+                    extension_dir: "/home/sam/.local/share/ldm/browser/chromium".into(),
                     xpi: None,
                     page: "chrome://extensions/".into(),
                     page_opened: true,
@@ -168,15 +168,15 @@ impl Client for Fake {
 }
 
 /// A newer version, as the host offers it.
-pub fn update_view() -> rdm_ipc::api::UpdateView {
-    rdm_ipc::api::UpdateView {
+pub fn update_view() -> ldm_ipc::api::UpdateView {
+    ldm_ipc::api::UpdateView {
         version: "0.15.0".into(),
         summary: vec![
             "Downloads that lost their connection resume faster.".into(),
             "The menu bar follows the pointer once a menu is open.".into(),
             "A new Updates section in Options.".into(),
         ],
-        notes: "https://example.com/rdm/releases/v0.15.0".into(),
+        notes: "https://example.com/ldm/releases/v0.15.0".into(),
         can_install: false,
     }
 }
@@ -319,7 +319,7 @@ pub fn demo() -> Snapshot {
     let mut items = vec![
         it(
             1,
-            "rdm-0.1.0-x86_64.AppImage",
+            "libre-download-manager-0.1.0-x86_64.AppImage",
             "releases.example.org",
             Some("Programs"),
             Queued,

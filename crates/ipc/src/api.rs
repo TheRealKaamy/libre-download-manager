@@ -10,11 +10,11 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use rdm_model::schedule::Schedule;
-pub use rdm_model::settings::{
+pub use ldm_model::schedule::Schedule;
+pub use ldm_model::settings::{
     BROWSER_TYPES_DEFAULT, Columns, GlobalLimit, Quota, Settings, SettingsPatch,
 };
-pub use rdm_model::{
+pub use ldm_model::{
     ChecksumSource, CompletionAction, ItemId, ItemStatus, QueueId, QueueKind, WhenDone,
 };
 
@@ -177,7 +177,7 @@ pub struct QueueView {
     pub name: String,
     /// Download queue or synchronization queue.
     pub kind: QueueKind,
-    /// Made by rdm: it can't be deleted.
+    /// Made by LDM: it can't be deleted.
     pub builtin: bool,
     /// How many of its downloads run at once.
     pub max_parallel: u32,
@@ -204,7 +204,7 @@ pub struct QueueView {
 impl QueueView {
     /// The built-in queue that new downloads go to.
     pub fn is_main(&self) -> bool {
-        self.builtin && self.name == rdm_model::MAIN_QUEUE
+        self.builtin && self.name == ldm_model::MAIN_QUEUE
     }
 }
 
@@ -249,7 +249,7 @@ pub struct DiagnosticsView {
     /// In RAM now (bytes), shared library pages included; `None` if the OS won't say.
     #[serde(default)]
     pub resident_bytes: Option<u64>,
-    /// rdm's own memory (bytes): heap, buffers, driver allocations.
+    /// LDM's own memory (bytes): heap, buffers, driver allocations.
     #[serde(default)]
     pub private_bytes: Option<u64>,
     /// Threads in the host process.
@@ -290,18 +290,18 @@ pub struct Snapshot {
     /// A countdown in progress.
     #[serde(default)]
     pub countdown: Option<CountdownView>,
-    /// False while rdm waits for the network (downloads paused by it).
+    /// False while LDM waits for the network (downloads paused by it).
     #[serde(default = "yes")]
     pub online: bool,
     /// The global speed limit in force now (bytes/s).
     #[serde(default)]
     pub global_limit: Option<u64>,
-    /// A newer version of rdm, when one was found and not skipped.
+    /// A newer version of LDM, when one was found and not skipped.
     #[serde(default)]
     pub update: Option<UpdateView>,
 }
 
-/// A newer version of rdm.
+/// A newer version of LDM.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateView {
     /// Its version, like `0.15.0`.
@@ -311,7 +311,7 @@ pub struct UpdateView {
     pub summary: Vec<String>,
     /// The page with the full release notes and the downloads.
     pub notes: String,
-    /// This copy of rdm can install it by itself; otherwise the user
+    /// This copy of LDM can install it by itself; otherwise the user
     /// downloads it from `notes`.
     #[serde(default)]
     pub can_install: bool,
@@ -339,12 +339,12 @@ pub struct QueuesView {
     pub queues: Vec<QueueView>,
 }
 
-/// What the server says about a URL, plus where rdm would save it.
+/// What the server says about a URL, plus where LDM would save it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeView {
     /// After redirects.
     pub final_url: String,
-    /// The name rdm would save it as.
+    /// The name LDM would save it as.
     pub file_name: String,
     /// The size in bytes, when the server says.
     #[serde(default)]
@@ -419,13 +419,13 @@ pub struct AddRequest {
     /// The browser's User-Agent, for servers that answer browsers only.
     #[serde(default)]
     pub user_agent: Option<String>,
-    /// More request headers (`rdm-cli -H`), sent with every request. Lines
+    /// More request headers (`ldm-cli -H`), sent with every request. Lines
     /// with a line break in them are dropped.
     #[serde(default)]
     pub headers: Vec<(String, String)>,
 }
 
-/// A browser rdm can work with.
+/// A browser LDM can work with.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserView {
     /// `chrome`, `edge`, `brave`, `vivaldi`, `chromium`, `firefox`, `librewolf`.
@@ -438,7 +438,7 @@ pub struct BrowserView {
     /// It seems to be used on this computer.
     #[serde(default)]
     pub installed: bool,
-    /// rdm is registered with it (the extension may still need adding).
+    /// LDM is registered with it (the extension may still need adding).
     #[serde(default)]
     pub registered: bool,
 }
@@ -456,7 +456,7 @@ pub struct BrowserSetup {
     pub xpi: Option<String>,
     /// The browser's extensions page (shown to copy when it couldn't be opened).
     pub page: String,
-    /// rdm opened that page in the browser.
+    /// LDM opened that page in the browser.
     #[serde(default)]
     pub page_opened: bool,
 }
@@ -510,7 +510,7 @@ pub struct Capture {
     /// The MIME type, when the browser knows.
     #[serde(default)]
     pub mime: Option<String>,
-    /// From "Download with rdm" in a link's menu: taken whatever the file type.
+    /// From "Download with LDM" in a link's menu: taken whatever the file type.
     #[serde(default)]
     pub forced: bool,
 }
@@ -567,14 +567,14 @@ pub struct QueuePatch {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "rdm_model::patch::present"
+        deserialize_with = "ldm_model::patch::present"
     )]
     pub retry_cap: Option<Option<u32>>,
     /// `Some(None)` clears the schedule.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "rdm_model::patch::present"
+        deserialize_with = "ldm_model::patch::present"
     )]
     pub schedule: Option<Option<Schedule>>,
     /// What to do when the queue finishes.
@@ -701,7 +701,7 @@ pub enum AppReq {
         /// Open the batch window.
         #[serde(default)]
         batch: bool,
-        /// Ask "Quit rdm?" (the tray's Quit while downloads run).
+        /// Ask "Quit LDM?" (the tray's Quit while downloads run).
         #[serde(default)]
         quit: bool,
     },
@@ -873,22 +873,22 @@ pub enum BrowserReq {
     /// Browsers); when it does, the browser cancels its own download.
     #[serde(rename = "browser.capture")]
     Capture(Capture),
-    /// The window takes the downloads rdm accepted from the browser (after
+    /// The window takes the downloads LDM accepted from the browser (after
     /// [`Event::Captured`], and when it opens).
     #[serde(rename = "browser.take")]
     Take,
     /// Several links chosen in the browser at once ("Download selected links with
-    /// rdm"): the window shows them as one list to pick from.
+    /// LDM"): the window shows them as one list to pick from.
     #[serde(rename = "browser.capture_links")]
     CaptureLinks(LinkBatch),
     /// The window takes the link lists waiting for it (after [`Event::Captured`]).
     #[serde(rename = "browser.take_links")]
     TakeLinks,
-    /// Browsers rdm can work with, and whether each is set up.
+    /// Browsers LDM can work with, and whether each is set up.
     #[serde(rename = "browser.list")]
     List,
-    /// Set up one browser (Options > Browsers): register `rdm-nmh` with it, put the
-    /// extension in rdm's folder and open the browser's extensions page.
+    /// Set up one browser (Options > Browsers): register `ldm-nmh` with it, put the
+    /// extension in LDM's folder and open the browser's extensions page.
     #[serde(rename = "browser.setup")]
     Setup {
         /// The browser's id, as [`BrowserView::id`].
@@ -907,7 +907,7 @@ pub enum SettingsReq {
     /// of range nothing changes.
     #[serde(rename = "settings.update")]
     Update(Box<SettingsPatch>),
-    /// Whether rdm starts when the user signs in.
+    /// Whether LDM starts when the user signs in.
     #[serde(rename = "settings.autostart")]
     Autostart,
     /// Turn starting at sign-in (minimized, in the tray) on or off.
@@ -944,14 +944,14 @@ pub enum Reply {
     Settings(Box<Settings>),
     /// Answer to [`SettingsReq::Autostart`].
     Autostart {
-        /// This system lets rdm start at sign-in.
+        /// This system lets LDM start at sign-in.
         supported: bool,
         /// It is turned on.
         on: bool,
     },
     /// Answer to [`SettingsReq::FreeSpace`]: `None` when unknown.
     FreeSpace(Option<u64>),
-    /// Answer to [`BrowserReq::Capture`]: true when rdm takes the download (the
+    /// Answer to [`BrowserReq::Capture`]: true when LDM takes the download (the
     /// browser then cancels its own).
     Captured(bool),
     /// Answer to [`BrowserReq::Take`], oldest first.
@@ -992,7 +992,7 @@ pub enum ErrorCode {
     NotFound,
     /// It can't be done in this state (a queue name that is taken, for example).
     Conflict,
-    /// Something failed inside rdm.
+    /// Something failed inside LDM.
     Internal,
     /// Not possible here (a window from a host without one, for example).
     Unsupported,
@@ -1092,11 +1092,11 @@ pub enum Event {
         /// Open the batch window.
         #[serde(default)]
         batch: bool,
-        /// Ask "Quit rdm?" (the tray's Quit while downloads run).
+        /// Ask "Quit LDM?" (the tray's Quit while downloads run).
         #[serde(default)]
         quit: bool,
     },
-    /// rdm took a download from the browser: the window fetches it with
+    /// LDM took a download from the browser: the window fetches it with
     /// [`BrowserReq::Take`], checks it and shows File Info.
     Captured,
     /// A download finished; the GUI decides whether to show the completion dialog.
@@ -1117,7 +1117,7 @@ pub enum Event {
         #[serde(default)]
         item: Option<ItemId>,
     },
-    /// A newer version of rdm was found.
+    /// A newer version of LDM was found.
     UpdateAvailable(UpdateView),
     /// The subscriber fell behind; re-read the snapshot.
     Resync,

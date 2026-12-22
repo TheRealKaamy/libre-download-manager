@@ -58,7 +58,7 @@ word_enum!(
         Queued = "queued",
         /// Running now.
         Downloading = "downloading",
-        /// Stopped by the user or by rdm; it can resume.
+        /// Stopped by the user or by LDM; it can resume.
         Paused = "paused",
         /// The file is complete and in place.
         Completed = "completed",

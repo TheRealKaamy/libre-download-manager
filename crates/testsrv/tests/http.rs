@@ -3,8 +3,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{connect, get};
-use rdm_testsrv::content::{self, base64};
-use rdm_testsrv::{EdgeConfig, Faults, Script, TestServer, last_modified_for};
+use ldm_testsrv::content::{self, base64};
+use ldm_testsrv::{EdgeConfig, Faults, Script, TestServer, last_modified_for};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]

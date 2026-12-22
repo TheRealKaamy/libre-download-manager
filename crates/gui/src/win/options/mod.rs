@@ -7,7 +7,7 @@ use std::sync::mpsc;
 
 use egui::{Ui, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     ApiError, AppReq, BrowserReq, BrowserSetup, BrowserView, CategoryView, NoticeLevel, Reply,
     Request, Settings, SettingsReq,
 };
@@ -61,7 +61,7 @@ pub struct OptionsWin {
     /// 0 = MB, 1 = GB.
     pub quota_unit: usize,
     pub quota_hours: u32,
-    /// Start rdm when the user signs in; `None` until the host answers, or when
+    /// Start LDM when the user signs in; `None` until the host answers, or when
     /// this system can't.
     pub autostart: Option<bool>,
     /// The global speed limit: amount in `speed_unit`s (0 is KB/s, 1 is MB/s).
@@ -71,7 +71,7 @@ pub struct OptionsWin {
     pub speed_hours: bool,
     pub speed_from: (u32, u32),
     pub speed_to: (u32, u32),
-    /// Browsers rdm can set up (`browser.list`); empty until the host answers.
+    /// Browsers LDM can set up (`browser.list`); empty until the host answers.
     pub browsers: Vec<BrowserView>,
     /// The browser being set up now.
     pub setting_up: Option<String>,
@@ -79,7 +79,7 @@ pub struct OptionsWin {
     pub setup: Option<BrowserSetup>,
     pub setup_error: Option<String>,
     /// The host's answer for the About page (`system.diagnostics`).
-    pub diagnostics: Option<rdm_ipc::api::DiagnosticsView>,
+    pub diagnostics: Option<ldm_ipc::api::DiagnosticsView>,
     /// Category edits not applied yet: (extensions, folder) per name.
     cats: Vec<(String, String, String)>,
     picking: Option<(PickFor, mpsc::Receiver<Option<PathBuf>>)>,

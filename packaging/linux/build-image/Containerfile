@@ -1,4 +1,4 @@
-# Build environment for portable Linux packages: Debian 12 (glibc 2.36), so rdm
+# Build environment for portable Linux packages: Debian 12 (glibc 2.36), so LDM
 # runs on Debian 12+, Ubuntu 23.04+, Fedora 37+ and similar. Rust is not in the
 # image: `just build-linux-portable` mounts the host's pinned toolchain and cargo
 # cache and builds offline, with no network in the container.

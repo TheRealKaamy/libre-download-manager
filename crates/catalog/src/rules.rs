@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use rdm_core::journal::JournalError;
+use ldm_core::journal::JournalError;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +33,7 @@ pub struct Match {
     pub origin: Option<String>,
 }
 
-/// Whether rdm takes a download the browser started.
+/// Whether LDM takes a download the browser started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capture {

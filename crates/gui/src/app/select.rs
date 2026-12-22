@@ -1,12 +1,12 @@
 //! The selection in the download list, and what it allows.
 
 use egui::Modifiers;
-use rdm_ipc::api::{ItemId, QueueId};
+use ldm_ipc::api::{ItemId, QueueId};
 
-use super::RdmApp;
+use super::LdmApp;
 use crate::store::{View, shown};
 
-impl RdmApp {
+impl LdmApp {
     pub(crate) fn select_only(&mut self, id: ItemId) {
         self.sel.clear();
         self.sel.insert(id);

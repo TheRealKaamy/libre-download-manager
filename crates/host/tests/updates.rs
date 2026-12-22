@@ -4,13 +4,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rdm_catalog::Catalog;
-use rdm_core::download::Policy;
-use rdm_host::updates::UpdateSource;
-use rdm_host::{Host, HostConfig};
-use rdm_ipc::api::{AppReq, ErrorCode, Event, Reply, SettingsReq, UpdateView};
-use rdm_testkit::{TmpDir, within};
-use rdm_testsrv::TestServer;
+use ldm_catalog::Catalog;
+use ldm_core::download::Policy;
+use ldm_host::updates::UpdateSource;
+use ldm_host::{Host, HostConfig};
+use ldm_ipc::api::{AppReq, ErrorCode, Event, Reply, SettingsReq, UpdateView};
+use ldm_testkit::{TmpDir, within};
+use ldm_testsrv::TestServer;
 
 const INFO: &[u8] = include_bytes!("fixtures/updates/update.json");
 const SIG: &[u8] = include_bytes!("fixtures/updates/update.json.minisig");
@@ -73,7 +73,7 @@ async fn server() -> TestServer {
     srv
 }
 
-async fn check(h: &Arc<Host>) -> Result<Option<UpdateView>, rdm_ipc::api::ApiError> {
+async fn check(h: &Arc<Host>) -> Result<Option<UpdateView>, ldm_ipc::api::ApiError> {
     h.handle(AppReq::CheckUpdates).await.map(|r| match r {
         Reply::Update(u) => u,
         other => panic!("unexpected {other:?}"),
@@ -93,7 +93,7 @@ async fn offered(h: &Arc<Host>) -> Option<UpdateView> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_signed_newer_version_is_found_and_can_be_skipped() {
     let srv = server().await;
-    let dir = TmpDir::new("rdm-upd-", "found");
+    let dir = TmpDir::new("ldm-upd-", "found");
     // The server has nothing at first, so the event can't come before the
     // subscription. The host tries again until it gets an answer.
     srv.unput("update.json");
@@ -141,7 +141,7 @@ async fn a_signed_newer_version_is_found_and_can_be_skipped() {
 #[tokio::test(flavor = "multi_thread")]
 async fn it_looks_once_a_day_across_starts() {
     let srv = server().await;
-    let dir = TmpDir::new("rdm-upd-", "daily");
+    let dir = TmpDir::new("ldm-upd-", "daily");
     let c = catalog();
     let first = host(&dir, &srv, "0.1.0", KEY, c.clone()).await;
     let found = wait_offered(&first).await;
@@ -176,7 +176,7 @@ async fn it_looks_once_a_day_across_starts() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_version_is_not_offered() {
     let srv = server().await;
-    let dir = TmpDir::new("rdm-upd-", "same");
+    let dir = TmpDir::new("ldm-upd-", "same");
     let h = host(&dir, &srv, "0.2.0", KEY, checked_today()).await;
     assert_eq!(check(&h).await.unwrap(), None);
     dir.remove();
@@ -187,7 +187,7 @@ async fn the_same_version_is_not_offered() {
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_right_signature_nothing_is_offered() {
     let srv = server().await;
-    let dir = TmpDir::new("rdm-upd-", "unsigned");
+    let dir = TmpDir::new("ldm-upd-", "unsigned");
     let h = host(&dir, &srv, "0.1.0", KEY, checked_today()).await;
     let changed = String::from_utf8_lossy(INFO).replace("0.2.0", "9.9.0");
     srv.put("update.json", changed.into_bytes());
@@ -214,7 +214,7 @@ async fn without_the_right_signature_nothing_is_offered() {
 #[tokio::test(flavor = "multi_thread")]
 async fn turned_off_it_doesnt_look() {
     let srv = server().await;
-    let dir = TmpDir::new("rdm-upd-", "off");
+    let dir = TmpDir::new("ldm-upd-", "off");
     let c = catalog();
     c.set_setting("updates.check", &false).unwrap();
     let h = host(&dir, &srv, "0.1.0", KEY, c).await;
@@ -228,7 +228,7 @@ async fn turned_off_it_doesnt_look() {
 /// check, in words for the user.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_without_a_source_refuses_to_check() {
-    let dir = TmpDir::new("rdm-upd-", "none");
+    let dir = TmpDir::new("ldm-upd-", "none");
     let cfg = HostConfig::new(dir.to_path_buf(), Policy::default());
     let h = Host::start(Arc::new(Catalog::open_in_memory().unwrap()), cfg)
         .await

@@ -1,4 +1,4 @@
-//! `cargo xtask update-info`: `dist/update.json`, which tells a running rdm
+//! `cargo xtask update-info`: `dist/update.json`, which tells a running LDM
 //! about this release (see `crates/host/src/updates.rs`). The release
 //! workflow signs it with minisign.
 //!
@@ -27,9 +27,18 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let summary = summary(&changelog, version)?;
     let mut packages = serde_json::Map::new();
     for (kind, file) in [
-        ("linux-x86_64", format!("rdm-{version}-linux-x86_64.tar.gz")),
-        ("windows-msi", format!("rdm-{version}-windows-x86_64.msi")),
-        ("windows-zip", format!("rdm-{version}-windows-x86_64.zip")),
+        (
+            "linux-x86_64",
+            format!("libre-download-manager-{version}-linux-x86_64.tar.gz"),
+        ),
+        (
+            "windows-msi",
+            format!("libre-download-manager-{version}-windows-x86_64.msi"),
+        ),
+        (
+            "windows-zip",
+            format!("libre-download-manager-{version}-windows-x86_64.zip"),
+        ),
     ] {
         let path = Path::new("dist").join(&file);
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -54,7 +63,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     });
     let text = serde_json::to_string_pretty(&info)? + "\n";
     std::fs::write(&out, text).with_context(|| format!("writing {out}"))?;
-    println!("{out}: rdm {version}, {} packages", packages_len(&info));
+    println!("{out}: LDM {version}, {} packages", packages_len(&info));
     Ok(())
 }
 

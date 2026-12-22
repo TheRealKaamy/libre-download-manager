@@ -15,16 +15,16 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rdm_catalog::Db;
-use rdm_catalog::queues::{Item, ItemStatus};
-use rdm_catalog::rules::Context;
-use rdm_core::download::{
+use ldm_catalog::Db;
+use ldm_catalog::queues::{Item, ItemStatus};
+use ldm_catalog::rules::Context;
+use ldm_core::download::{
     self, DownloadError, DownloadRequest, DownloadView, Outcome, Policy, RemoteState, check_remote,
 };
-use rdm_core::journal::{Journal, JournalError, RecordState};
-use rdm_core::limit::Limiter;
-use rdm_core::proto::DigestOrigin;
-use rdm_model::{ChecksumSource, ItemId, QueueId};
+use ldm_core::journal::{Journal, JournalError, RecordState};
+use ldm_core::limit::Limiter;
+use ldm_core::proto::DigestOrigin;
+use ldm_model::{ChecksumSource, ItemId, QueueId};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, watch};
 use tracing::{debug, info, warn};
 use url::Url;
@@ -545,7 +545,7 @@ impl Manager {
         let name = it
             .file_name
             .clone()
-            .or_else(|| rdm_core::proto::filename_from_url(&url))
+            .or_else(|| ldm_core::proto::filename_from_url(&url))
             .unwrap_or_default();
         let host = url.host_str().unwrap_or("").to_string();
         let rules = self
@@ -637,7 +637,7 @@ async fn run_item(
             .checksum
             .as_deref()
             .filter(|_| it.checksum_source.is_none())
-            .and_then(rdm_core::proto::parse_stored_checksum),
+            .and_then(ldm_core::proto::parse_stored_checksum),
     };
     match download::run(req, policy, journal, progress, stop).await {
         Ok(Outcome::Completed(c)) => {
@@ -647,7 +647,7 @@ async fn run_item(
                     DigestOrigin::Sidecar => ChecksumSource::ChecksumFile,
                     _ => ChecksumSource::Server,
                 };
-                let stored = rdm_core::proto::stored_checksum(d.algo, &d.value);
+                let stored = ldm_core::proto::stored_checksum(d.algo, &d.value);
                 let r = db
                     .call(move |c| c.set_item_server_checksum(id, &stored, source))
                     .await;

@@ -1,4 +1,4 @@
-//! The rdm host: the services that answer requests (see [`host`]), the
+//! The LDM host: the services that answer requests (see [`host`]), the
 //! in-process client for the GUI, and the local socket server.
 #![cfg_attr(
     not(test),

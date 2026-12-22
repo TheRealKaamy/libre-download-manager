@@ -2285,6 +2285,213 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
+name = "ldm-catalog"
+version = "0.14.0"
+dependencies = [
+ "ldm-core",
+ "ldm-model",
+ "ldm-testkit",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "ldm-cli"
+version = "0.14.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "ldm-catalog",
+ "ldm-core",
+ "ldm-host",
+ "ldm-ipc",
+ "ldm-model",
+ "ldm-platform",
+ "ldm-testkit",
+ "ldm-testsrv",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "ldm-core"
+version = "0.14.0"
+dependencies = [
+ "bytes",
+ "fs4",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ldm-core",
+ "ldm-model",
+ "ldm-testkit",
+ "ldm-testsrv",
+ "md-5",
+ "proptest",
+ "rustls",
+ "rustls-platform-verifier",
+ "sha1",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ldm-gui"
+version = "0.14.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "egui-phosphor",
+ "egui_kittest",
+ "jiff",
+ "ldm-ipc",
+ "ldm-model",
+ "open",
+ "rfd",
+ "serde_json",
+ "tracing",
+ "unicode-bidi",
+ "url",
+]
+
+[[package]]
+name = "ldm-host"
+version = "0.14.0"
+dependencies = [
+ "anyhow",
+ "interprocess",
+ "jiff",
+ "ldm-catalog",
+ "ldm-core",
+ "ldm-gui",
+ "ldm-ipc",
+ "ldm-model",
+ "ldm-platform",
+ "ldm-sched",
+ "ldm-testkit",
+ "ldm-testsrv",
+ "minisign-verify",
+ "open",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+]
+
+[[package]]
+name = "ldm-ipc"
+version = "0.14.0"
+dependencies = [
+ "interprocess",
+ "ldm-model",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "ldm-model"
+version = "0.14.0"
+dependencies = [
+ "jiff",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ldm-nmh"
+version = "0.14.0"
+dependencies = [
+ "ldm-ipc",
+ "ldm-platform",
+ "serde_json",
+]
+
+[[package]]
+name = "ldm-platform"
+version = "0.14.0"
+dependencies = [
+ "arboard",
+ "ksni",
+ "ldm-core",
+ "ldm-model",
+ "libc",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+ "zbus",
+]
+
+[[package]]
+name = "ldm-sched"
+version = "0.14.0"
+dependencies = [
+ "jiff",
+ "ldm-catalog",
+ "ldm-core",
+ "ldm-model",
+ "ldm-testkit",
+ "ldm-testsrv",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "ldm-testkit"
+version = "0.14.0"
+dependencies = [
+ "ldm-core",
+ "sha2",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "ldm-testsrv"
+version = "0.14.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "clap",
+ "http",
+ "http-body-util",
+ "httpdate",
+ "hyper",
+ "hyper-util",
+ "ldm-model",
+ "md-5",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3420,213 +3627,6 @@ dependencies = [
  "time",
  "x509-parser",
  "yasna",
-]
-
-[[package]]
-name = "rdm-catalog"
-version = "0.14.0"
-dependencies = [
- "rdm-core",
- "rdm-model",
- "rdm-testkit",
- "rusqlite",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "rdm-cli"
-version = "0.14.0"
-dependencies = [
- "anyhow",
- "clap",
- "jiff",
- "rdm-catalog",
- "rdm-core",
- "rdm-host",
- "rdm-ipc",
- "rdm-model",
- "rdm-platform",
- "rdm-testkit",
- "rdm-testsrv",
- "tokio",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "rdm-core"
-version = "0.14.0"
-dependencies = [
- "bytes",
- "fs4",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "md-5",
- "proptest",
- "rdm-core",
- "rdm-model",
- "rdm-testkit",
- "rdm-testsrv",
- "rustls",
- "rustls-platform-verifier",
- "sha1",
- "sha2",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "tracing",
- "url",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rdm-gui"
-version = "0.14.0"
-dependencies = [
- "eframe",
- "egui",
- "egui-phosphor",
- "egui_kittest",
- "jiff",
- "open",
- "rdm-ipc",
- "rdm-model",
- "rfd",
- "serde_json",
- "tracing",
- "unicode-bidi",
- "url",
-]
-
-[[package]]
-name = "rdm-host"
-version = "0.14.0"
-dependencies = [
- "anyhow",
- "interprocess",
- "jiff",
- "minisign-verify",
- "open",
- "rdm-catalog",
- "rdm-core",
- "rdm-gui",
- "rdm-ipc",
- "rdm-model",
- "rdm-platform",
- "rdm-sched",
- "rdm-testkit",
- "rdm-testsrv",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "url",
-]
-
-[[package]]
-name = "rdm-ipc"
-version = "0.14.0"
-dependencies = [
- "interprocess",
- "rdm-model",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "rdm-model"
-version = "0.14.0"
-dependencies = [
- "jiff",
- "rusqlite",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "rdm-nmh"
-version = "0.14.0"
-dependencies = [
- "rdm-ipc",
- "rdm-platform",
- "serde_json",
-]
-
-[[package]]
-name = "rdm-platform"
-version = "0.14.0"
-dependencies = [
- "arboard",
- "ksni",
- "libc",
- "rdm-core",
- "rdm-model",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "windows-sys 0.61.2",
- "zbus",
-]
-
-[[package]]
-name = "rdm-sched"
-version = "0.14.0"
-dependencies = [
- "jiff",
- "rdm-catalog",
- "rdm-core",
- "rdm-model",
- "rdm-testkit",
- "rdm-testsrv",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "rdm-testkit"
-version = "0.14.0"
-dependencies = [
- "rdm-core",
- "sha2",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "rdm-testsrv"
-version = "0.14.0"
-dependencies = [
- "anyhow",
- "bytes",
- "clap",
- "http",
- "http-body-util",
- "httpdate",
- "hyper",
- "hyper-util",
- "md-5",
- "rcgen",
- "rdm-model",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -5602,12 +5602,12 @@ name = "xtask"
 version = "0.14.0"
 dependencies = [
  "anyhow",
+ "ldm-core",
+ "ldm-ipc",
+ "ldm-model",
+ "ldm-platform",
+ "ldm-testsrv",
  "png",
- "rdm-core",
- "rdm-ipc",
- "rdm-model",
- "rdm-platform",
- "rdm-testsrv",
  "serde_json",
  "sha2",
  "tokio",

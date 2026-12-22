@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rdm_ipc::api::{Event, ItemId, NoticeLevel, QueueId};
+use ldm_ipc::api::{Event, ItemId, NoticeLevel, QueueId};
 use tracing::info;
 
 use crate::host::Host;
@@ -158,7 +158,7 @@ pub async fn watch_sleep(host: Arc<Host>) {
         if slept(tick, wall) {
             info!(secs = wall.as_secs(), "the computer slept");
             host.woke().await;
-            after_wake(&host, rdm_platform::net::has_default_route).await;
+            after_wake(&host, ldm_platform::net::has_default_route).await;
             last = std::time::SystemTime::now();
         }
     }
@@ -183,7 +183,7 @@ pub async fn after_wake(host: &Arc<Host>, probe: fn() -> Option<bool>) {
 pub async fn watch(host: Arc<Host>) {
     let mut misses = 0u32;
     loop {
-        match rdm_platform::net::has_default_route() {
+        match ldm_platform::net::has_default_route() {
             None => return,
             Some(true) => {
                 misses = 0;

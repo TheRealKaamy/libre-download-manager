@@ -5,7 +5,7 @@
 //! downloads open the File Info dialog when a window can be shown (the same flow as
 //! Add URL), or are added and started right away by a headless host.
 
-use rdm_ipc::api::{Capture, LinkBatch};
+use ldm_ipc::api::{Capture, LinkBatch};
 
 /// Why a download stays in the browser (for the log).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +167,7 @@ pub fn browser_headers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rdm_ipc::api::BROWSER_TYPES_DEFAULT;
+    use ldm_ipc::api::BROWSER_TYPES_DEFAULT;
 
     fn cap(url: &str, name: Option<&str>) -> Capture {
         Capture {
@@ -218,7 +218,7 @@ mod tests {
             ..cap("https://h/a.zip", None)
         };
         assert_eq!(decide(&html, &r), Err(Skip::Type));
-        // Off: only "Download with rdm" from a link's menu.
+        // Off: only "Download with LDM" from a link's menu.
         let off = Rules::new(false, BROWSER_TYPES_DEFAULT, "");
         assert_eq!(decide(&cap("https://h/a.zip", None), &off), Err(Skip::Off));
         let forced = Capture {

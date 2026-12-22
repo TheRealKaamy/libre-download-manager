@@ -1,6 +1,6 @@
 //! What the list shows: views, columns, sorting, and the state a row is drawn in.
 
-use rdm_ipc::api::{ItemStatus, ItemView, Phase, ProgressView, QueueId};
+use ldm_ipc::api::{ItemStatus, ItemView, Phase, ProgressView, QueueId};
 
 /// What the list shows (sidebar selection).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

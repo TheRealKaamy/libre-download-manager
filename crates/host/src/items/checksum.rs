@@ -5,9 +5,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rdm_catalog::queues::ItemStatus as CatStatus;
-use rdm_core::proto::{Hasher, parse_checksum, parse_stored_checksum, stored_checksum};
-use rdm_ipc::api::{ErrorCode, ItemId, NoticeLevel};
+use ldm_catalog::queues::ItemStatus as CatStatus;
+use ldm_core::proto::{Hasher, parse_checksum, parse_stored_checksum, stored_checksum};
+use ldm_ipc::api::{ErrorCode, ItemId, NoticeLevel};
 use tracing::{info, warn};
 
 use crate::ctx::{ApiResult, err};
@@ -73,10 +73,10 @@ impl Host {
         ) else {
             return;
         };
-        let permit = rdm_core::storage::io_gate::read().await;
+        let permit = ldm_core::storage::io_gate::read().await;
         let got = tokio::task::spawn_blocking(move || {
             let mut h = Hasher::new(algo);
-            rdm_core::storage::hash_file(&path, &mut h).map(|()| h.finalize())
+            ldm_core::storage::hash_file(&path, &mut h).map(|()| h.finalize())
         })
         .await;
         drop(permit);

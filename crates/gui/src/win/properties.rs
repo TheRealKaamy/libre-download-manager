@@ -3,7 +3,7 @@
 
 use egui::{Key, Ui};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{ApiError, ItemId, ItemPatch, ItemReq, ItemView, Reply, Request};
+use ldm_ipc::api::{ApiError, ItemId, ItemPatch, ItemReq, ItemView, Reply, Request};
 
 use super::frame::{folder_of, footer, pressed, size};
 use super::{Act, Shared, Spec, Window, close_requested, failed};

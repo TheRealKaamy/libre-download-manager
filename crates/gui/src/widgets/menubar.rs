@@ -131,7 +131,7 @@ impl Bar {
         if self.last.open.is_none() && (open || response.clicked()) {
             self.now.dropped_at = now;
         }
-        let age = rdm_model::num::f64_to_f32(now - self.now.dropped_at);
+        let age = ldm_model::num::f64_to_f32(now - self.now.dropped_at);
         if self.last.open.is_some_and(|p| p != popup) || age >= DROP {
             return 0.0;
         }

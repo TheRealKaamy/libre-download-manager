@@ -1,11 +1,11 @@
-//! The About page in Options: what this copy of rdm is, what it uses (memory, graphics) and
+//! The About page in Options: what this copy of LDM is, what it uses (memory, graphics) and
 //! where it keeps its files, plus "Copy details" for bug reports.
 
 use std::fmt::Write as _;
 
 use egui::{RichText, Ui};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{AppReq, DiagnosticsView, NoticeLevel};
+use ldm_ipc::api::{AppReq, DiagnosticsView, NoticeLevel};
 
 use super::OptionsWin;
 use crate::widgets::controls::{self, Kind};
@@ -57,23 +57,23 @@ impl GraphicsInfo {
     }
 }
 
-const MEMORY_INFO: &str = "In RAM is all the memory rdm uses right now. Part of \
+const MEMORY_INFO: &str = "In RAM is all the memory LDM uses right now. Part of \
     it is program code that other programs share.\n\n\
-    rdm's own is memory that only rdm uses: running downloads, the list, and the \
+    LDM's own is memory that only LDM uses: running downloads, the list, and the \
     graphics driver while the window is open.\n\n\
-    When you close the window to the tray, rdm gives most of the graphics memory back.";
+    When you close the window to the tray, LDM gives most of the graphics memory back.";
 
-const BUFFERS_INFO: &str = "Downloaded data waits here before rdm writes it to \
+const BUFFERS_INFO: &str = "Downloaded data waits here before LDM writes it to \
     disk. Each connection uses up to 1 MB, and all downloads together stay under the \
     limit shown. When nothing is downloading, this is zero.";
 
-const GRAPHICS_INFO: &str = "rdm uses your graphics card to draw its window. If \
-    the window does not open, or rdm closes by itself, try updating your graphics \
+const GRAPHICS_INFO: &str = "LDM uses your graphics card to draw its window. If \
+    the window does not open, or LDM closes by itself, try updating your graphics \
     driver.\n\n\
-    You can also make rdm draw in another way: start it with WGPU_BACKEND set to \
+    You can also make LDM draw in another way: start it with WGPU_BACKEND set to \
     dx12, vulkan or gl.";
 
-const LOG_INFO: &str = "rdm writes notes about what it does to this file. If \
+const LOG_INFO: &str = "LDM writes notes about what it does to this file. If \
     something goes wrong, send this file with your report.";
 
 impl OptionsWin {
@@ -86,7 +86,7 @@ impl OptionsWin {
             .map_or_else(|| env!("CARGO_PKG_VERSION").into(), |d| d.version.clone());
 
         ui.label(
-            RichText::new(format!("rdm {version}"))
+            RichText::new(format!("Libre Download Manager {version}"))
                 .font(theme::font_bold(theme::TITLE))
                 .color(pal.text),
         );
@@ -142,7 +142,7 @@ impl OptionsWin {
     }
 }
 
-/// System, uptime and where rdm keeps its files. Returns a path to open, if
+/// System, uptime and where LDM keeps its files. Returns a path to open, if
 /// one was clicked.
 fn this_copy(ui: &mut Ui, d: Option<&DiagnosticsView>) -> Option<String> {
     let Some(d) = d else {
@@ -180,7 +180,7 @@ fn this_copy(ui: &mut Ui, d: Option<&DiagnosticsView>) -> Option<String> {
 fn memory(ui: &mut Ui, d: &DiagnosticsView) {
     let opt = |b: Option<u64>| b.map_or_else(|| "Unknown".into(), fmt::size);
     row(ui, "In RAM", &opt(d.resident_bytes), None, None);
-    row(ui, "rdm's own", &opt(d.private_bytes), None, None);
+    row(ui, "LDM's own", &opt(d.private_bytes), None, None);
     let buffers = format!(
         "{} of {}",
         fmt::size(d.buffer_bytes),
@@ -296,14 +296,14 @@ pub(crate) fn report(
     g: Option<&GraphicsInfo>,
     version: &str,
 ) -> String {
-    let mut out = format!("rdm {version}\n");
+    let mut out = format!("Libre Download Manager {version}\n");
     if let Some(d) = d {
         let _ = writeln!(out, "System: {} {}", os_name(&d.os), d.arch);
         let _ = writeln!(out, "Running for: {}", fmt::eta_words(d.uptime_secs));
         let opt = |b: Option<u64>| b.map_or_else(|| "unknown".into(), fmt::size);
         let _ = write!(
             out,
-            "Memory: {} in RAM, {} rdm's own, write buffers {} of {}, {} downloading",
+            "Memory: {} in RAM, {} LDM's own, write buffers {} of {}, {} downloading",
             opt(d.resident_bytes),
             opt(d.private_bytes),
             fmt::size(d.buffer_bytes),
@@ -353,8 +353,8 @@ mod tests {
             buffer_bytes: 0,
             buffer_budget_bytes: 256 << 20,
             running: 2,
-            state_dir: Some(r"C:\Users\a\AppData\Local\rdm".into()),
-            log_file: Some(r"C:\Users\a\AppData\Local\rdm\rdm.log".into()),
+            state_dir: Some(r"C:\Users\a\AppData\Local\ldm".into()),
+            log_file: Some(r"C:\Users\a\AppData\Local\ldm\ldm.log".into()),
         };
         let g = GraphicsInfo {
             api: "DirectX 12".into(),
@@ -364,13 +364,13 @@ mod tests {
         };
         let r = report(Some(&d), Some(&g), "0.6.0");
         for want in [
-            "rdm 0.6.0",
+            "Libre Download Manager 0.6.0",
             "System: Windows x86_64",
             "Running for: 1 h 02 min",
-            "124 MB in RAM, 45.0 MB rdm's own",
+            "124 MB in RAM, 45.0 MB LDM's own",
             "2 downloading",
             "Graphics: DirectX 12 on Intel(R) UHD Graphics 620 (Integrated), driver 27.20.100.8190",
-            r"Log file: C:\Users\a\AppData\Local\rdm\rdm.log",
+            r"Log file: C:\Users\a\AppData\Local\ldm\ldm.log",
         ] {
             assert!(r.contains(want), "{want:?} missing from:\n{r}");
         }
@@ -378,7 +378,7 @@ mod tests {
         // Before the host answers, there's still something to paste.
         assert_eq!(
             report(None, None, "0.6.0"),
-            "rdm 0.6.0\nGraphics: unknown\n"
+            "Libre Download Manager 0.6.0\nGraphics: unknown\n"
         );
     }
 }

@@ -1,7 +1,7 @@
 //! What to do when a queue or a download finishes.
 //!
 //! A queue keeps a list of [`CompletionAction`]s. At most one of them is a
-//! "when done" choice ([`WhenDone`]): quit rdm, or a power action. The rest
+//! "when done" choice ([`WhenDone`]): quit LDM, or a power action. The rest
 //! are programs to run.
 
 use std::path::PathBuf;
@@ -25,7 +25,7 @@ pub enum CompletionAction {
         /// Its arguments.
         args: Vec<String>,
     },
-    /// Quit rdm.
+    /// Quit LDM.
     ExitApp,
     /// Shut the computer down.
     Shutdown {
@@ -62,7 +62,7 @@ impl CompletionAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WhenDone {
-    /// Quit rdm (downloads are paused first).
+    /// Quit LDM (downloads are paused first).
     Exit,
     /// Put the computer to sleep.
     Sleep,

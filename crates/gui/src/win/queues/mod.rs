@@ -7,8 +7,8 @@ use std::fmt::Write as _;
 
 use egui::{Align, Layout, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{ApiError, ItemId, QueueId, QueueKind, QueueReq, QueueView, Reply, Request};
-use rdm_model::queue_display_name;
+use ldm_ipc::api::{ApiError, ItemId, QueueId, QueueKind, QueueReq, QueueView, Reply, Request};
+use ldm_model::queue_display_name;
 
 use crate::win::frame::{close_requested, footer, heading, muted};
 use crate::win::{Act, Shared, Spec, Window, failed, failure_text};

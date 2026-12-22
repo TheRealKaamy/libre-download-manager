@@ -3,7 +3,7 @@
 
 use egui::Ui;
 
-use crate::app::{RdmApp, default_width};
+use crate::app::{LdmApp, default_width};
 use crate::store::Col;
 use crate::theme;
 
@@ -20,7 +20,7 @@ const NAME_MIN: f32 = 180.0;
 /// Below this, low-priority columns make way for the name.
 const NAME_WANT: f32 = 300.0;
 
-impl RdmApp {
+impl LdmApp {
     fn col_width(&self, c: Col) -> f32 {
         self.widths
             .get(&c)

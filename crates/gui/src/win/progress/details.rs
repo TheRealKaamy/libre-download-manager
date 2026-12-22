@@ -1,8 +1,8 @@
 //! The details under the progress bar: disk map, connections and speed.
 
 use egui::{Align, Layout, RichText, Ui, vec2};
-use rdm_ipc::api::{DetailView, Span};
-use rdm_model::num;
+use ldm_ipc::api::{DetailView, Span};
+use ldm_model::num;
 
 use super::GRAPH_SPAN;
 use crate::list::galley;

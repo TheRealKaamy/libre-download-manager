@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="packaging/icons/rdm.svg" width="96" height="96" alt="">
+  <img src="packaging/icons/ldm.svg" width="96" height="96" alt="">
 </p>
 
-<h1 align="center">rdm</h1>
+<h1 align="center">Libre Download Manager (LDM)</h1>
 
 <p align="center">
   <b>A download manager for Linux and Windows, written in Rust.</b><br>
@@ -11,14 +11,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRealKaamy/rdm/actions/workflows/ci.yml"><img src="https://github.com/TheRealKaamy/rdm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/TheRealKaamy/libre-download-manager/actions/workflows/ci.yml"><img src="https://github.com/TheRealKaamy/libre-download-manager/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-informational" alt="Platforms: Linux, Windows">
   <img src="https://img.shields.io/badge/status-early-yellow" alt="Status: early">
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRealKaamy/rdm/releases">Download</a> |
+  <a href="https://github.com/TheRealKaamy/libre-download-manager/releases">Download</a> |
   <a href="#build-from-source">Build from source</a> |
   <a href="#documentation">Documentation</a> |
   <a href="CHANGELOG.md">What's new</a>
@@ -26,15 +26,15 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshot-dark.png">
-  <img src="docs/images/screenshot-light.png" alt="The rdm window with a list of downloads: some downloading over 16 connections each, some queued, finished, paused and failed">
+  <img src="docs/images/screenshot-light.png" alt="The Libre Download Manager window with a list of downloads: some downloading over 16 connections each, some queued, finished, paused and failed">
 </picture>
 
 | | |
 |---|---|
-| **Fast.** A file is split into parts that download at the same time over several connections. When one part finishes, its connection helps with the slowest part left, so one slow connection can't hold up the file. | **It can always resume.** rdm writes down what it has saved in a way that survives crashes and power loss, and checks that the file on the server is still the same one. If a link expires, give rdm a new one and it carries on. |
-| **Works with your browser.** rdm takes over downloads from Chrome, Edge, Brave, Vivaldi, Chromium, Firefox and LibreWolf, with the site's login, so they can resume too. | **Runs on its own.** Queues with start and stop times, speed and data limits, and "when done" actions like sleep or shut down. |
+| **Fast.** A file is split into parts that download at the same time over several connections. When one part finishes, its connection helps with the slowest part left, so one slow connection can't hold up the file. | **It can always resume.** LDM writes down what it has saved in a way that survives crashes and power loss, and checks that the file on the server is still the same one. If a link expires, give LDM a new one and it carries on. |
+| **Works with your browser.** LDM takes over downloads from Chrome, Edge, Brave, Vivaldi, Chromium, Firefox and LibreWolf, with the site's login, so they can resume too. | **Runs on its own.** Queues with start and stop times, speed and data limits, and "when done" actions like sleep or shut down. |
 
-rdm is a hobby project and still early. It works well for daily use, but
+LDM is a hobby project and still early. It works well for daily use, but
 expect rough edges.
 
 ## Features
@@ -56,24 +56,24 @@ expect rough edges.
 - "When done" actions: quit, sleep, hibernate or shut down, with a countdown.
 - Tray icon, notifications, and keeps the computer awake while downloading.
 - Light and dark themes, and full keyboard use.
-- A command line tool, `rdm-cli`.
+- A command line tool, `ldm-cli`.
 
 ## Install
 
 Download a package from the
-[releases page](https://github.com/TheRealKaamy/rdm/releases). Each release
+[releases page](https://github.com/TheRealKaamy/libre-download-manager/releases). Each release
 has a `SHA256SUMS` file to check the downloads against.
 
 **Linux:** unpack the `.tar.gz` and run `./install.sh`. It installs for your
-user only, into `~/.local`, and needs no root. Add `--autostart` to start rdm in
+user only, into `~/.local`, and needs no root. Add `--autostart` to start LDM in
 the tray when you log in. `./uninstall.sh` removes it again.
 
-**Windows:** run the `.msi`. It installs rdm for your user only, needs no
-admin rights, and adds rdm to the Start menu. To update, run the newer `.msi`:
-it replaces the installed version and keeps your settings and download list.
-Remove rdm from Settings > Apps. The `.zip` is the portable version: unpack it
-and run `rdm.exe` from the folder. Windows may warn that the app comes from an
-unknown publisher, because it isn't signed yet.
+**Windows:** run the `.msi`. It installs LDM for your user only, needs no admin
+rights, and adds LDM to the Start menu. To update, run the newer `.msi`: it
+replaces the installed version and keeps your settings and download list.
+Remove LDM from Settings > Apps. The `.zip` is the portable version: unpack it
+and run `libre-download-manager.exe` from the folder. Windows may warn that the
+app comes from an unknown publisher, because it isn't signed yet.
 
 macOS builds, but nobody tests it yet and some parts (tray, notifications) are
 missing there.
@@ -83,21 +83,21 @@ missing there.
 - Paste a link with Ctrl+V, or click Add URL.
 - To connect your browser, open Options > Browsers and click Set up next to
   your browser.
-- Closing the window keeps rdm running in the tray. Quit with Ctrl+Q.
+- Closing the window keeps LDM running in the tray. Quit with Ctrl+Q.
 
-Your settings and download list live in `~/.local/share/rdm` on Linux and in
-`%LOCALAPPDATA%\rdm` on Windows. While a file downloads, rdm saves it next to
-the final file as `name.rdm-part`.
+Your settings and download list live in `~/.local/share/ldm` on Linux and in
+`%LOCALAPPDATA%\ldm` on Windows. While a file downloads, LDM saves it next to
+the final file as `name.ldm-part`.
 
 From the command line:
 
 ```sh
-rdm-cli get https://example.com/file.iso
-rdm-cli get --help
+ldm-cli get https://example.com/file.iso
+ldm-cli get --help
 ```
 
 Running the same `get` again resumes the download. Ctrl+C pauses it safely.
-`rdm-cli` works through the app: if rdm isn't running, it starts it without a
+`ldm-cli` works through the app: if LDM isn't running, it starts it without a
 window, and that copy quits by itself when it is done.
 
 ## Build from source
@@ -107,7 +107,7 @@ You need Rust (the version is pinned in `rust-toolchain.toml`) and
 
 ```sh
 just build     # release binaries in target/release/
-just run       # start rdm from this folder
+just run       # start LDM from this folder
 just test      # run the tests
 just --list    # everything else
 ```
@@ -116,7 +116,7 @@ just --list    # everything else
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to help, the rules and the commands
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the code fits together
-- [docs/PROTOCOL.md](docs/PROTOCOL.md): write your own client for rdm
+- [docs/PROTOCOL.md](docs/PROTOCOL.md): write your own client for LDM
 - [docs/RELEASING.md](docs/RELEASING.md): how releases are made, and how to check a download
 - [CHANGELOG.md](CHANGELOG.md): what changed in each version
 
@@ -127,7 +127,7 @@ Please report security problems privately, as described in
 
 ## License and credits
 
-rdm is under the MIT license, see [LICENSE](LICENSE).
+LDM is under the MIT license, see [LICENSE](LICENSE).
 
 It is built on many Rust crates; each release package has their licenses in
 its `licenses` folder. The fonts are Inter and Fira Sans, both under the SIL

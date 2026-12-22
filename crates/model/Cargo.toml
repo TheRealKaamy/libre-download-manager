@@ -1,6 +1,6 @@
 [package]
-name = "rdm-model"
-description = "The shared vocabulary of rdm: ids, statuses and small number helpers"
+name = "ldm-model"
+description = "The shared vocabulary of LDM: ids, statuses and small number helpers"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

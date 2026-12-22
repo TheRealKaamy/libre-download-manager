@@ -1,4 +1,4 @@
-//! Shared helpers for rdm's tests, so each test file doesn't build its own.
+//! Shared helpers for LDM's tests, so each test file doesn't build its own.
 //!
 //! Only test code uses this crate (as a dev-dependency), so plain `unwrap` and
 //! `panic` are fine here: a failed helper is a failed test.
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use rdm_core::storage::remove_tree_within;
+use ldm_core::storage::remove_tree_within;
 use sha2::{Digest, Sha256};
 
 /// A test's own folder. It is removed when the value is dropped, also when the
@@ -25,7 +25,7 @@ pub struct TmpDir {
 
 impl TmpDir {
     /// A new, empty folder `<temp>/<prefix><tag>-<pid>-<n>`. The prefix names
-    /// the test file (like "rdm-dl-") so `just clean-tmp` can find leftovers.
+    /// the test file (like "ldm-dl-") so `just clean-tmp` can find leftovers.
     pub fn new(prefix: &'static str, tag: &str) -> Self {
         Self::new_in(std::env::temp_dir(), prefix, tag)
     }
@@ -33,7 +33,7 @@ impl TmpDir {
     /// Like [`TmpDir::new`], under `root` instead of the temp folder.
     pub fn new_in(root: PathBuf, prefix: &'static str, tag: &str) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
-        assert!(prefix.starts_with("rdm-"), "test folders start with rdm-");
+        assert!(prefix.starts_with("ldm-"), "test folders start with ldm-");
         let n = N.fetch_add(1, Ordering::Relaxed);
         let path = root.join(format!("{prefix}{tag}-{}-{n}", std::process::id()));
         remove_tree_within(&path, &root, prefix).unwrap();
@@ -98,8 +98,8 @@ mod tests {
 
     #[test]
     fn folders_are_new_and_go_away() {
-        let a = TmpDir::new("rdm-kit-", "a");
-        let b = TmpDir::new("rdm-kit-", "a");
+        let a = TmpDir::new("ldm-kit-", "a");
+        let b = TmpDir::new("ldm-kit-", "a");
         assert_ne!(a.path(), b.path());
         std::fs::write(a.join("x"), b"x").unwrap();
         let p = a.path().to_path_buf();

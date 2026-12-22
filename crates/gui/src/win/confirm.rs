@@ -2,7 +2,7 @@
 //! quitting while downloads run.
 
 use egui::{Key, Ui};
-use rdm_ipc::api::{ItemId, ItemReq};
+use ldm_ipc::api::{ItemId, ItemReq};
 
 use super::frame::{footer, heading, muted, pressed, size};
 use super::{Act, Shared, Spec, Window, close_requested};
@@ -67,7 +67,7 @@ impl Window for Delete {
     }
 }
 
-/// "Quit rdm?" while downloads run. They stop and continue at the next start.
+/// "Quit LDM?" while downloads run. They stop and continue at the next start.
 #[derive(Debug)]
 pub struct Quit {
     /// Downloads running when it asked.
@@ -78,21 +78,21 @@ impl Quit {}
 
 impl Window for Quit {
     fn spec(&mut self, _sh: &Shared) -> Option<Spec> {
-        Some(Spec::new(QUIT_KEY, "Quit rdm", size::QUIT))
+        Some(Spec::new(QUIT_KEY, "Quit LDM", size::QUIT))
     }
 
     fn show(&mut self, ui: &mut Ui, _sh: &Shared) -> Vec<Act> {
         let n = self.running;
         ui.spacing_mut().item_spacing.y = theme::SP1 + 2.0;
-        heading(ui, "Quit rdm?");
+        heading(ui, "Quit LDM?");
         ui.label(if n == 1 {
             "1 download is running. It stops now and continues from the same point \
-             when you open rdm again."
+             when you open LDM again."
                 .to_string()
         } else {
             format!(
                 "{n} downloads are running. They stop now and continue from the same \
-                 point when you open rdm again."
+                 point when you open LDM again."
             )
         });
         match decide(ui, "Quit") {

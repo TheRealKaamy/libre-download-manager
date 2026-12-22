@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use rdm_catalog::queues::NewItem;
-use rdm_core::proto::{filename_from_url, sanitize_filename};
-use rdm_ipc::api::{AddOutcome, AddRequest, DuplicateChoice, Event, ItemId, QueueId};
-use rdm_sched::service::SessionCmd;
+use ldm_catalog::queues::NewItem;
+use ldm_core::proto::{filename_from_url, sanitize_filename};
+use ldm_ipc::api::{AddOutcome, AddRequest, DuplicateChoice, Event, ItemId, QueueId};
+use ldm_sched::service::SessionCmd;
 use tracing::info;
 use url::Url;
 

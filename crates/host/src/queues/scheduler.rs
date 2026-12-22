@@ -12,9 +12,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Zoned;
-use rdm_catalog::Catalog;
-use rdm_ipc::api::QueueId;
-use rdm_model::schedule::Schedule;
+use ldm_catalog::Catalog;
+use ldm_ipc::api::QueueId;
+use ldm_model::schedule::Schedule;
 use tracing::{info, warn};
 
 use crate::host::Host;
@@ -179,7 +179,7 @@ mod tests {
     use super::*;
     use jiff::civil::{date, time};
     use jiff::tz::TimeZone;
-    use rdm_model::schedule::Days;
+    use ldm_model::schedule::Days;
 
     fn at(h: i8, m: i8) -> Zoned {
         date(2026, 11, 13)

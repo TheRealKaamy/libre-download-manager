@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use egui::{Color32, FontId, Galley, Painter, Rect, pos2};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{ItemView, ProgressView};
+use ldm_ipc::api::{ItemView, ProgressView};
 
 use crate::store::{Shown, shown};
 use crate::theme::Palette;

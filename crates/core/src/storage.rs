@@ -4,7 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rdm_model::num;
+use ldm_model::num;
 
 /// Process-wide limits on concurrent blocking disk operations, so many connections
 /// and downloads can't flood the disk and make the computer hang. Writes beyond the
@@ -98,9 +98,9 @@ pub const SPACE_MARGIN: u64 = 512 << 20;
 mod win_sparse;
 
 /// Suffix of in-progress files next to the destination.
-pub const PART_SUFFIX: &str = ".rdm-part";
+pub const PART_SUFFIX: &str = ".ldm-part";
 /// Suffix of the temporary copy used for cross-volume finalization.
-pub const TMP_SUFFIX: &str = ".rdm-tmp";
+pub const TMP_SUFFIX: &str = ".ldm-tmp";
 
 // ---------------------------------------------------------------------------
 // Guarded deletion. Every delete in this codebase goes through one of these two
@@ -114,11 +114,11 @@ fn refuse(path: &Path, why: &str) -> io::Error {
 }
 
 /// Delete a file the engine created: a regular file (not a symlink or directory)
-/// named `*.rdm-part` or `*.rdm-tmp`. Anything else is refused.
+/// named `*.ldm-part` or `*.ldm-tmp`. Anything else is refused.
 pub fn remove_owned_file(path: &Path) -> io::Result<()> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if !(name.ends_with(PART_SUFFIX) || name.ends_with(TMP_SUFFIX)) {
-        return Err(refuse(path, "not an rdm temporary file"));
+        return Err(refuse(path, "not an LDM temporary file"));
     }
     let md = std::fs::symlink_metadata(path)?;
     if !md.file_type().is_file() {
@@ -437,7 +437,7 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
-/// Part path for a destination: `<dest>.rdm-part`, numbered if taken.
+/// Part path for a destination: `<dest>.ldm-part`, numbered if taken.
 #[expect(
     clippy::maybe_infinite_iter,
     reason = "a folder holds a finite number of files, so a free name always turns up"
@@ -523,20 +523,20 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     fn tmpdir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("rdm-storage-{tag}-{}", std::process::id()));
-        remove_tree_within(&d, &std::env::temp_dir(), "rdm-storage-").unwrap();
+        let d = std::env::temp_dir().join(format!("ldm-storage-{tag}-{}", std::process::id()));
+        remove_tree_within(&d, &std::env::temp_dir(), "ldm-storage-").unwrap();
         std::fs::create_dir_all(&d).unwrap();
         d
     }
 
     fn cleanup(d: &Path) {
-        remove_tree_within(d, &std::env::temp_dir(), "rdm-storage-").unwrap();
+        remove_tree_within(d, &std::env::temp_dir(), "ldm-storage-").unwrap();
     }
 
     #[test]
     fn hashing_in_parts_equals_whole() {
         let d = tmpdir("h");
-        let pp = d.join("h.rdm-part");
+        let pp = d.join("h.ldm-part");
         let p = PartFile::create(&pp, Some(10 << 20)).unwrap();
         let data: Vec<u8> = (0..10u32 << 20).map(|i| (i % 251) as u8).collect();
         p.write_at(0, &data).unwrap();
@@ -577,34 +577,34 @@ mod tests {
         let d = tmpdir("g");
         let keep = d.join("important.txt");
         std::fs::write(&keep, b"x").unwrap();
-        assert!(remove_owned_file(&keep).is_err(), "non-rdm file");
-        let dir_part = d.join("dir.rdm-part");
+        assert!(remove_owned_file(&keep).is_err(), "non-LDM file");
+        let dir_part = d.join("dir.ldm-part");
         std::fs::create_dir(&dir_part).unwrap();
         assert!(remove_owned_file(&dir_part).is_err(), "directory");
         #[cfg(unix)]
         {
-            let link = d.join("link.rdm-part");
+            let link = d.join("link.ldm-part");
             std::os::unix::fs::symlink(&keep, &link).unwrap();
             assert!(remove_owned_file(&link).is_err(), "symlink");
-            let link_dir = d.join("rdm-storage-link");
+            let link_dir = d.join("ldm-storage-link");
             std::os::unix::fs::symlink(&d, &link_dir).unwrap();
             assert!(
-                remove_tree_within(&link_dir, &d, "rdm-").is_err(),
+                remove_tree_within(&link_dir, &d, "ldm-").is_err(),
                 "symlinked dir"
             );
         }
         // Outside the root, the root itself, or the wrong prefix: refused.
-        assert!(remove_tree_within(&d, &d, "rdm-").is_err());
-        assert!(remove_tree_within(&d, &d.join("sub"), "rdm-").is_err());
+        assert!(remove_tree_within(&d, &d, "ldm-").is_err());
+        assert!(remove_tree_within(&d, &d.join("sub"), "ldm-").is_err());
         assert!(remove_tree_within(&d, &std::env::temp_dir(), "other-").is_err());
         assert!(remove_tree_within(&d, &std::env::temp_dir(), "").is_err());
         // Overwrite never replaces a directory.
-        let pp = d.join("o.rdm-part");
+        let pp = d.join("o.ldm-part");
         std::fs::write(&pp, b"new").unwrap();
         std::fs::create_dir(d.join("o")).unwrap();
         assert!(finalize(&pp, &d.join("o"), true).is_err());
         assert!(keep.exists() && dir_part.exists() && pp.exists());
-        let real = d.join("real.rdm-part");
+        let real = d.join("real.ldm-part");
         std::fs::write(&real, b"x").unwrap();
         remove_owned_file(&real).unwrap();
         assert!(!real.exists());
@@ -616,7 +616,7 @@ mod tests {
         let d = tmpdir("a");
         let dest = d.join("f.bin");
         let pp = part_path_for(&dest);
-        assert!(pp.to_string_lossy().ends_with("f.bin.rdm-part"));
+        assert!(pp.to_string_lossy().ends_with("f.bin.ldm-part"));
         let p = PartFile::create(&pp, Some(10)).unwrap();
         p.write_at(5, b"world").unwrap();
         p.write_at(0, b"hello").unwrap();
@@ -637,10 +637,10 @@ mod tests {
     #[test]
     fn create_refuses_existing_and_impossible_sizes() {
         let d = tmpdir("b");
-        let pp = d.join("x.rdm-part");
+        let pp = d.join("x.ldm-part");
         PartFile::create(&pp, Some(1)).unwrap();
         assert!(PartFile::create(&pp, Some(1)).is_err());
-        let e = PartFile::create(&d.join("huge.rdm-part"), Some(u64::MAX / 2)).unwrap_err();
+        let e = PartFile::create(&d.join("huge.ldm-part"), Some(u64::MAX / 2)).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::StorageFull);
         cleanup(&d);
     }

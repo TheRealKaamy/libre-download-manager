@@ -16,7 +16,7 @@ pub async fn show(summary: &str, body: &str) -> Result<(), String> {
         use zbus::zvariant::Value;
         let conn = conn().await?;
         let hints: HashMap<&str, Value<'_>> = HashMap::from([
-            ("desktop-entry", Value::from("rdm")),
+            ("desktop-entry", Value::from("libre-download-manager")),
             ("category", Value::from("transfer")),
         ]);
         conn.call_method(
@@ -25,7 +25,7 @@ pub async fn show(summary: &str, body: &str) -> Result<(), String> {
             Some("org.freedesktop.Notifications"),
             "Notify",
             &(
-                "rdm",
+                "Libre Download Manager",
                 0u32,
                 "folder-download",
                 summary,

@@ -1,4 +1,4 @@
-//! Per-user directories, shared by the host and `rdm-cli` so both open the same
+//! Per-user directories, shared by the host and `ldm-cli` so both open the same
 //! catalog.
 
 use std::path::{Path, PathBuf};
@@ -15,17 +15,17 @@ fn env_dir(var: &str) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-/// Catalog and other state: L `$XDG_DATA_HOME/rdm`, W `%LOCALAPPDATA%\rdm`,
-/// M `~/Library/Application Support/rdm`.
+/// Catalog and other state: L `$XDG_DATA_HOME/ldm`, W `%LOCALAPPDATA%\ldm`,
+/// M `~/Library/Application Support/ldm`.
 pub fn data_dir() -> PathBuf {
     if cfg!(windows) {
-        env_dir("LOCALAPPDATA").unwrap_or_else(home).join("rdm")
+        env_dir("LOCALAPPDATA").unwrap_or_else(home).join("ldm")
     } else if cfg!(target_os = "macos") {
-        home().join("Library/Application Support/rdm")
+        home().join("Library/Application Support/ldm")
     } else {
         env_dir("XDG_DATA_HOME")
             .unwrap_or_else(|| home().join(".local/share"))
-            .join("rdm")
+            .join("ldm")
     }
 }
 

@@ -1,6 +1,6 @@
 //! The engine alone, for `cargo xtask bench`: one download in this process,
 //! with a journal in memory. It measures the engine without the app around
-//! it. Users download with `rdm-cli get`, which goes through the app.
+//! it. Users download with `ldm-cli get`, which goes through the app.
 //!
 //! `fetch URL -o DIR [-O NAME] [-c N] [--fixed] [--commit-interval-ms MS] [--buffer-kib KIB]`
 
@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rdm_core::download::{self, DownloadRequest, DownloadView, Outcome, Policy};
-use rdm_core::journal::MemJournal;
+use ldm_core::download::{self, DownloadRequest, DownloadView, Outcome, Policy};
+use ldm_core::journal::MemJournal;
 use tokio::sync::watch;
 use url::Url;
 

@@ -1,5 +1,5 @@
-//! egui/eframe user interface, hosted by the `rdm` binary.
-//! Talks to the host only through [`rdm_ipc::api::Client`].
+//! egui/eframe user interface, hosted by the `libre-download-manager` binary.
+//! Talks to the host only through [`ldm_ipc::api::Client`].
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
@@ -17,13 +17,13 @@ pub mod theme;
 pub mod widgets;
 mod win;
 
-pub use app::{Action, Density, RdmApp};
+pub use app::{Action, Density, LdmApp};
 pub use chrome::TitleStyle;
-use rdm_ipc::api::Client;
+use ldm_ipc::api::Client;
 pub use win::GraphicsInfo;
 
 struct Shell {
-    app: RdmApp,
+    app: LdmApp,
 }
 
 impl eframe::App for Shell {
@@ -36,17 +36,17 @@ impl eframe::App for Shell {
 #[derive(Debug, Clone, Default)]
 pub struct GuiOptions {
     /// Draw title bars inside the windows (debugging on Hyprland); overrides
-    /// `RDM_TITLEBAR`.
+    /// `LDM_TITLEBAR`.
     pub fake_titlebar: Option<TitleStyle>,
     /// Open Add URL at once with this text (empty: blank).
     pub add_url: Option<String>,
     /// Open the batch window at once.
     pub batch: bool,
-    /// Ask "Quit rdm?" at once (the tray's Quit while downloads run).
+    /// Ask "Quit LDM?" at once (the tray's Quit while downloads run).
     pub quit: bool,
-    /// Closing the main window quits rdm (no tray): ask first while downloads run.
+    /// Closing the main window quits LDM (no tray): ask first while downloads run.
     pub quit_on_close: bool,
-    /// The window icon (RGBA, square), from `rdm_platform::icon`.
+    /// The window icon (RGBA, square), from `ldm_platform::icon`.
     pub icon: Option<(Vec<u8>, u32)>,
 }
 
@@ -72,11 +72,11 @@ use eframe::egui_wgpu::wgpu::Backends;
 /// `vulkan`, `gl` or `dx12`), only that one is tried.
 ///
 /// We give wgpu one API at a time. It loads the driver of every API it is given,
-/// and a driver stays in memory until rdm quits, even after the window closes to
+/// and a driver stays in memory until LDM quits, even after the window closes to
 /// the tray. On Linux with NVIDIA, Vulkan and GL together left about 110 MiB in
 /// the tray; Vulkan alone left about 40 MiB.
 /// - Windows: DX12 only. Otherwise wgpu tries Vulkan first, and old Intel Vulkan
-///   drivers (`igvk64.dll`, for example 27.20.100.8190 from 2020) crash rdm inside
+///   drivers (`igvk64.dll`, for example 27.20.100.8190 from 2020) crash LDM inside
 ///   the driver, where we can't catch it. Every Windows 10 and 11 driver has DX12,
 ///   and without a usable GPU it falls back to WARP, which draws in software.
 /// - Linux: Vulkan, then GL for computers without a Vulkan driver.
@@ -97,7 +97,7 @@ fn backend_order() -> Vec<Backends> {
 /// Run a GUI session until the main window closes.
 pub fn run(client: Box<dyn Client>, gui: &GuiOptions) -> Result<(), String> {
     let fake = gui.fake_titlebar.or_else(|| {
-        std::env::var("RDM_TITLEBAR")
+        std::env::var("LDM_TITLEBAR")
             .ok()
             .as_deref()
             .and_then(TitleStyle::from_key)
@@ -131,8 +131,8 @@ fn session(
     let opts = eframe::NativeOptions {
         run_and_return: true,
         viewport: egui::ViewportBuilder::default()
-            .with_title("rdm")
-            .with_app_id("rdm")
+            .with_title("Libre Download Manager")
+            .with_app_id("libre-download-manager")
             .with_inner_size([1120.0, 700.0])
             .with_min_inner_size([640.0, 400.0])
             .with_decorations(fake.is_none()),
@@ -153,7 +153,7 @@ fn session(
     let (add_url, batch, quit, quit_on_close) =
         (gui.add_url.clone(), gui.batch, gui.quit, gui.quit_on_close);
     eframe::run_native(
-        "rdm",
+        "Libre Download Manager",
         opts,
         Box::new(move |cc| {
             let client = slot
@@ -161,7 +161,7 @@ fn session(
                 .take()
                 .ok_or("the GUI client was already taken")?;
             theme::install(&cc.egui_ctx);
-            let mut app = RdmApp::new(client);
+            let mut app = LdmApp::new(client);
             app.set_graphics(
                 cc.wgpu_render_state
                     .as_ref()

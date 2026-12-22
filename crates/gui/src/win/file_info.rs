@@ -6,7 +6,7 @@ use std::sync::mpsc;
 
 use egui::{Key, RichText, Ui};
 use egui_phosphor::regular as icon;
-use rdm_ipc::api::{
+use ldm_ipc::api::{
     AddRequest, ApiError, ChecksumSource, ProbeView, QueueId, QueueReq, Reply, Request,
 };
 
@@ -247,11 +247,11 @@ impl FileInfo {
                 .and_then(|q| queues.iter().find(|x| x.id == q))
                 .map_or_else(
                     || "No queue".into(),
-                    |x| rdm_model::queue_display_name(&x.name).to_string(),
+                    |x| ldm_model::queue_display_name(&x.name).to_string(),
                 );
             controls::dropdown(ui, "Queue", &cur, 220.0, |ui| {
                 for q in queues {
-                    let name = rdm_model::queue_display_name(&q.name);
+                    let name = ldm_model::queue_display_name(&q.name);
                     if menu::item(ui, Lead::Radio(self.queue == Some(q.id)), name, None, true)
                         .clicked()
                     {
@@ -274,7 +274,7 @@ impl FileInfo {
             acts.push(Act::Send(QueueReq::SetCategory(c).into()));
         }
         acts.push(Act::Send(
-            rdm_ipc::api::ItemReq::Add(self.request(start)).into(),
+            ldm_ipc::api::ItemReq::Add(self.request(start)).into(),
         ));
         acts
     }

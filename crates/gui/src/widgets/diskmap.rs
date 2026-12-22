@@ -6,8 +6,8 @@
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
-use rdm_ipc::api::Span;
-use rdm_model::num;
+use ldm_ipc::api::Span;
+use ldm_model::num;
 
 use super::segbar::BarState;
 use crate::fmt;
