@@ -29,6 +29,8 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           target: x86_64-pc-windows-gnu
+          # Releases are always built from scratch.
+          cache: false
       - uses: taiki-e/install-action@v2
         with:
           tool: just

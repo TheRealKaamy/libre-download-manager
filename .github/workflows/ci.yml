@@ -26,6 +26,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           components: rustfmt
+          cache: false
       - run: cargo fmt --all --check
 
   test:
@@ -40,7 +41,13 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           components: clippy
+          cache: false
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Keep the built libraries even when a test fails. Pull requests use
+          # the cache of main and don't save their own.
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -55,7 +62,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Keep the built libraries even when a test fails. Pull requests use
+          # the cache of main and don't save their own.
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo doc --no-deps --all-features -p ldm-core -p ldm-catalog -p ldm-sched -p ldm-ipc -p ldm-model
         env:
           RUSTDOCFLAGS: -D warnings
