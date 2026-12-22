@@ -106,7 +106,7 @@ mod tests {
     fn programs_run_without_a_shell() {
         // `echo` receives the hostile name as one argument; nothing is interpreted.
         let child = run_program(
-            Path::new("/bin/echo"),
+            Path::new("echo"),
             &["[File]".into()],
             Some(Path::new("a; false")),
         )
