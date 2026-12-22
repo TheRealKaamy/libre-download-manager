@@ -58,8 +58,8 @@ expect rough edges.
 ## Install
 
 Download a package from the
-[releases page](https://github.com/TheRealKaamy/libre-download-manager/releases). Each release
-has a `SHA256SUMS` file to check the downloads against.
+[releases page](https://github.com/TheRealKaamy/libre-download-manager/releases).
+Each release has a `SHA256SUMS` file to check the downloads against.
 
 **Linux:** unpack the `.tar.gz` and run `./install.sh`. It installs for your
 user only, into `~/.local`, and needs no root. Add `--autostart` to start LDM in
