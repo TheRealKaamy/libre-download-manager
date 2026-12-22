@@ -1763,7 +1763,9 @@ async fn a_batch_action_is_kept_across_a_restart() {
     type Calls = Arc<std::sync::Mutex<Vec<(GroupAction, PathBuf)>>>;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("group-restart");
-    let catalog = Arc::new(Catalog::open(&dir.join("catalog.db")).unwrap());
+    // In memory: every host shares it, and no open file keeps Windows from
+    // removing the folder.
+    let catalog = Arc::new(Catalog::open_in_memory().unwrap());
     let policy = Policy {
         max_attempts: 1,
         ..Policy::default()
@@ -1851,7 +1853,9 @@ async fn a_downloads_when_done_action_is_kept_across_a_restart() {
     use ldm_ipc::api::WhenDone;
     let srv = TestServer::start().await.unwrap();
     let dir = tmpdir("after-restart");
-    let c = Arc::new(Catalog::open(&dir.join("catalog.db")).unwrap());
+    // In memory: every host shares it, and no open file keeps Windows from
+    // removing the folder.
+    let c = Arc::new(Catalog::open_in_memory().unwrap());
     let (h, _) = power_host_on(c.clone(), &dir, Duration::from_secs(30)).await;
     let id = add(&h, srv.url("/file/r.bin?size=64KiB"), false, None).await;
     call(

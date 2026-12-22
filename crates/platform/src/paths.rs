@@ -66,7 +66,8 @@ pub fn parse_user_dirs(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
     None
 }
 
-#[cfg(test)]
+// `user-dirs.dirs` is a Linux file, with Unix paths in it.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
