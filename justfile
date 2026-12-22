@@ -19,7 +19,7 @@ setup:
         need x86_64-w64-mingw32-gcc "Windows packages: mingw-w64-gcc (Arch) / gcc-mingw-w64-x86-64 (Debian)"
         need x86_64-w64-mingw32-windres "Windows packages: mingw-w64-binutils"
         need zip "Windows packages: zip"
-        need wixl "Windows installer: msitools"
+        need wixl "Windows installer: msitools (Arch) / wixl (Debian)"
         if ! rustup target list --installed 2>/dev/null | grep -q x86_64-pc-windows-gnu; then
             echo "missing: Rust target x86_64-pc-windows-gnu  (rustup target add x86_64-pc-windows-gnu)"; ok=0
         fi
