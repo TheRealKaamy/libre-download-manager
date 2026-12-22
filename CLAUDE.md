@@ -69,7 +69,7 @@ In the GUI, explanations go in "i" tooltips, not in the layout.
 | `just build` | release binaries |
 | `just test` / `just t ldm-core download` | all tests / one crate with a filter |
 | `just lint`, `just fmt`, `just deny`, `just docs` | clippy, format, dependency checks, API docs |
-| `just check` | everything CI runs |
+| `just check` | the checks CI runs, with the tests on this OS only (CI runs them on Linux, Windows and macOS) |
 | `just prop`, `just crash`, `just fuzz` | allocator property test, kill test, fault mixes |
 | `just bench --runs 3` | loopback speed against curl and aria2c |
 | `just srv` | testsrv on its own (HTTP 8080, HTTPS 8443, FTP 2121) |
@@ -89,8 +89,8 @@ In the GUI, explanations go in "i" tooltips, not in the layout.
 | `crates/core/src/proto.rs` | Content-Range, ETag, Content-Disposition, checksums, `Identity`, `sanitize_filename` |
 | `crates/core/src/limit.rs` | `Limiter` (token bucket, live rate changes) |
 | `crates/core/src/journal.rs` | `Journal` trait, `JournalRecord`, `MemJournal` |
-| `crates/catalog/src/` | `lib.rs` `Catalog` (SQLite, migrations, journal, `host_state`), `db.rs` `Db` (the catalog thread, async `call`), `queues.rs`, `rules.rs` |
-| `crates/sched/src/` | `schedule.rs`, `queue.rs` `QueueRunner`, `quota.rs`, `actions.rs`, `manager.rs` `Manager` (running downloads, slots), `service.rs` `run_queue` (a `Session` per run) |
+| `crates/catalog/src/` | `lib.rs` `Catalog` (SQLite, journal, `host_state`), `schema.rs` (tables and migrations), `db.rs` `Db` (the catalog thread, async `call`), `queues.rs`, `rules.rs` |
+| `crates/sched/src/` | `queue.rs` `QueueRunner`, `quota.rs`, `actions.rs`, `manager.rs` `Manager` (running downloads, slots), `service.rs` `run_queue` (a `Session` per run) |
 | `crates/testsrv/src/` | `http/` (`mod.rs` routing, `resource.rs` files, `sums.rs` checksum files, `admin.rs` admin API), `ftp.rs`, `stream.rs` (bodies, shared), `faults.rs` (all parameters), `state.rs`, `content.rs` |
 | `crates/host/src/` | `host.rs` `Host` (the services and the router), `ctx.rs` (shared lookups, catalog calls, events), services `app/` (snapshot, `after.rs` "when done"), `items/` (add, checksum, progress), `queues/` (runs, `scheduler.rs`), `browser.rs`, `settings.rs`; `publish.rs` (views to events), `instance.rs` (single instance, socket), `capture.rs` and `browsers.rs` (pure rules and setup), `updates.rs` (the daily update check), `net.rs`, `clip.rs`, `desktop.rs` |
 | `crates/gui/src/` | `app/` `LdmApp` (`router.rs` requests, answers and window acts; `actions.rs` commands and keys; `settings.rs`), `chrome/` (menus, toolbar, status bar, title bar), `sidebar.rs`, `list/` (header, rows, text), `store/`, `win/` the other windows as components (`mod.rs` `Window`, `Win`, `Act`; `frame.rs` the OS window around each; `progress/`, `queues/`, `options/` one file per page, `batch/`), `theme.rs` (all colors and sizes), `widgets/` (the one shared widget set; `binder.rs` forms from a list of fields) |
