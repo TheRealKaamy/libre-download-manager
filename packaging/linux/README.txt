@@ -37,6 +37,12 @@ Firefox removes the add-on when you close it. For now, click "Set up" again
 after you start Firefox. Browsers from Flatpak or Snap don't work yet.
 
 
+Update LDM
+----------
+When a new version is out, LDM shows it at the bottom of its window. Click it,
+then click "Update now". LDM installs the new version and opens again.
+
+
 Remove LDM
 ----------
 Run:

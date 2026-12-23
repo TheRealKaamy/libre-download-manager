@@ -33,6 +33,13 @@ Firefox removes the add-on when you close it. For now, click "Set up" again
 after you start Firefox.
 
 
+Update LDM
+----------
+When a new version is out, LDM shows it at the bottom of its window. Close
+LDM, download the new .zip file and replace the files in this folder. (If you
+install LDM with the .msi file, it can update itself.)
+
+
 Remove LDM
 ----------
 1. Open a terminal in this folder and run:

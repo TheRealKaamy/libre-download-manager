@@ -180,6 +180,25 @@ its own key. `settings.get` answers all of them, `settings.update` changes
 some (all are checked first), and every client then gets the whole new
 `Settings` in an event.
 
+### Updating LDM
+
+`host/src/updates/` looks for a newer version once a day, and installs it when
+the user asks. `release.rs` reads the signed `update.json` of the release.
+`install.rs` downloads the package with the same engine as every other
+download and checks its SHA-256. Then `platform/src/update/` installs it:
+
+- On Linux the `install.sh` of the new package replaces the files while LDM
+  runs. LDM closes and becomes the new program in the same process.
+- On Windows a running program can't be replaced. The new `.msi` asks LDM to
+  close, replaces the files and starts LDM again.
+
+Both `install.sh` and the `.msi` leave a note that says where they put LDM. A
+copy without a note that fits is never replaced: a portable folder, for
+example, or a package of a Linux distribution.
+
+Before LDM closes for an update, it stores what is running. The next start
+continues it and tells the user if the update worked.
+
 ## The window
 
 The GUI uses egui (through eframe and wgpu). There is one set of shared widgets

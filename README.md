@@ -66,11 +66,16 @@ user only, into `~/.local`, and needs no root. Add `--autostart` to start LDM in
 the tray when you log in. `./uninstall.sh` removes it again.
 
 **Windows:** run the `.msi`. It installs LDM for your user only, needs no admin
-rights, and adds LDM to the Start menu. To update, run the newer `.msi`: it
-replaces the installed version and keeps your settings and download list.
-Remove LDM from Settings > Apps. The `.zip` is the portable version: unpack it
-and run `libre-download-manager.exe` from the folder. Windows may warn that the
-app comes from an unknown publisher, because it isn't signed yet.
+rights, and adds LDM to the Start menu. Remove LDM from Settings > Apps. The
+`.zip` is the portable version: unpack it and run `libre-download-manager.exe`
+from the folder. Windows may warn that the app comes from an unknown publisher,
+because it isn't signed yet.
+
+**Updates:** LDM shows when a new version is out. Click it, then "Update now":
+LDM downloads the new version, installs it and opens again. Your settings and
+download list stay, and running downloads continue. The portable version can't
+do this, so download the new `.zip`. LDM 0.14 can't do it yet either: install
+the newer version over it once, the same way as the first time.
 
 There is no macOS version yet. We want to add one later.
 

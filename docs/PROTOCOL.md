@@ -103,10 +103,22 @@ the list.
 | `app.quit` | | `ok`; the host pauses its downloads and quits |
 | `app.check_updates` | | `update`: the newer version or `null`; refused (`unsupported`) when the host doesn't look for updates, `network` when it couldn't |
 | `app.skip_update` | `version` | `ok`; that version isn't offered again (`app.check_updates` still finds it) |
+| `app.install_update` | [`when_idle`] | `ok` at once; the host downloads the newer version, installs it, and closes and opens again as that version. With `when_idle` it installs it only once no download runs. Sent again while this goes on, it only changes `when_idle`. Refused when this copy can't update itself (`unsupported`) or no newer version was found (`conflict`) |
+| `app.cancel_update` | | `ok`; refused (`conflict`) once the new version is being installed |
 
-A newer version is `version`, `summary` (a few lines of what's new), `notes`
-(the release page) and `can_install`. The host offers it in the event
-`update_available` and in the snapshot's `update`.
+A newer version is:
+
+- `version`, `summary` (a few lines of what's new) and `notes` (the release
+  page),
+- `can_install`: this copy of LDM can install it, and `size`: the bytes to
+  download then,
+- `step`: `offered`, `downloading`, `waiting` (for downloads to finish),
+  `installing` or `failed`,
+- `received`: the bytes downloaded so far, and `error`: why it failed, for the
+  user.
+
+The host offers it in the event `update_available` and in the snapshot's
+`update`. While it is installed, the event `update_changed` tells how it goes.
 
 ### items
 
@@ -197,6 +209,7 @@ An event is `{"type": ..., "data": ...}` inside `params.event`, with its
 | `finished` | `id`, `by_queue` | A download finished. |
 | `notice` | `level`, `text`, [`item`] | A message for the user. |
 | `update_available` | a newer version | The host found a newer version of LDM. |
+| `update_changed` | a newer version | Installing it went on, failed or was cancelled. |
 | `resync` | | This connection missed events: read the snapshot again. |
 | `quitting` | | The host is shutting down. |
 
@@ -233,7 +246,9 @@ for example), because an older client would fail to read the whole event.
 ## History
 
 - Version 3, later additions (LDM 0.15.0): `app.focused` and the event
-  `links_copied`.
+  `links_copied`; `app.install_update`, `app.cancel_update`, the event
+  `update_changed`, and `size`, `step`, `received` and `error` of a newer
+  version.
 - Version 3, later additions (LDM 0.14.0): `app.check_updates`,
   `app.skip_update`, the event `update_available`, `update` in the snapshot,
   `updates` in `hello`.
