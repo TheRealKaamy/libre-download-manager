@@ -804,7 +804,7 @@ async fn a_new_address_for_the_same_file_resumes_where_it_stopped() {
     let old = srv.url("/file/old.bin?size=72MiB&seed=9&rate=1MB&etag=strong");
     let r = keyed("k", &old, &dir)
         .journal(j.clone())
-        .stop_after(Duration::from_millis(2500))
+        .stop_once_saved(4 << 20)
         .run()
         .await;
     let Ok(Outcome::Paused { durable, .. }) = r.out else {
@@ -961,12 +961,14 @@ async fn after_a_change_progress_counts_from_zero() {
         retry_delay: Duration::from_millis(50),
         ..policy()
     };
-    // Most of the old file, then a pause.
-    let r = Fetch::new(&srv.url("/file/z.bin?size=4MiB&seed=7&rate=4MB"), &dir)
+    // Most of the old file, then a pause. The server goes quiet after 3 MiB, so
+    // the file can't be complete before the stop.
+    let old = srv.url("/file/z.bin?size=4MiB&seed=7&stall_after=3MiB");
+    let r = Fetch::new(&old, &dir)
         .key("z")
         .policy(one.clone())
         .journal(j.clone())
-        .stop_after(Duration::from_millis(900))
+        .stop_once_saved(2 << 20)
         .run()
         .await;
     let Ok(Outcome::Paused { durable, .. }) = r.out else {

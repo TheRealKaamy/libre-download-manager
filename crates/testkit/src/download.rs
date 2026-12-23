@@ -73,6 +73,7 @@ pub struct Fetch {
     policy: Policy,
     journal: Arc<dyn Journal>,
     stop_after: Option<Duration>,
+    stop_once_saved: Option<u64>,
     timeout: Duration,
 }
 
@@ -81,6 +82,7 @@ impl std::fmt::Debug for Fetch {
         f.debug_struct("Fetch")
             .field("req", &self.req)
             .field("stop_after", &self.stop_after)
+            .field("stop_once_saved", &self.stop_once_saved)
             .finish_non_exhaustive()
     }
 }
@@ -93,6 +95,7 @@ impl Fetch {
             policy: policy(),
             journal: Arc::new(MemJournal::default()),
             stop_after: None,
+            stop_once_saved: None,
             timeout: Duration::from_secs(60),
         }
     }
@@ -132,6 +135,14 @@ impl Fetch {
         self
     }
 
+    /// Press Stop once more than this many bytes are safely on disk. Unlike a
+    /// stop after a set time, this also works on a slow machine.
+    #[must_use]
+    pub fn stop_once_saved(mut self, bytes: u64) -> Self {
+        self.stop_once_saved = Some(bytes);
+        self
+    }
+
     /// The checksum the file must have. The algorithm goes by the digest's
     /// length (MD5, SHA-1, SHA-256, SHA-512).
     #[must_use]
@@ -150,6 +161,7 @@ impl Fetch {
     pub async fn run(self) -> Run {
         let (ptx, mut prx) = watch::channel(DownloadView::default());
         let (stx, srx) = watch::channel(false);
+        let saved_stop = self.stop_once_saved.map(|n| (n, stx.clone()));
         if let Some(d) = self.stop_after {
             tokio::spawn(async move {
                 tokio::time::sleep(d).await;
@@ -164,6 +176,11 @@ impl Fetch {
             while prx.changed().await.is_ok() {
                 let v = prx.borrow_and_update();
                 peak = peak.max(v.received.saturating_sub(v.durable));
+                if let Some((n, stop)) = &saved_stop
+                    && v.durable > *n
+                {
+                    let _ = stop.send(true);
+                }
             }
             (peak, prx.borrow().clone())
         });
