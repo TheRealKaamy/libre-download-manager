@@ -54,7 +54,8 @@
       </Directory>
       <Directory Id="ProgramMenuFolder">
         <Component Id="StartMenu" Win64="yes" Guid="4f1067df-9b64-4c16-b876-b0c05f5af3b4">
-          <Shortcut Id="LdmShortcut" Name="Libre Download Manager" Description="Libre Download Manager"
+          <!-- The short name is there for people who search the Start menu for LDM. -->
+          <Shortcut Id="LdmShortcut" Name="Libre Download Manager (LDM)" Description="Libre Download Manager"
                     Target="[INSTALLDIR]libre-download-manager.exe" WorkingDirectory="INSTALLDIR" />
           <RegistryValue Root="HKCU" Key="Software\LDM\Installer" Name="StartMenu"
                          Type="integer" Value="1" KeyPath="yes" />
