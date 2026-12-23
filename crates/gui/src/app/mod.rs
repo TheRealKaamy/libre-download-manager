@@ -387,6 +387,15 @@ impl LdmApp {
         }
     }
 
+    /// Runs before each frame, and also while the window is minimized. No frame is
+    /// drawn then, but "Quit" and "Open LDM" must still get through.
+    pub fn logic(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.intake();
+            self.run_actions(ctx);
+        }
+    }
+
     /// One frame of the main window.
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();

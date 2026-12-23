@@ -115,6 +115,10 @@ impl LdmApp {
 
     fn focus_main(&self) {
         if let Some(ctx) = &self.ctx {
+            // A minimized window can't take the focus.
+            if ctx.input(|i| i.viewport().minimized) == Some(true) {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Minimized(false));
+            }
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Focus);
         }
     }

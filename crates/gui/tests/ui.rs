@@ -1269,6 +1269,32 @@ fn closing_the_main_window_closes_the_other_windows_first() {
 }
 
 #[test]
+fn a_minimized_window_still_opens_and_quits() {
+    let (mut h, f) = harness(three());
+    let ctx = h.ctx.clone();
+    let told = |h: &mut Harness<'static, LdmApp>| {
+        let mut input = egui::RawInput::default();
+        let root = input.viewports.entry(ViewportId::ROOT).or_default();
+        root.minimized = Some(true);
+        ctx.run_logic(&input, |ctx| h.state_mut().logic(ctx))
+            .viewport_commands
+            .remove(&ViewportId::ROOT)
+            .unwrap_or_default()
+    };
+    f.push_event(Event::ShowUi {
+        add_url: None,
+        batch: false,
+        quit: false,
+    });
+    assert_eq!(
+        told(&mut h),
+        [ViewportCommand::Minimized(false), ViewportCommand::Focus]
+    );
+    f.push_event(Event::Quitting);
+    assert_eq!(told(&mut h), [ViewportCommand::Close]);
+}
+
+#[test]
 fn font_choice_is_saved() {
     let (mut h, f) = harness(three());
     h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
