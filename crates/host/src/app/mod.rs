@@ -238,17 +238,26 @@ impl Host {
         self.pause_everything().await;
     }
 
-    /// Stop every queue and download and wait (bounded) for their commits.
+    /// Stop every queue and download and wait (bounded) until they have stopped:
+    /// a download saves its journal last, a queue what it used of the quota.
     pub(crate) async fn pause_everything(&self) {
-        self.stop_all_queues();
-        self.ctx.manager.stop_all();
-        let handles = self.ctx.manager.handles();
-        let wait = async {
-            for (_, h) in handles {
-                h.finished().await;
+        let stopped = async {
+            loop {
+                // Each time: a queue can start one more download before it sees
+                // that it has to stop.
+                self.stop_all_queues();
+                self.ctx.manager.stop_all();
+                let runs = self.ctx.manager.handles();
+                if runs.is_empty() && self.running_queues().is_empty() {
+                    break;
+                }
+                for (_, h) in runs {
+                    h.finished().await;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
-        if tokio::time::timeout(Duration::from_secs(15), wait)
+        if tokio::time::timeout(Duration::from_secs(15), stopped)
             .await
             .is_err()
         {
