@@ -127,7 +127,7 @@ fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&state_dir)
         .with_context(|| format!("creating {}", state_dir.display()))?;
     match run(&a, &state_dir)? {
-        Some(program) => start_new_version(&program),
+        Some(program) => start_new_version(&program, &[]),
         None => Ok(()),
     }
 }
@@ -174,7 +174,11 @@ fn run(a: &Args, state_dir: &Path) -> anyhow::Result<Option<PathBuf>> {
         return Ok(None);
     }
     let (h2, c2) = (host.clone(), clients.clone());
-    rt.spawn(async move { quit_when_asked(&h2, &c2).await });
+    rt.spawn(async move {
+        quit_when_asked(&h2, &c2).await;
+        #[cfg(target_os = "linux")]
+        end_without_window(&h2).await;
+    });
     let result = run_desktop(a, &rt, &host);
     clients.close();
     rt.block_on(host.shutdown());
@@ -190,19 +194,46 @@ async fn quit_when_asked(host: &Host, clients: &instance::Clients) {
     host.shutdown().await;
 }
 
+/// How long the window has to close before LDM ends without it.
+#[cfg(target_os = "linux")]
+const WINDOW_CLOSE_SECS: u64 = 3;
+
+/// End LDM, or become the new version, while the window is still open.
+///
+/// On Wayland the desktop doesn't draw a window that nobody can see, for example
+/// one on another workspace, and eframe only closes a window while drawing it. By
+/// now everything is paused and saved, so there is nothing left to wait for. The
+/// new version starts in the tray, not in front of what the user looks at.
+#[cfg(target_os = "linux")]
+async fn end_without_window(host: &Host) {
+    tokio::time::sleep(std::time::Duration::from_secs(WINDOW_CLOSE_SECS)).await;
+    if !host.window_open() {
+        return;
+    }
+    tracing::info!("the window can't close now, so LDM ends without it");
+    let started = host
+        .start_next()
+        .map_or(Ok(()), |p| start_new_version(&p, &["--minimized"]));
+    if let Err(e) = &started {
+        tracing::error!("{e:#}");
+    }
+    std::process::exit(i32::from(started.is_err()));
+}
+
 /// Become the new version. It keeps this process, so whatever started LDM (the
 /// session, a terminal) still knows it.
 #[cfg(unix)]
-fn start_new_version(program: &Path) -> anyhow::Result<()> {
+fn start_new_version(program: &Path, args: &[&str]) -> anyhow::Result<()> {
     use std::os::unix::process::CommandExt;
-    let e = std::process::Command::new(program).exec();
+    let e = std::process::Command::new(program).args(args).exec();
     Err(e).with_context(|| format!("starting {}", program.display()))
 }
 
 /// Start the new version. (The Windows installer does this by itself.)
 #[cfg(not(unix))]
-fn start_new_version(program: &Path) -> anyhow::Result<()> {
+fn start_new_version(program: &Path, args: &[&str]) -> anyhow::Result<()> {
     std::process::Command::new(program)
+        .args(args)
         .spawn()
         .map(|_| ())
         .with_context(|| format!("starting {}", program.display()))

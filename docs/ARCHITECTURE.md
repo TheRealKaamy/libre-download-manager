@@ -211,6 +211,11 @@ when changes are saved. Windows for settings and queues save each change at
 once (a text field when you leave it or press Enter). Dialogs that create or
 change a download save nothing until OK.
 
+On Wayland the desktop tells a window when to draw, and a window that nobody can
+see (covered, or on another workspace) isn't told. So LDM never waits for the
+screen while it draws. And if the main window can't close because it is hidden,
+LDM ends without it, a few seconds after everything is saved.
+
 `just renders` draws the screens into PNG files without opening a window. This
 is how we check GUI changes.
 
