@@ -128,6 +128,8 @@ pub struct LdmApp {
     quit_confirmed: bool,
     /// Closing the main window quits LDM (no tray to keep it in).
     quit_on_close: bool,
+    /// The main window is closing: no other window may be open any more.
+    closing: bool,
     /// The download whose connection detail the host sends.
     watched: Option<ItemId>,
     pub(crate) ctx: Option<egui::Context>,
@@ -221,6 +223,7 @@ impl LdmApp {
             frames: Frames::new(),
             quit_confirmed: false,
             quit_on_close: false,
+            closing: false,
             watched: None,
             ctx: None,
             notices: VecDeque::new(),
@@ -397,7 +400,7 @@ impl LdmApp {
         self.now = jiff::Zoned::now();
         self.keyboard(&ctx);
         self.notices.retain(|n| n.until > Instant::now());
-        self.ask_before_closing(&ctx);
+        self.close_requested(&ctx);
         if self.frames.mode == WindowMode::Inline && self.any_dialog() {
             self.draw_windows(&ctx, Some(ui));
         } else {
@@ -446,17 +449,29 @@ impl LdmApp {
         }
     }
 
-    /// Without a tray, closing the window quits: ask while downloads run.
-    fn ask_before_closing(&mut self, ctx: &egui::Context) {
-        if self.quit_on_close
-            && !self.quit_confirmed
-            && ctx.input(|i| i.viewport().close_requested())
-        {
+    /// The main window was asked to close. Without a tray that quits LDM: ask
+    /// first while downloads run.
+    ///
+    /// The other windows close first, and the main window one frame later. eframe
+    /// leaves its event loop as soon as one window is destroyed. If more were open,
+    /// the main window could stay on screen and not respond.
+    fn close_requested(&mut self, ctx: &egui::Context) {
+        if self.closing || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        if self.quit_on_close && !self.quit_confirmed {
             let running = self.running_count();
             if running > 0 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.open(Win::Quit(crate::win::Quit { running }));
+                return;
             }
+        }
+        self.closing = true;
+        if !self.wins.is_empty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // Asks again in the next frame.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 }

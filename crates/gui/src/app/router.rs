@@ -196,7 +196,9 @@ impl LdmApp {
     /// Draw every open window. In inline mode only the first in drawing order is
     /// drawn, into `root`. What they ask for is done afterwards.
     pub(crate) fn draw_windows(&mut self, ctx: &egui::Context, root: Option<&mut Ui>) {
-        if self.store.countdown.is_some()
+        if self.closing {
+            self.wins.clear();
+        } else if self.store.countdown.is_some()
             && self.find_win(|w| matches!(w, Win::Countdown(_))).is_none()
         {
             self.open(Win::Countdown(Countdown::default()));

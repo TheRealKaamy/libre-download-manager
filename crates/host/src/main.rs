@@ -383,6 +383,7 @@ fn run_desktop(a: &Args, rt: &tokio::runtime::Runtime, host: &Arc<Host>) -> anyh
                 )),
             },
         );
+        ldm_platform::window::finish_closing();
         gui_open.store(false, Ordering::SeqCst);
         // The window and its graphics driver freed a lot: hand it back.
         ldm_platform::memory::give_back();

@@ -23,3 +23,4 @@ pub mod process;
 pub mod tray;
 #[cfg(windows)]
 mod win;
+pub mod window;

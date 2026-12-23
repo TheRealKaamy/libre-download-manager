@@ -1,8 +1,8 @@
 //! Windows desktop integration through Win32: the tray icon and its
-//! balloon notifications, the keep-awake request, and the "is there a route"
-//! check. This module and its children are the only place in `ldm-platform`
-//! allowed to use `unsafe`; each part offers a safe function and every `unsafe`
-//! block says why it is sound.
+//! balloon notifications, the keep-awake request, the "is there a route"
+//! check, and closing leftover windows. This module and its children are the
+//! only place in `ldm-platform` allowed to use `unsafe`; each part offers a safe
+//! function and every `unsafe` block says why it is sound.
 #![allow(unsafe_code)]
 
 pub mod net;
@@ -10,6 +10,7 @@ pub mod power;
 pub mod process;
 #[cfg(feature = "desktop")]
 pub mod tray;
+pub mod window;
 
 /// UTF-16, NUL-terminated, for Win32 `W` functions.
 pub(crate) fn wide(s: &str) -> Vec<u16> {

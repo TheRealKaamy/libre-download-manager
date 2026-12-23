@@ -7,12 +7,12 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::{Fake, ids, item, snapshot};
-use egui::{Key, Modifiers};
+use egui::{Key, Modifiers, ViewportCommand, ViewportEvent, ViewportId};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use jiff::civil::time;
 use ldm_gui::LdmApp;
-use ldm_ipc::api::{AppReq, ItemReq, QueueReq, Settings, SettingsReq};
+use ldm_ipc::api::{AppReq, Event, ItemReq, QueueReq, Settings, SettingsReq};
 use ldm_ipc::api::{ItemId, ItemStatus, Phase, ProgressView, QueueId, Request, Snapshot};
 use ldm_model::schedule::{Days, Schedule};
 
@@ -1219,6 +1219,53 @@ fn options_apply_right_away() {
     h.key_press(Key::Escape);
     h.run();
     assert!(h.query_by_label("Limits").is_none(), "Esc closes Options");
+}
+
+/// What the main window was told in the last frame.
+fn main_window_commands(h: &Harness<'static, LdmApp>) -> Vec<ViewportCommand> {
+    h.output().viewport_output[&ViewportId::ROOT]
+        .commands
+        .clone()
+}
+
+/// Ask the main window to close, like its X button.
+fn ask_to_close(h: &mut Harness<'static, LdmApp>) {
+    let root = h.input_mut().viewports.entry(ViewportId::ROOT);
+    root.or_default().events.push(ViewportEvent::Close);
+    h.step();
+}
+
+#[test]
+fn closing_the_main_window_closes_the_other_windows_first() {
+    let (mut h, _f) = harness(three());
+    // Nothing else is open: it closes at once.
+    ask_to_close(&mut h);
+    assert!(!main_window_commands(&h).contains(&ViewportCommand::CancelClose));
+
+    let text_fields = |h: &Harness<'static, LdmApp>| {
+        h.query_all_by_role(egui::accesskit::Role::TextInput)
+            .count()
+    };
+    let (mut h, f) = harness(three());
+    let fields = text_fields(&h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    h.run();
+    assert!(h.query_by_label("Limits").is_some(), "Options is open");
+    ask_to_close(&mut h);
+    let told = main_window_commands(&h);
+    assert!(told.contains(&ViewportCommand::CancelClose), "{told:?}");
+    assert!(told.contains(&ViewportCommand::Close), "{told:?}");
+    assert!(h.query_by_label("Limits").is_none(), "Options is gone");
+    // The next frame lets it close, and opens nothing that would stay behind.
+    f.push_event(Event::ShowUi {
+        add_url: Some(String::new()),
+        batch: false,
+        quit: false,
+    });
+    ask_to_close(&mut h);
+    assert!(!main_window_commands(&h).contains(&ViewportCommand::CancelClose));
+    h.step();
+    assert_eq!(text_fields(&h), fields, "Add URL must not open any more");
 }
 
 #[test]
