@@ -351,7 +351,25 @@ fn run_desktop(a: &Args, rt: &tokio::runtime::Runtime, host: &Arc<Host>) -> anyh
     // Copying a link to a file offers to download it.
     ldm_host::clip::watch(host.clone(), rt.handle().clone());
     let tray = rt.block_on(desktop::start_tray(host.clone()));
-    let mut next = if a.minimized && a.url.is_none() && tray.is_some() {
+    let result = gui_sessions(a, rt, host, &gui_open, &ui_rx, tray.is_some());
+    // Before the process ends, or Windows keeps showing a dead icon next to the
+    // one of the next start.
+    if let Some(t) = tray {
+        rt.block_on(t.shutdown());
+    }
+    result
+}
+
+/// Run one GUI session after another until LDM quits.
+fn gui_sessions(
+    a: &Args,
+    rt: &tokio::runtime::Runtime,
+    host: &Arc<Host>,
+    gui_open: &AtomicBool,
+    ui_rx: &std::sync::mpsc::Receiver<UiMsg>,
+    has_tray: bool,
+) -> anyhow::Result<()> {
+    let mut next = if a.minimized && a.url.is_none() && has_tray {
         ui_rx.recv().unwrap_or(UiMsg::Quit)
     } else {
         UiMsg::Show {
@@ -376,7 +394,7 @@ fn run_desktop(a: &Args, rt: &tokio::runtime::Runtime, host: &Arc<Host>) -> anyh
                 add_url,
                 batch,
                 quit,
-                quit_on_close: tray.is_none(),
+                quit_on_close: !has_tray,
                 icon: Some((
                     ldm_platform::icon::rgba(64, ldm_platform::icon::Icon::App),
                     64,
@@ -388,7 +406,7 @@ fn run_desktop(a: &Args, rt: &tokio::runtime::Runtime, host: &Arc<Host>) -> anyh
         // The window and its graphics driver freed a lot: hand it back.
         ldm_platform::memory::give_back();
         r.map_err(|e| anyhow::anyhow!("{e}"))?;
-        if host.is_quitting() || tray.is_none() {
+        if host.is_quitting() || !has_tray {
             break;
         }
         if !told_tray {

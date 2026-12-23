@@ -9,7 +9,9 @@
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
+use tokio::sync::watch;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -37,6 +39,9 @@ const WM_UPDATE: u32 = WM_APP + 2;
 const WM_BALLOON: u32 = WM_APP + 3;
 /// Remove the icon and end the thread.
 const WM_CLOSE_TRAY: u32 = WM_APP + 4;
+
+/// The longest wait for the tray thread to remove its icon.
+const REMOVE_WAIT: Duration = Duration::from_secs(2);
 
 /// Menu entries: (id, label, command); id 0 is a separator.
 const MENU: [(usize, &str, Option<TrayCmd>); 7] = [
@@ -84,6 +89,8 @@ pub struct WinTray {
     /// The hidden window, as an integer so the handle is `Send`.
     hwnd: isize,
     shared: Arc<Shared>,
+    /// Closed once the tray thread has ended (its icon is gone then).
+    thread: watch::Receiver<()>,
 }
 
 fn post(hwnd: isize, msg: u32) {
@@ -106,6 +113,7 @@ impl WinTray {
             balloon: Mutex::new(None),
         });
         let (tx, rx) = tokio::sync::oneshot::channel();
+        let (running, thread) = watch::channel(());
         let sh = shared.clone();
         std::thread::Builder::new()
             .name("ldm-tray".into())
@@ -113,6 +121,7 @@ impl WinTray {
                 // The menu callback may spawn tokio tasks.
                 let _rt = rt.enter();
                 run(sh, on, tx);
+                drop(running);
             })
             .map_err(|e| e.to_string())?;
         let hwnd = rx
@@ -121,7 +130,11 @@ impl WinTray {
         if let Ok(mut c) = current().lock() {
             *c = Some((hwnd, shared.clone()));
         }
-        Ok(Self { hwnd, shared })
+        Ok(Self {
+            hwnd,
+            shared,
+            thread,
+        })
     }
 
     pub fn update(&self, f: impl FnOnce(&mut TrayState)) {
@@ -131,11 +144,24 @@ impl WinTray {
         post(self.hwnd, WM_UPDATE);
     }
 
-    pub fn shutdown(&self) {
+    /// Remove the icon, and wait until it is gone: if the process ended first,
+    /// Windows would keep showing the icon until the pointer moves over it.
+    pub async fn shutdown(&self) {
         if let Ok(mut c) = current().lock() {
             *c = None;
         }
+        let mut thread = self.thread.clone();
+        if thread.has_changed().is_err() {
+            return; // removed before
+        }
         post(self.hwnd, WM_CLOSE_TRAY);
+        // Nothing is ever sent: this ends when the thread does.
+        if tokio::time::timeout(REMOVE_WAIT, thread.changed())
+            .await
+            .is_err()
+        {
+            tracing::warn!("the tray icon wasn't removed in time");
+        }
     }
 }
 

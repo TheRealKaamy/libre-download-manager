@@ -95,16 +95,16 @@ impl Tray {
         let _ = f;
     }
 
-    /// Remove the icon.
+    /// Remove the icon and wait until it is gone. Calling it again is fine.
     #[cfg_attr(
-        not(target_os = "linux"),
-        allow(clippy::unused_async, reason = "only the Linux side waits (D-Bus)")
+        not(any(target_os = "linux", windows)),
+        allow(clippy::unused_async, reason = "no tray to wait for")
     )]
     pub async fn shutdown(&self) {
         #[cfg(target_os = "linux")]
         self.handle.shutdown().await;
         #[cfg(windows)]
-        self.win.shutdown();
+        self.win.shutdown().await;
     }
 }
 
