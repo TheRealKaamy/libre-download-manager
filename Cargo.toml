@@ -17,7 +17,7 @@ repository = "https://github.com/TheRealKaamy/libre-download-manager"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 # xtask icons only: PNG writer (already in the tree via image/arboard).
 png = "0.18"
-windows-sys = "0.61"
+windows-sys = "0.101"
 # internal
 ldm-model = { path = "crates/model" }
 ldm-core = { path = "crates/core" }
@@ -50,8 +50,8 @@ minisign-verify = "0.3"
 unicode-bidi = "0.3"
 
 # data
-rusqlite = { version = "0.42", features = ["bundled"] }
-jiff = { version = "0.2", features = ["serde"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+jiff = { version = "1.1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
@@ -62,16 +62,16 @@ sha1 = "0.11"
 fs4 = { version = "1.1", default-features = false, features = ["sync"] }
 
 # desktop
-eframe = { version = "0.36", default-features = false, features = ["accesskit", "default_fonts", "wayland", "x11", "wgpu"] }
-egui = "0.36"
-egui-phosphor = { version = "0.14", default-features = false, features = ["regular"] }
-egui_kittest = "0.36"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "wayland", "x11", "wgpu"] }
+egui = "0.38"
+egui-phosphor = { version = "0.15", default-features = false, features = ["regular"] }
+egui_kittest = "0.38"
 open = "5.3"
-rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 ksni = { version = "0.3", default-features = false, features = ["tokio"] }
 # Notifications: zbus 5 directly (already in the tree via accesskit and ksni);
 # notify-rust 4.19 would add a second D-Bus stack (zbus 6).
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+zbus = { version = "6", default-features = false, features = ["tokio"] }
 interprocess = { version = "2.4", features = ["tokio"] }
 
 # system calls the std library lacks (malloc_trim); already in the tree
