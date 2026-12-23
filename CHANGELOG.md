@@ -2,6 +2,20 @@
 
 What changed in each version of LDM.
 
+## 0.15.0
+
+- LDM can update itself: it downloads the new version, installs it and opens
+  again, and running downloads continue. This works from this version on, so
+  install this one by hand once more.
+- LDM no longer comes to the front when you copy a link. It offers the link when
+  you open LDM. In Options > Downloads you can also choose "right away" or
+  "do nothing".
+- Fixed (Linux, Wayland): LDM stopped responding when one of its windows covered
+  another one completely.
+- Fixed (Linux, Wayland): Quit did not work while the LDM window was on another
+  workspace.
+- Fixed (Linux): some panels showed the tray icon as a plain square.
+
 ## 0.14.2
 
 - Fixed: closing the main window while another LDM window was open (Options,
