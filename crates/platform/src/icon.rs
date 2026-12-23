@@ -125,6 +125,10 @@ pub fn rgba_with(size: u32, icon: Icon, colors: &Colors) -> Vec<u8> {
 pub fn argb(size: u32, icon: Icon) -> Vec<u8> {
     let mut v = rgba(size, icon);
     for px in v.as_chunks_mut::<4>().0 {
+        // swaybar shows the color of a transparent pixel too.
+        if px[3] == 0 {
+            *px = [0; 4];
+        }
         px.rotate_right(1);
     }
     v
@@ -241,6 +245,14 @@ mod tests {
     }
 
     #[test]
+    fn transparent_tray_pixels_have_no_color() {
+        let px = argb(22, Icon::Tray { active: true });
+        let clear: Vec<_> = px.as_chunks::<4>().0.iter().filter(|p| p[0] == 0).collect();
+        assert!(clear.len() > 100, "most of the icon is empty");
+        assert!(clear.iter().all(|p| **p == [0; 4]));
+    }
+
+    #[test]
     fn small_sizes_use_the_small_form() {
         // The dot above the middle stream (y 12 to 22) is there at 64 px; at 16 px
         // the middle bar starts lower and that spot is plain tile.
@@ -252,10 +264,11 @@ mod tests {
 
     #[test]
     fn argb_moves_alpha_first() {
-        let a = argb(16, Icon::App);
-        let r = rgba(16, Icon::App);
-        assert_eq!(a[0], r[3]);
-        assert_eq!(a[1], r[0]);
+        let (a, r) = (argb(16, Icon::App), rgba(16, Icon::App));
+        // In the middle, where the icon is solid.
+        let i = 4 * (8 * 16 + 8);
+        assert_eq!(a[i], 255);
+        assert_eq!(a[i..i + 4], [r[i + 3], r[i], r[i + 1], r[i + 2]]);
     }
 
     #[test]
