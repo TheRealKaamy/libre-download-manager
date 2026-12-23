@@ -38,6 +38,9 @@ if [ "$autostart" = yes ]; then
     sed "s|@BIN@ %U|$prefix/bin/libre-download-manager --minimized|" "$here/libre-download-manager.desktop" > "$dir/libre-download-manager.desktop"
 fi
 
+# LDM reads this to update itself: a copy without it is left alone.
+printf '%s\n' "$prefix" > "$prefix/share/libre-download-manager/install-prefix"
+
 command -v update-desktop-database >/dev/null 2>&1 &&
     update-desktop-database -q "$prefix/share/applications" 2>/dev/null || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 &&

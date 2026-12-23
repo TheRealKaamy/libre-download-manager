@@ -10,6 +10,7 @@ for b in chromium firefox; do
     done
     rmdir "$prefix/share/libre-download-manager/extension/$b/icons" "$prefix/share/libre-download-manager/extension/$b" 2>/dev/null || true
 done
+rm -f "$prefix/share/libre-download-manager/install-prefix"
 rmdir "$prefix/share/libre-download-manager/extension" "$prefix/share/libre-download-manager" 2>/dev/null || true
 # What Options > Browsers registered with each browser.
 config=${XDG_CONFIG_HOME:-$HOME/.config}

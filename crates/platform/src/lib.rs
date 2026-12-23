@@ -1,6 +1,6 @@
 //! Per-OS integration: tray, notifications, autostart, power actions and the
-//! sleep hold, network state, clipboard watching, app paths, process info, and
-//! browser (native messaging) registration. Each concern keeps its per-OS code in
+//! sleep hold, network state, clipboard watching, app paths, process info,
+//! browser (native messaging) registration, and installing updates. Each concern keeps its per-OS code in
 //! one module.
 #![cfg_attr(
     not(test),
@@ -21,6 +21,7 @@ pub mod power;
 pub mod process;
 #[cfg(feature = "desktop")]
 pub mod tray;
+pub mod update;
 #[cfg(windows)]
 mod win;
 pub mod window;

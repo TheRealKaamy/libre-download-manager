@@ -18,6 +18,9 @@
   After installing, LDM starts, unless the install is silent (/qn) or
   LAUNCHLDM=0 is given.
 
+  LDM updates itself with the next version's MSI, shown as a progress bar only
+  (/passive, see crates/platform/src/update/msi.rs).
+
   Variables: Version (x.y.z), SourceDir (the unpacked Windows package), Icon.
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
@@ -49,6 +52,11 @@
             <Component Id="NmhExe" Win64="yes" Guid="6f77efe0-35e9-49b2-9d9c-4e8975561cfb">
               <File Id="ldm_nmh.exe" Name="ldm-nmh.exe" Source="$(var.SourceDir)/ldm-nmh.exe" KeyPath="yes" />
             </Component>
+            <!-- LDM reads this to update itself: a copy in another folder (the portable one) is left alone. -->
+            <Component Id="InstallNote" Win64="yes" Guid="8e79662d-6312-4431-a0a1-80d326d64709">
+              <RegistryValue Root="HKCU" Key="Software\LDM\Installer" Name="InstallDir"
+                             Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
+            </Component>
           </Directory>
         </Directory>
       </Directory>
@@ -67,6 +75,7 @@
       <ComponentRef Id="LdmExe" />
       <ComponentRef Id="CliExe" />
       <ComponentRef Id="NmhExe" />
+      <ComponentRef Id="InstallNote" />
       <ComponentRef Id="StartMenu" />
       <ComponentGroupRef Id="Extras" />
     </Feature>
