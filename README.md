@@ -49,7 +49,7 @@ expect rough edges.
   of hours.
 - Checks MD5, SHA-1, SHA-256 and SHA-512 checksums, from you or from the server.
 - Batch downloads from a list of links or a numbered pattern.
-- Watches the clipboard for copied download links.
+- Offers to download links you copy: when you open LDM, or right away.
 - "When done" actions: quit, sleep, hibernate or shut down, with a countdown.
 - Tray icon, notifications, and keeps the computer awake while downloading.
 - Light and dark themes, and full keyboard use.

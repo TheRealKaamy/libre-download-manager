@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use ldm_ipc::api::{AppReq, Event, ItemReq, NoticeLevel, Request};
+use ldm_model::settings::CopiedLinks;
 use ldm_platform::tray::{Tray, TrayCmd, TrayState};
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
@@ -23,9 +24,23 @@ pub enum UiMsg {
         batch: bool,
         /// Ask "Quit LDM?" (the tray's Quit while downloads run).
         quit: bool,
+        /// Offer to add these links, which the user copied.
+        copied: Vec<String>,
     },
     /// The host is quitting.
     Quit,
+}
+
+impl UiMsg {
+    /// Open the main window and nothing else.
+    fn show() -> Self {
+        Self::Show {
+            add_url: None,
+            batch: false,
+            quit: false,
+            copied: Vec::new(),
+        }
+    }
 }
 
 async fn notify(summary: &str, body: &str) {
@@ -58,24 +73,29 @@ pub async fn relay(host: Arc<Host>, gui_open: Arc<AtomicBool>, tx: mpsc::Sender<
                     add_url,
                     batch,
                     quit,
+                    copied: Vec::new(),
                 });
             }
-            // A download taken from the browser opens the window (File Info).
-            Event::Captured if !open => {
-                let _ = tx.send(UiMsg::Show {
-                    add_url: None,
-                    batch: false,
-                    quit: false,
-                });
-            }
-            Event::Countdown(c) => {
-                if !open {
-                    // The countdown window must be seen: it is how to cancel.
+            // Copied links open the window only if the user chose that. (The
+            // window may have closed since it asked for them.)
+            Event::LinksCopied(copied) if !open => {
+                if host.settings().await.copied_links() == CopiedLinks::Anywhere {
                     let _ = tx.send(UiMsg::Show {
                         add_url: None,
                         batch: false,
                         quit: false,
+                        copied,
                     });
+                }
+            }
+            // A download taken from the browser opens the window (File Info).
+            Event::Captured if !open => {
+                let _ = tx.send(UiMsg::show());
+            }
+            Event::Countdown(c) => {
+                if !open {
+                    // The countdown window must be seen: it is how to cancel.
+                    let _ = tx.send(UiMsg::show());
                 }
                 let secs = (c.deadline_unix - jiff::Timestamp::now().as_second()).max(0);
                 notify(

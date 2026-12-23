@@ -2,11 +2,11 @@
 
 use egui::{Key, Ui};
 use ldm_ipc::api::Settings;
-use ldm_model::settings::MAX_PARALLEL;
+use ldm_model::settings::{CopiedLinks, MAX_PARALLEL};
 
 use super::PickFor;
 use crate::theme;
-use crate::widgets::binder::{self, Field, Save};
+use crate::widgets::binder::{self, Control, Field, Info, Save};
 use crate::widgets::form;
 use crate::win::frame::pick_folder;
 use crate::win::{Act, OptionsWin, Shared};
@@ -64,6 +64,19 @@ impl OptionsWin {
     }
 }
 
+const COPIED_LINKS: [(CopiedLinks, &str); 3] = [
+    (CopiedLinks::Anywhere, "Offer them right away"),
+    (CopiedLinks::InLdm, "Offer them when I open LDM"),
+    (CopiedLinks::Ignore, "Do nothing"),
+];
+
+fn copied_links_label(c: CopiedLinks) -> &'static str {
+    COPIED_LINKS
+        .iter()
+        .find(|(x, _)| *x == c)
+        .map_or("", |(_, l)| l)
+}
+
 /// The Downloads page after the folder.
 pub(super) fn download_fields() -> Vec<Field<Settings>> {
     type F = Field<Settings>;
@@ -94,11 +107,6 @@ pub(super) fn download_fields() -> Vec<Field<Settings>> {
             "Your computer won't go to sleep by itself while something is \
              downloading. The screen can still turn off.",
         ),
-        F::check("Offer to download links I copy", |s| &mut s.clipboard_watch).info(
-            "When you copy a link to a file, like a .zip or .mp4, LDM asks if \
-             you want to download it. If you copy many links at once, LDM shows \
-             them in a list so you can pick.",
-        ),
         F::check("Look for a checksum file next to each download", |s| {
             &mut s.checksum_files
         })
@@ -109,6 +117,33 @@ pub(super) fn download_fields() -> Vec<Field<Settings>> {
              that the download is complete and not damaged.\n\n\
              This makes a few small extra requests for each download.",
         ),
+        F::space(theme::SP2),
+        F {
+            label: "Copied links",
+            info: Info::Text(
+                "What LDM does when you copy a link to a file, like a .zip or .mp4.\n\n\
+                 Offer them right away: LDM comes to the front and asks if you want \
+                 to download the file, even when only its tray icon is left.\n\n\
+                 Offer them when I open LDM: LDM waits and asks when you open it or \
+                 click its main window.\n\n\
+                 LDM asks once for each link. If you copy many links together, it \
+                 shows them in a list so you can pick.",
+            ),
+            when: None,
+            control: Control::Choice {
+                menu: "What to do with copied links",
+                width: 280.0,
+                names: |_| COPIED_LINKS.iter().map(|(_, l)| (*l).to_string()).collect(),
+                picked: |s| {
+                    COPIED_LINKS
+                        .iter()
+                        .position(|(c, _)| *c == s.copied_links())
+                },
+                shown: |s| copied_links_label(s.copied_links()).to_string(),
+                pick: |s, i| s.set_copied_links(COPIED_LINKS[i].0),
+                split: None,
+            },
+        },
         F::space(theme::SP3),
         F::group("Windows"),
         F::check("Ask where to save before downloading", |s| {

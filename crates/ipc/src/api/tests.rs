@@ -122,6 +122,7 @@ fn app_method(r: &AppReq) -> &'static str {
         AppReq::CancelCountdown => "app.cancel_countdown",
         AppReq::RunCountdownNow => "app.run_countdown_now",
         AppReq::ShowUi { .. } => "app.show_ui",
+        AppReq::Focused => "app.focused",
         AppReq::Quit => "app.quit",
         AppReq::CheckUpdates => "app.check_updates",
         AppReq::SkipUpdate { .. } => "app.skip_update",
@@ -206,6 +207,7 @@ fn event_type(e: &Event) -> &'static str {
         Event::Network { .. } => "network",
         Event::GlobalLimit(_) => "global_limit",
         Event::ShowUi { .. } => "show_ui",
+        Event::LinksCopied(_) => "links_copied",
         Event::Captured => "captured",
         Event::Finished { .. } => "finished",
         Event::Notice { .. } => "notice",
@@ -265,6 +267,7 @@ fn every_request() -> Vec<Request> {
             quit: false,
         }
         .into(),
+        AppReq::Focused.into(),
         AppReq::Quit.into(),
         AppReq::CheckUpdates.into(),
         AppReq::SkipUpdate {
@@ -341,7 +344,7 @@ fn every_request() -> Vec<Request> {
 #[test]
 fn every_method_keeps_its_frozen_name() {
     let all = every_request();
-    assert_eq!(all.len(), 43, "one sample per method");
+    assert_eq!(all.len(), 44, "one sample per method");
     let mut seen = std::collections::HashSet::new();
     for r in all {
         let v = serde_json::to_value(&r).unwrap();
@@ -363,6 +366,7 @@ fn every_event_and_answer_keeps_its_frozen_name() {
         Event::Network { online: true },
         Event::GlobalLimit(None),
         Event::Captured,
+        Event::LinksCopied(vec![]),
         Event::Finished {
             id,
             by_queue: false,

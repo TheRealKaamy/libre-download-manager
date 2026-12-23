@@ -4,6 +4,7 @@
 //! carries out ([`router`]).
 
 mod actions;
+mod copied;
 mod router;
 mod select;
 mod settings;
@@ -130,6 +131,7 @@ pub struct LdmApp {
     quit_on_close: bool,
     /// The main window is closing: no other window may be open any more.
     closing: bool,
+    presence: copied::Presence,
     /// The download whose connection detail the host sends.
     watched: Option<ItemId>,
     pub(crate) ctx: Option<egui::Context>,
@@ -224,6 +226,7 @@ impl LdmApp {
             quit_confirmed: false,
             quit_on_close: false,
             closing: false,
+            presence: copied::Presence::new(),
             watched: None,
             ctx: None,
             notices: VecDeque::new(),
@@ -393,6 +396,9 @@ impl LdmApp {
         if ctx.input(|i| i.viewport().visible()) == Some(false) {
             self.intake();
             self.run_actions(ctx);
+            // If no window is drawn, none has the focus.
+            self.frames.focused = None;
+            self.watch_focus(ctx);
         }
     }
 
@@ -426,6 +432,7 @@ impl LdmApp {
             self.draw_windows(&ctx, None);
         }
         self.run_actions(&ctx);
+        self.watch_focus(&ctx);
         self.save_columns_if_settled(&ctx);
 
         // Timed UI only: notice expiry and a deferred live re-sort. Nothing when idle.

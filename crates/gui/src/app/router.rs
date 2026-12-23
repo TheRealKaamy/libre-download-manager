@@ -102,6 +102,7 @@ impl LdmApp {
                 self.focus_main();
                 self.show_requested(add_url.clone(), *batch, *quit);
             }
+            Event::LinksCopied(links) => self.links_copied(links),
             Event::ItemRemoved(id) => {
                 self.wins.retain(|w| w.win.item() != Some(*id));
                 self.sel.remove(id);
@@ -113,7 +114,7 @@ impl LdmApp {
         }
     }
 
-    fn focus_main(&self) {
+    pub(super) fn focus_main(&self) {
         if let Some(ctx) = &self.ctx {
             // A minimized window can't take the focus.
             if ctx.input(|i| i.viewport().minimized) == Some(true) {
@@ -200,6 +201,7 @@ impl LdmApp {
     /// Draw every open window. In inline mode only the first in drawing order is
     /// drawn, into `root`. What they ask for is done afterwards.
     pub(crate) fn draw_windows(&mut self, ctx: &egui::Context, root: Option<&mut Ui>) {
+        self.frames.focused = None;
         if self.closing {
             self.wins.clear();
         } else if self.store.countdown.is_some()

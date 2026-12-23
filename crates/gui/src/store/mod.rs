@@ -171,6 +171,7 @@ impl Store {
             Event::UpdateAvailable(u) => self.update = Some(u.clone()),
             Event::SettingsChanged(s) => self.settings = (**s).clone(),
             Event::ShowUi { .. }
+            | Event::LinksCopied(_)
             | Event::Finished { .. }
             | Event::Notice { .. }
             | Event::Captured

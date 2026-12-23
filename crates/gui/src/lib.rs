@@ -48,6 +48,8 @@ pub struct GuiOptions {
     pub batch: bool,
     /// Ask "Quit LDM?" at once (the tray's Quit while downloads run).
     pub quit: bool,
+    /// Offer to add these links at once, which the user copied.
+    pub copied: Vec<String>,
     /// Closing the main window quits LDM (no tray): ask first while downloads run.
     pub quit_on_close: bool,
     /// The window icon (RGBA, square), from `ldm_platform::icon`.
@@ -156,6 +158,7 @@ fn session(
     };
     let (add_url, batch, quit, quit_on_close) =
         (gui.add_url.clone(), gui.batch, gui.quit, gui.quit_on_close);
+    let copied = gui.copied.clone();
     eframe::run_native(
         "Libre Download Manager",
         opts,
@@ -174,6 +177,7 @@ fn session(
             app.set_fake_titlebar(fake);
             app.set_quit_on_close(quit_on_close);
             app.show_requested(add_url, batch, quit);
+            app.offer_copied(&copied);
             Ok(Box::new(Shell { app }))
         }),
     )

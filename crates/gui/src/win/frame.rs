@@ -90,6 +90,8 @@ pub(crate) struct Frames {
     heights: HashMap<ViewportId, f32>,
     /// Window size of the window last drawn inline.
     pub inline_size: Option<Vec2>,
+    /// The window that has the focus, among those drawn in this frame.
+    pub focused: Option<ViewportId>,
     /// Draw a title bar inside every window (debugging on compositors without
     /// server-side decorations, like Hyprland): `LDM_TITLEBAR` / `--titlebar`.
     pub titlebar: Option<TitleStyle>,
@@ -101,6 +103,7 @@ impl Frames {
             mode: WindowMode::Native,
             heights: HashMap::new(),
             inline_size: None,
+            focused: None,
             titlebar: std::env::var("LDM_TITLEBAR")
                 .ok()
                 .as_deref()
@@ -159,7 +162,7 @@ impl Frames {
     }
 
     fn native<F: FnOnce(&mut Ui)>(
-        &self,
+        &mut self,
         ctx: &egui::Context,
         spec: &Spec,
         size: Vec2,
@@ -186,6 +189,9 @@ impl Frames {
         let embedded = ctx.embed_viewports();
         let title_h = self.titlebar.map_or(0.0, TitleStyle::height);
         ctx.show_viewport_immediate(spec.id, builder, |ui, _| {
+            if ui.input(|i| i.viewport().focused) == Some(true) {
+                self.focused = Some(spec.id);
+            }
             if embedded {
                 // In-window fallback (tests): lay out at the window's size, and fit
                 // the height to the content like a real window.

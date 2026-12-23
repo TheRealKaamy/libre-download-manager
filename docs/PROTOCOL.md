@@ -99,6 +99,7 @@ the list.
 | `app.cancel_countdown` | | `ok` |
 | `app.run_countdown_now` | | `ok` |
 | `app.show_ui` | [`add_url`], [`batch`], [`quit`] | `ok`; refused (`unsupported`) when the host has no window |
+| `app.focused` | | `ok`; the user opened LDM or came back to it, so the host looks for links they copied (event `links_copied`) |
 | `app.quit` | | `ok`; the host pauses its downloads and quits |
 | `app.check_updates` | | `update`: the newer version or `null`; refused (`unsupported`) when the host doesn't look for updates, `network` when it couldn't |
 | `app.skip_update` | `version` | `ok`; that version isn't offered again (`app.check_updates` still finds it) |
@@ -191,6 +192,7 @@ An event is `{"type": ..., "data": ...}` inside `params.event`, with its
 | `network` | `online` | The network went away (downloads paused) or came back. |
 | `global_limit` | bytes per second or `null` | The speed limit in force changed. |
 | `show_ui` | `add_url`, `batch`, `quit` | Someone asked for the window. |
+| `links_copied` | a list of addresses | The user copied these download links. The window offers to add them. |
 | `captured` | | LDM took a download from the browser (`browser.take` fetches it). |
 | `finished` | `id`, `by_queue` | A download finished. |
 | `notice` | `level`, `text`, [`item`] | A message for the user. |
@@ -230,6 +232,8 @@ for example), because an older client would fail to read the whole event.
 
 ## History
 
+- Version 3, later additions (LDM 0.15.0): `app.focused` and the event
+  `links_copied`.
 - Version 3, later additions (LDM 0.14.0): `app.check_updates`,
   `app.skip_update`, the event `update_available`, `update` in the snapshot,
   `updates` in `hello`.

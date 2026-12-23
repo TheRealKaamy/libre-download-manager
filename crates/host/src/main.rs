@@ -349,7 +349,7 @@ fn run_desktop(a: &Args, rt: &tokio::runtime::Runtime, host: &Arc<Host>) -> anyh
     let (ui_tx, ui_rx) = std::sync::mpsc::channel();
     rt.spawn(desktop::relay(host.clone(), gui_open.clone(), ui_tx));
     // Copying a link to a file offers to download it.
-    ldm_host::clip::watch(host.clone(), rt.handle().clone());
+    ldm_host::clip::watch(host.clone(), rt.handle());
     let tray = rt.block_on(desktop::start_tray(host.clone()));
     let result = gui_sessions(a, rt, host, &gui_open, &ui_rx, tray.is_some());
     // Before the process ends, or Windows keeps showing a dead icon next to the
@@ -376,6 +376,7 @@ fn gui_sessions(
             add_url: a.url.clone(),
             batch: false,
             quit: false,
+            copied: Vec::new(),
         }
     };
     let mut told_tray = false;
@@ -383,6 +384,7 @@ fn gui_sessions(
         add_url,
         batch,
         quit,
+        copied,
     } = next
     {
         gui_open.store(true, Ordering::SeqCst);
@@ -394,6 +396,7 @@ fn gui_sessions(
                 add_url,
                 batch,
                 quit,
+                copied,
                 quit_on_close: !has_tray,
                 icon: Some((
                     ldm_platform::icon::rgba(64, ldm_platform::icon::Icon::App),

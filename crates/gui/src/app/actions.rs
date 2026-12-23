@@ -184,10 +184,11 @@ impl LdmApp {
     }
 
     /// Add URL, or the open one with the new address; File Info if that is open.
-    fn open_add_url(&mut self, prefill: Option<String>) {
+    pub(super) fn open_add_url(&mut self, prefill: Option<String>) {
         if let Some(w) = self.find_win(|w| matches!(w, Win::AddUrl(_))) {
             if let (Win::AddUrl(a), Some(t)) = (&mut w.win, prefill) {
                 a.url = t;
+                a.copied = false;
                 a.error = None;
             }
             let v = w.win.viewport();

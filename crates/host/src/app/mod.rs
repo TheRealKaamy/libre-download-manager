@@ -21,6 +21,8 @@ pub(crate) struct App {
     after: Mutex<after::After>,
     /// The newer version found last (see `updates.rs`).
     pub(crate) update: Mutex<Option<ldm_ipc::api::UpdateView>>,
+    /// The user came back to LDM (see `clip.rs`).
+    pub(crate) focused: Notify,
     quit: Notify,
     /// A quit was asked for (kept, so a request before anyone waits counts).
     quit_asked: AtomicBool,
@@ -35,6 +37,7 @@ impl Default for App {
         Self {
             after: Mutex::default(),
             update: Mutex::default(),
+            focused: Notify::new(),
             quit: Notify::new(),
             quit_asked: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
@@ -82,6 +85,10 @@ impl Host {
                     batch,
                     quit,
                 });
+                Ok(Reply::Ok)
+            }
+            AppReq::Focused => {
+                self.app.focused.notify_one();
                 Ok(Reply::Ok)
             }
             AppReq::Quit => {

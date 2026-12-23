@@ -1532,60 +1532,6 @@ async fn the_global_speed_limit_holds_for_all_downloads_together() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn copied_download_links_are_offered_and_others_are_not() {
-    let dir = tmpdir("clip");
-    let h = host(&dir).await;
-    let mut rx = h.subscribe();
-    // A web page address: nothing.
-    assert_eq!(
-        h.clipboard_offer("https://www.example.org/news/today")
-            .await,
-        [] as [std::string::String; 0]
-    );
-    // Links already in the list (like LDM's own "Copy address"): nothing.
-    add(&h, "http://127.0.0.1:9/have.zip".into(), false, None).await;
-    assert_eq!(
-        h.clipboard_offer("http://127.0.0.1:9/have.zip").await,
-        [] as [std::string::String; 0]
-    );
-    // Two parts of an archive among other text: both, web pages dropped.
-    let text = "parts:\nhttps://files.example.org/a.part1.rar\n\
-                https://files.example.org/a.part2.rar\nhttps://example.org/about";
-    assert_eq!(
-        h.clipboard_offer(text).await,
-        vec![
-            "https://files.example.org/a.part1.rar",
-            "https://files.example.org/a.part2.rar"
-        ]
-    );
-    h.clipboard_changed("get https://files.example.org/movie.MP4 now")
-        .await;
-    let Event::ShowUi { add_url, .. } =
-        wait_for(&mut rx, |e| matches!(e, Event::ShowUi { .. })).await
-    else {
-        unreachable!()
-    };
-    assert_eq!(
-        add_url.as_deref(),
-        Some("https://files.example.org/movie.MP4")
-    );
-    // Turned off: nothing.
-    call(
-        &h,
-        SettingsReq::Update(Box::new(SettingsPatch {
-            clipboard_watch: Some(false),
-            ..SettingsPatch::default()
-        })),
-    )
-    .await;
-    assert_eq!(
-        h.clipboard_offer(text).await,
-        [] as [std::string::String; 0]
-    );
-    dir.remove();
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_batch_action_runs_once_on_the_first_file_when_all_parts_are_done() {
     use ldm_ipc::api::GroupAction;
     type Calls = Arc<std::sync::Mutex<Vec<(GroupAction, PathBuf)>>>;

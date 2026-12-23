@@ -196,8 +196,10 @@ settings! {
     browser_types: String = BROWSER_TYPES_DEFAULT.to_string(), "browser.types";
     /// Sites whose downloads stay in the browser (`*` matches anything).
     browser_skip_sites: String = String::new(), "browser.skip_sites";
-    /// Offer to download links copied to the clipboard.
+    /// Offer to download links copied to the clipboard ([`Settings::copied_links`]).
     clipboard_watch: bool = true, "clipboard.watch";
+    /// Offer them as soon as they are copied, whatever program is in front.
+    clipboard_anywhere: bool = false, "clipboard.anywhere";
     /// The speed limit for all downloads together.
     global_limit: GlobalLimit = GlobalLimit::default(), "speed.global";
     /// The download quota; `None`: no quota.
@@ -220,7 +222,33 @@ settings! {
     skip_version: String = String::new(), "updates.skip";
 }
 
+/// What LDM does with download links the user copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopiedLinks {
+    /// Comes to the front and offers them as soon as they are copied.
+    Anywhere,
+    /// Offers them when the user opens LDM or goes back to it.
+    InLdm,
+    /// Nothing.
+    Ignore,
+}
+
 impl Settings {
+    /// What to do with copied download links.
+    pub fn copied_links(&self) -> CopiedLinks {
+        match (self.clipboard_watch, self.clipboard_anywhere) {
+            (false, _) => CopiedLinks::Ignore,
+            (true, true) => CopiedLinks::Anywhere,
+            (true, false) => CopiedLinks::InLdm,
+        }
+    }
+
+    /// Change what to do with copied download links.
+    pub fn set_copied_links(&mut self, c: CopiedLinks) {
+        self.clipboard_watch = c != CopiedLinks::Ignore;
+        self.clipboard_anywhere = c == CopiedLinks::Anywhere;
+    }
+
     /// Whether every value is in its range. The error says which isn't, in
     /// words for the user.
     pub fn check(&self) -> Result<(), String> {
@@ -318,6 +346,26 @@ mod tests {
         applied.apply(p);
         assert_eq!(applied, new);
         assert!(old.changes(&old).is_empty());
+    }
+
+    #[test]
+    fn copied_links_are_offered_in_ldm_unless_the_user_chose_otherwise() {
+        let mut s = Settings::default();
+        assert_eq!(s.copied_links(), CopiedLinks::InLdm);
+        for c in [
+            CopiedLinks::Anywhere,
+            CopiedLinks::InLdm,
+            CopiedLinks::Ignore,
+        ] {
+            s.set_copied_links(c);
+            assert_eq!(s.copied_links(), c);
+        }
+        // Turned off in an older version, which knew only on and off.
+        let off = |k: &str| (k == "clipboard.watch").then_some(serde_json::Value::Bool(false));
+        assert_eq!(
+            Settings::from_stored(off).0.copied_links(),
+            CopiedLinks::Ignore
+        );
     }
 
     #[test]

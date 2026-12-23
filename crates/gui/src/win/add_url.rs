@@ -25,6 +25,8 @@ pub struct AddUrl {
     pub queue: Option<QueueId>,
     pub error: Option<String>,
     pub probing: bool,
+    /// The address is a link the user copied, not changed since.
+    pub copied: bool,
     pub show_history: bool,
     /// From the browser: its cookies, User-Agent and file name (not shown).
     pub browser: Option<BrowserContext>,
@@ -222,11 +224,13 @@ impl Window for AddUrl {
         }
         if r.changed() {
             self.error = None;
+            self.copied = false;
         }
         // Several links pasted at once: they go to the batch list.
         let several = r.changed() && crate::win::batch::links_in(&self.url).len() > 1;
         if let Some(u) = c.pick.take() {
             self.url = u;
+            self.copied = false;
             self.error = None;
             self.show_history = false;
         }

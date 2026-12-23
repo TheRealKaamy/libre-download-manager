@@ -705,6 +705,10 @@ pub enum AppReq {
         #[serde(default)]
         quit: bool,
     },
+    /// The user opened LDM, or came back to it from another program. The host
+    /// looks for download links they copied ([`Event::LinksCopied`]).
+    #[serde(rename = "app.focused")]
+    Focused,
     /// Pause every download and quit the host.
     #[serde(rename = "app.quit")]
     Quit,
@@ -1096,6 +1100,9 @@ pub enum Event {
         #[serde(default)]
         quit: bool,
     },
+    /// The user copied these download links. The window offers to add them.
+    /// Links that are in the list already are left out.
+    LinksCopied(Vec<String>),
     /// LDM took a download from the browser: the window fetches it with
     /// [`BrowserReq::Take`], checks it and shows File Info.
     Captured,

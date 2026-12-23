@@ -442,6 +442,22 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             h.get_by_label("Downloads").click();
             h.run();
         }),
+        ("menu-options-copied-links", |h| {
+            h.get_by_label("Options").click();
+            h.run();
+            h.get_by_label("Downloads").click();
+            h.run();
+            h.get_by_label("What to do with copied links").click();
+            h.run();
+        }),
+        ("tip-options-copied-links", |h| {
+            h.get_by_label("Options").click();
+            h.run();
+            h.get_by_label("Downloads").click();
+            h.run();
+            h.get_by_label_contains("Info: What LDM does").hover();
+            h.run_steps(30);
+        }),
         ("dlg-options-save-to", |h| {
             h.get_by_label("Options").click();
             h.run();
