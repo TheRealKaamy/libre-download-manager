@@ -8,7 +8,8 @@ away, so these files can only ever sign test data.
 
 - test-key.pub: the key the tests trust
 - other-key.pub: a key they don't
-- update.json and update.json.minisig: a release newer than 0.1.0
+- update.json and update.json.minisig: a release newer than 0.1.0. Its package
+  "test" is fine; the file of "test-damaged" isn't the one its checksum is for
 """
 
 import base64
@@ -20,13 +21,22 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 
-UPDATE_JSON = b"""{
+# testsrv makes these files up: 2 MiB from a seed. The checksum is that of seed 7
+# (`sha256sum` of the address below, with `just srv` running).
+FILE = "/file/ldm-0.2.0.pkg?size=2MiB&seed="
+SHA256 = "317a10950a373959048fa1823179678caf3447ecf3716e2ae3317c384cf2a9cb"
+
+UPDATE_JSON = f"""{{
   "version": "0.2.0",
   "date": "2027-01-10",
   "notes": "notes.html",
-  "summary": ["Downloads resume faster.", "The menu bar follows the pointer."]
-}
-"""
+  "summary": ["Downloads resume faster.", "The menu bar follows the pointer."],
+  "packages": {{
+    "test": {{"url": "{FILE}7", "size": 2097152, "sha256": "{SHA256}"}},
+    "test-damaged": {{"url": "{FILE}8", "size": 2097152, "sha256": "{SHA256}"}}
+  }}
+}}
+""".encode()
 
 
 def openssl(*args, data=None):

@@ -2,7 +2,7 @@
 
 use egui::{Align, Layout, Pos2, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
-use ldm_ipc::api::NoticeLevel;
+use ldm_ipc::api::{NoticeLevel, UpdateStep};
 use ldm_model::num;
 
 use crate::app::LdmApp;
@@ -133,16 +133,48 @@ impl LdmApp {
         }
     }
 
-    /// "Update available" while a newer version is offered.
+    /// The newer version on offer, and how far installing it is.
     fn update_note(&mut self, ui: &mut Ui, pal: &Palette) {
         let Some(u) = &self.store.update else {
             return;
         };
         ui.add_space(theme::SP2);
-        let text = format!("{}  LDM {} is out", icon::ARROW_CIRCLE_UP, u.version);
+        let v = &u.version;
+        let (glyph, text, hint) = match u.step {
+            UpdateStep::Offered => (
+                icon::ARROW_CIRCLE_UP,
+                format!("LDM {v} is out"),
+                "See what's new",
+            ),
+            UpdateStep::Downloading => {
+                let done = fmt::percent(u.received, u.size).unwrap_or(0.0);
+                let text = format!("Downloading LDM {v} ({done:.0}%)");
+                (icon::ARROW_CIRCLE_DOWN, text, "Show the update")
+            }
+            UpdateStep::Waiting => (
+                icon::CHECK_CIRCLE,
+                format!("LDM {v} is ready"),
+                "LDM installs it when your downloads finish",
+            ),
+            UpdateStep::Installing => (
+                icon::ARROWS_CLOCKWISE,
+                format!("Installing LDM {v}"),
+                "Show the update",
+            ),
+            UpdateStep::Failed => (
+                icon::WARNING_CIRCLE,
+                format!("LDM {v} wasn't installed"),
+                "See why",
+            ),
+        };
+        let color = if u.step == UpdateStep::Failed {
+            pal.error
+        } else {
+            pal.accent_a
+        };
         let r = ui
-            .add(egui::Label::new(small(text, pal.accent_a)).sense(Sense::click()))
-            .on_hover_text("See what's new");
+            .add(egui::Label::new(small(format!("{glyph}  {text}"), color)).sense(Sense::click()))
+            .on_hover_text(hint);
         if r.clicked() {
             self.act(crate::app::Action::ShowUpdate);
         }

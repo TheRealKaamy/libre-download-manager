@@ -7,14 +7,14 @@
 //! Downloads and queues the user starts by hand always start; only scheduled queue
 //! starts wait for the network.
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ldm_ipc::api::{Event, ItemId, NoticeLevel, QueueId};
+use ldm_ipc::api::{Event, NoticeLevel, QueueId};
 use tracing::info;
 
 use crate::host::Host;
+use crate::running::Running;
 
 #[derive(Debug, Default)]
 pub(crate) struct Net(Mutex<State>);
@@ -23,13 +23,26 @@ pub(crate) struct Net(Mutex<State>);
 struct State {
     seen_online: bool,
     offline: bool,
-    items: BTreeSet<ItemId>,
-    queues: BTreeSet<QueueId>,
+    /// Stopped until the network is back.
+    held: Running,
 }
 
 impl Host {
     pub(crate) fn is_offline(&self) -> bool {
         self.net.0.lock().is_ok_and(|n| n.offline)
+    }
+
+    /// What starts again when the network is back.
+    pub(crate) fn held(&self) -> Running {
+        self.net
+            .0
+            .lock()
+            .map(|n| n.held.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn waits_for_network(&self) -> bool {
+        !self.held().is_empty()
     }
 
     /// A scheduled queue start while offline: run it when the network is back.
@@ -39,14 +52,14 @@ impl Host {
             return false;
         };
         if n.offline {
-            n.queues.insert(q);
+            n.held.queues.insert(q);
         }
         n.offline
     }
 
     /// The network watcher's verdict (true: there is a network).
     pub async fn set_online(self: &Arc<Self>, online: bool) {
-        let (items, queues) = {
+        let held = {
             let Ok(mut n) = self.net.0.lock() else {
                 return;
             };
@@ -56,13 +69,13 @@ impl Host {
                     return;
                 }
                 n.offline = false;
-                (std::mem::take(&mut n.items), std::mem::take(&mut n.queues))
+                std::mem::take(&mut n.held)
             } else {
                 if !n.seen_online || n.offline {
                     return;
                 }
                 n.offline = true;
-                (BTreeSet::new(), BTreeSet::new())
+                Running::default()
             }
         };
         if !online {
@@ -75,18 +88,9 @@ impl Host {
             );
             return;
         }
-        info!(
-            items = items.len(),
-            queues = queues.len(),
-            "network is back; resuming"
-        );
+        info!(?held, "network is back; resuming");
         self.ctx.emit(Event::Network { online: true });
-        for q in queues {
-            let _ = self.start_queue_at(q, None).await;
-        }
-        for id in items {
-            let _ = self.start_item(id).await;
-        }
+        self.resume(held).await;
     }
 
     /// The computer woke from sleep: connections from before are dead, so
@@ -111,28 +115,15 @@ impl Host {
     /// Stop queue runs and the downloads started by hand, and remember them for
     /// when the network is back.
     async fn hold_running(&self) {
-        let running_queues: Vec<QueueId> = self.running_queues();
-        let in_queue_runs = self.items_in_runs(&running_queues).await;
-        let manual: Vec<ItemId> = self
-            .manager()
-            .handles()
-            .into_iter()
-            .map(|(id, _)| id)
-            .filter(|id| !in_queue_runs.contains(id))
-            .collect();
-        info!(
-            items = manual.len(),
-            queues = running_queues.len(),
-            "no network; pausing"
-        );
+        let running = self.running_now().await;
+        info!(?running, "no network; pausing");
         if let Ok(mut n) = self.net.0.lock() {
-            n.items.extend(manual.iter().copied());
-            n.queues.extend(running_queues.iter().copied());
+            n.held.add(running.clone());
         }
-        for q in running_queues {
+        for q in running.queues {
             self.stop_queue(q);
         }
-        for id in manual {
+        for id in running.items {
             self.manager().stop(id);
         }
     }

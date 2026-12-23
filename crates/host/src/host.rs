@@ -36,6 +36,7 @@ use crate::ctx::{ApiResult, Ctx};
 use crate::items::Items;
 use crate::net::Net;
 use crate::queues::Queues;
+use crate::updates::Updates;
 
 #[derive(Clone)]
 pub struct HostConfig {
@@ -61,6 +62,9 @@ pub struct HostConfig {
     /// Where to look for a newer version; `None` (headless, tests, distro
     /// packages) never looks.
     pub updates: Option<crate::updates::UpdateSource>,
+    /// Installs a newer version; `None` for a copy LDM shouldn't replace (a
+    /// portable folder, for example). It needs `state_dir`.
+    pub installer: Option<crate::updates::Installer>,
 }
 
 impl HostConfig {
@@ -77,6 +81,7 @@ impl HostConfig {
             state_dir: None,
             log_file: None,
             updates: None,
+            installer: None,
         }
     }
 }
@@ -98,6 +103,7 @@ pub struct Host {
     pub(crate) queues: Queues,
     pub(crate) browser: Browser,
     pub(crate) net: Net,
+    pub(crate) updates: Updates,
 }
 
 impl std::fmt::Debug for Host {
@@ -126,11 +132,13 @@ impl Host {
             queues: Queues::default(),
             browser: Browser::default(),
             net: Net::default(),
+            updates: Updates::default(),
         });
         tokio::spawn(crate::items::manager_events(host.clone()));
         tokio::spawn(crate::items::progress_fan_in(host.clone()));
         tokio::spawn(crate::queues::run_scheduler(host.clone()));
         tokio::spawn(crate::updates::check_daily(host.clone()));
+        tokio::spawn(crate::updates::clean_up(host.clone()));
         // "When done" actions saved by the previous run.
         host.load_item_actions().await;
         // A batch whose last part finished while no desktop host ran.

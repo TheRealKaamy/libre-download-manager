@@ -542,8 +542,8 @@ impl LdmApp {
     fn update_checked(&mut self, found: Option<ldm_ipc::api::UpdateView>) {
         match found {
             Some(view) => {
-                self.store.update = Some(view.clone());
-                self.open(Win::Update(crate::win::Update { view }));
+                self.store.update = Some(view);
+                self.act(Action::ShowUpdate);
             }
             None => self.notify(
                 NoticeLevel::Info,

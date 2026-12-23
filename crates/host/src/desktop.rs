@@ -2,9 +2,7 @@
 //! GUI session again after the window closed to the tray, the tray icon, and
 //! notifications while no window is open.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use ldm_ipc::api::{AppReq, Event, ItemReq, NoticeLevel, Request};
 use ldm_model::settings::CopiedLinks;
@@ -49,9 +47,9 @@ async fn notify(summary: &str, body: &str) {
     }
 }
 
-/// Turn host events into [`UiMsg`]s and notifications. `gui_open` is true while a
-/// GUI session runs (it shows these things itself then).
-pub async fn relay(host: Arc<Host>, gui_open: Arc<AtomicBool>, tx: mpsc::Sender<UiMsg>) {
+/// Turn host events into [`UiMsg`]s and notifications. While a window is open
+/// ([`Host::window_open`]), it shows these things itself.
+pub async fn relay(host: Arc<Host>, tx: mpsc::Sender<UiMsg>) {
     let mut rx = host.subscribe();
     loop {
         let ev = match rx.recv().await {
@@ -59,7 +57,7 @@ pub async fn relay(host: Arc<Host>, gui_open: Arc<AtomicBool>, tx: mpsc::Sender<
             Err(broadcast::error::RecvError::Lagged(_)) => continue,
             Err(broadcast::error::RecvError::Closed) => return,
         };
-        let open = gui_open.load(Ordering::SeqCst);
+        let open = host.window_open();
         match ev {
             Event::Quitting => {
                 let _ = tx.send(UiMsg::Quit);

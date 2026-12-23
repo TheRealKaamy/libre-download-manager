@@ -6,6 +6,7 @@
 )]
 
 pub mod app;
+pub mod background;
 mod browser;
 pub mod browsers;
 pub mod capture;
@@ -19,6 +20,7 @@ pub mod local;
 pub mod net;
 mod publish;
 pub mod queues;
+mod running;
 mod settings;
 pub mod updates;
 pub mod views;

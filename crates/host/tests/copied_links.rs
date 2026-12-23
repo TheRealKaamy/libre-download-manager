@@ -1,7 +1,7 @@
 //! Offering to download links the user copied. The clipboard here is a string
 //! in the test, never the computer's own.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -185,8 +185,7 @@ async fn a_copied_link_opens_a_closed_ldm_only_if_the_user_wants_that() {
     let dir = TmpDir::new("ldm-copied-", "tray");
     let h = host(&dir).await;
     let (tx, rx) = mpsc::channel();
-    let closed = Arc::new(AtomicBool::new(false));
-    tokio::spawn(desktop::relay(h.clone(), closed, tx));
+    tokio::spawn(desktop::relay(h.clone(), tx));
     a_moment().await;
     h.clipboard_changed(ISO).await;
     a_moment().await;

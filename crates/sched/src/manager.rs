@@ -523,6 +523,12 @@ impl Manager {
         self.global.set_rate(rate);
     }
 
+    /// A limiter for one transfer, with its own limit (`None`: none) under the
+    /// global one.
+    pub fn limiter(&self, own: Option<u64>) -> Limiter {
+        Limiter::with_parent(own, &self.global)
+    }
+
     /// The global speed limit in force, bytes per second; `None`: no limit.
     pub fn global_limit(&self) -> Option<u64> {
         self.global.own_rate()
@@ -533,7 +539,7 @@ impl Manager {
     fn policy_for(&self, it: &Item, base: &Policy) -> Policy {
         let mut policy = base.clone();
         policy.overwrite |= it.overwrite;
-        policy.limiter = Limiter::with_parent(it.speed_limit, &self.global);
+        policy.limiter = self.limiter(it.speed_limit);
         policy
     }
 

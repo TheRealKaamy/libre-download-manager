@@ -2,5 +2,9 @@
   "version": "0.2.0",
   "date": "2027-01-10",
   "notes": "notes.html",
-  "summary": ["Downloads resume faster.", "The menu bar follows the pointer."]
+  "summary": ["Downloads resume faster.", "The menu bar follows the pointer."],
+  "packages": {
+    "test": {"url": "/file/ldm-0.2.0.pkg?size=2MiB&seed=7", "size": 2097152, "sha256": "317a10950a373959048fa1823179678caf3447ecf3716e2ae3317c384cf2a9cb"},
+    "test-damaged": {"url": "/file/ldm-0.2.0.pkg?size=2MiB&seed=8", "size": 2097152, "sha256": "317a10950a373959048fa1823179678caf3447ecf3716e2ae3317c384cf2a9cb"}
+  }
 }

@@ -177,7 +177,9 @@ pub fn update_view() -> ldm_ipc::api::UpdateView {
             "A new Updates section in Options.".into(),
         ],
         notes: "https://example.com/ldm/releases/v0.15.0".into(),
-        can_install: false,
+        can_install: true,
+        size: Some(12_400_000),
+        ..ldm_ipc::api::UpdateView::default()
     }
 }
 

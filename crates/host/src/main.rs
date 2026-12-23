@@ -12,16 +12,15 @@
 // Logs then go to `%LOCALAPPDATA%\ldm\ldm.log` (see `log_target`).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use anyhow::Context;
+use ldm_host::background::{self, Awake};
 use ldm_host::desktop::{self, UiMsg};
+use ldm_host::updates::{AfterUpdate, Installer, UpdateSource};
 use ldm_host::{Host, HostConfig, LocalClient, instance};
-use ldm_ipc::api::{AppReq, QueueReq};
-use ldm_ipc::api::{Reply, Request};
+use ldm_ipc::api::{AppReq, QueueReq, Reply, Request};
 
 struct Args {
     headless: bool,
@@ -105,7 +104,7 @@ fn args() -> anyhow::Result<Args> {
 /// Where logs go: stderr in a terminal, else `ldm.log` in the state folder (started
 /// from the app menu, the tray at login, or a Windows release build), or when
 /// `LDM_LOG_FILE=1` is set. The file is rewritten on each start.
-fn log_target(state_dir: &std::path::Path) -> Option<std::fs::File> {
+fn log_target(state_dir: &Path) -> Option<std::fs::File> {
     use std::io::IsTerminal;
     let want = cfg!(all(windows, not(debug_assertions)))
         || !std::io::stderr().is_terminal()
@@ -127,15 +126,23 @@ fn main() -> anyhow::Result<()> {
     }
     std::fs::create_dir_all(&state_dir)
         .with_context(|| format!("creating {}", state_dir.display()))?;
+    match run(&a, &state_dir)? {
+        Some(program) => start_new_version(&program),
+        None => Ok(()),
+    }
+}
 
+/// Run LDM until it quits. When it does, nothing of it is left in this process.
+/// Returns the program to start then: the new version, after an update.
+fn run(a: &Args, state_dir: &Path) -> anyhow::Result<Option<PathBuf>> {
     // One host per state folder: a second launch hands over to the running one.
-    let _lock = match instance::claim(&state_dir)
+    let _lock = match instance::claim(state_dir)
         .with_context(|| format!("locking {}", state_dir.display()))?
     {
         instance::Claim::Host(lock) => lock,
-        instance::Claim::Taken => return forward(&a, &state_dir),
+        instance::Claim::Taken => return forward(a, state_dir).map(|()| None),
     };
-    let log_file = init_logging(&state_dir);
+    let log_file = init_logging(state_dir);
     let db = state_dir.join("catalog.db");
     let catalog = Arc::new(
         ldm_catalog::Catalog::open(&db).with_context(|| format!("opening {}", db.display()))?,
@@ -145,7 +152,7 @@ fn main() -> anyhow::Result<()> {
         .thread_name("ldm-host")
         .build()?;
     let awake = Arc::new(Awake::default());
-    let cfg = host_config(&a, &state_dir, log_file, &awake);
+    let cfg = host_config(a, state_dir, log_file, &awake);
     let host = rt
         .block_on(Host::start(catalog, cfg))
         .context("starting the catalog thread")?;
@@ -153,7 +160,7 @@ fn main() -> anyhow::Result<()> {
         rt.block_on(start_queue_named(&host, name))?;
     }
     let clients = instance::Clients::default();
-    spawn_background(&rt, &host, &state_dir, awake, &clients);
+    background::spawn(rt.handle(), &host, state_dir, awake, &clients);
     if a.exit_when_idle {
         rt.spawn(instance::quit_when_idle(
             host.clone(),
@@ -162,27 +169,43 @@ fn main() -> anyhow::Result<()> {
         ));
     }
 
-    // Ctrl-C / SIGTERM / a client's Quit: take no new clients (they start or
-    // find the next host instead), then pause everything (commits the
-    // journal), which also tells the GUI to close.
     if a.headless {
-        rt.block_on(async {
-            quit_signal(&host).await;
-            clients.close();
-            host.shutdown().await;
-        });
-        return Ok(());
+        rt.block_on(quit_when_asked(&host, &clients));
+        return Ok(None);
     }
     let (h2, c2) = (host.clone(), clients.clone());
-    rt.spawn(async move {
-        quit_signal(&h2).await;
-        c2.close();
-        h2.shutdown().await;
-    });
-    let result = run_desktop(&a, &rt, &host);
+    rt.spawn(async move { quit_when_asked(&h2, &c2).await });
+    let result = run_desktop(a, &rt, &host);
     clients.close();
     rt.block_on(host.shutdown());
-    result
+    result.map(|()| host.start_next())
+}
+
+/// Wait for Ctrl-C, SIGTERM or a client's Quit. Then take no new clients (they
+/// start or find the next host instead) and pause everything (commits the
+/// journal), which also tells the window to close.
+async fn quit_when_asked(host: &Host, clients: &instance::Clients) {
+    quit_signal(host).await;
+    clients.close();
+    host.shutdown().await;
+}
+
+/// Become the new version. It keeps this process, so whatever started LDM (the
+/// session, a terminal) still knows it.
+#[cfg(unix)]
+fn start_new_version(program: &Path) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let e = std::process::Command::new(program).exec();
+    Err(e).with_context(|| format!("starting {}", program.display()))
+}
+
+/// Start the new version. (The Windows installer does this by itself.)
+#[cfg(not(unix))]
+fn start_new_version(program: &Path) -> anyhow::Result<()> {
+    std::process::Command::new(program)
+        .spawn()
+        .map(|_| ())
+        .with_context(|| format!("starting {}", program.display()))
 }
 
 /// How long the installer waits for a running LDM to pause and quit.
@@ -192,7 +215,7 @@ const INSTALLER_WAIT_SECS: u64 = 30;
 /// Uninstalling does every step even when one fails (the installer goes on
 /// anyway, so a step skipped here would stay undone), then reports the first
 /// failure.
-fn installer_step(step: InstallerStep, state_dir: &std::path::Path) -> anyhow::Result<()> {
+fn installer_step(step: InstallerStep, state_dir: &Path) -> anyhow::Result<()> {
     let mut result = Ok(());
     if state_dir.is_dir() {
         let wait = std::time::Duration::from_secs(INSTALLER_WAIT_SECS);
@@ -213,7 +236,7 @@ fn installer_step(step: InstallerStep, state_dir: &std::path::Path) -> anyhow::R
 }
 
 /// Logs to stderr or to `ldm.log` (see [`log_target`]); returns the log file.
-fn init_logging(state_dir: &std::path::Path) -> Option<PathBuf> {
+fn init_logging(state_dir: &Path) -> Option<PathBuf> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,wgpu=warn,naga=warn,eframe=warn".into());
     let log = log_target(state_dir);
@@ -234,15 +257,14 @@ fn init_logging(state_dir: &std::path::Path) -> Option<PathBuf> {
 
 fn host_config(
     a: &Args,
-    state_dir: &std::path::Path,
+    state_dir: &Path,
     log_file: Option<PathBuf>,
     awake: &Arc<Awake>,
 ) -> HostConfig {
     let aw = awake.clone();
     HostConfig {
         // A headless host has nobody to cancel a countdown: no power actions.
-        power: (!a.headless)
-            .then(|| -> ldm_host::PowerFn { Arc::new(move |w| aw.around(|| power(w))) }),
+        power: (!a.headless).then(|| -> ldm_host::PowerFn { Arc::new(move |w| aw.power(w)) }),
         interactive: !a.headless,
         browser: ldm_host::browsers::BrowserPaths::find(state_dir.join("browser")),
         // "When this batch finishes".
@@ -250,6 +272,7 @@ fn host_config(
         state_dir: Some(state_dir.to_path_buf()),
         log_file,
         updates: update_source(a),
+        installer: installer(a, state_dir),
         ..HostConfig::new(
             ldm_platform::paths::download_dir(),
             ldm_core::download::Policy::default(),
@@ -267,16 +290,31 @@ const UPDATE_URL: &str =
 /// by ldm-cli), only once a release key is built in, and never in a build
 /// made with `LDM_UPDATES=off` (distro packages: their package manager
 /// updates LDM).
-fn update_source(a: &Args) -> Option<ldm_host::updates::UpdateSource> {
+fn update_source(a: &Args) -> Option<UpdateSource> {
     let has_key = UPDATE_KEY.lines().filter(|l| !l.trim().is_empty()).count() >= 2;
     if a.headless || !has_key || option_env!("LDM_UPDATES") == Some("off") {
         return None;
     }
-    Some(ldm_host::updates::UpdateSource {
+    Some(UpdateSource {
         url: UPDATE_URL.parse().ok()?,
         public_key: UPDATE_KEY.into(),
         current: env!("CARGO_PKG_VERSION").into(),
         poll: std::time::Duration::from_mins(10),
+    })
+}
+
+/// How this copy installs an update, if it was installed in a way LDM knows. The
+/// new version starts without arguments, so a copy with its own `--state-dir`
+/// isn't replaced.
+fn installer(a: &Args, state_dir: &Path) -> Option<Installer> {
+    if a.state_dir.is_some() {
+        return None;
+    }
+    let here = ldm_platform::update::Installation::find(&std::env::current_exe().ok()?)?;
+    let log = state_dir.join("update.log");
+    Some(Installer {
+        package: here.package().into(),
+        install: Arc::new(move |package| here.install(package, &log).map_err(|e| e.to_string())),
     })
 }
 
@@ -297,61 +335,17 @@ async fn start_queue_named(host: &Arc<Host>, name: &str) -> anyhow::Result<()> {
 /// it quits. Commands run one after another reuse it.
 const IDLE_GRACE_SECS: u64 = 5;
 
-/// The tasks that run beside the host for the life of the process.
-fn spawn_background(
-    rt: &tokio::runtime::Runtime,
-    host: &Arc<Host>,
-    state_dir: &std::path::Path,
-    awake: Arc<Awake>,
-    clients: &instance::Clients,
-) {
-    // Starting at sign-in keeps pointing at this program if LDM moved or updated.
-    if let Ok(exe) = std::env::current_exe() {
-        rt.spawn_blocking(move || {
-            if let Err(e) = ldm_platform::autostart::refresh(&exe) {
-                tracing::warn!(%e, "couldn't update starting at sign-in");
-            }
-        });
-    }
-    // An earlier browser setup gets this version's extension and ldm-nmh path.
-    if let Some(p) = ldm_host::browsers::BrowserPaths::find(state_dir.join("browser")) {
-        rt.spawn_blocking(move || ldm_host::browsers::refresh(&p));
-    }
-    rt.spawn(keep_awake(host.clone(), awake));
-    rt.spawn(give_back_when_idle(host.clone()));
-    // Pause when the network goes away, resume when it is back.
-    rt.spawn(ldm_host::net::watch(host.clone()));
-    // Waking from sleep: restart what ran on fresh connections.
-    rt.spawn(ldm_host::net::watch_sleep(host.clone()));
-    // The global speed limit follows its hours: check at every minute.
-    let h = host.clone();
-    rt.spawn(async move {
-        loop {
-            h.apply_global_limit().await;
-            let second = u64::try_from(jiff::Zoned::now().second()).unwrap_or(0);
-            let s = 60 - second.min(59);
-            tokio::time::sleep(std::time::Duration::from_secs(s)).await;
-        }
-    });
-    let (h, dir, c) = (host.clone(), state_dir.to_path_buf(), clients.clone());
-    rt.spawn(async move {
-        if let Err(e) = instance::serve(h, dir, c).await {
-            tracing::warn!(%e, "local socket unavailable: a second launch can't reach this one");
-        }
-    });
-}
-
 /// The tray, the clipboard watch, and GUI sessions: closing the main window
 /// ends one; with a tray the host keeps running until something asks for a
 /// window again.
 fn run_desktop(a: &Args, rt: &tokio::runtime::Runtime, host: &Arc<Host>) -> anyhow::Result<()> {
-    let gui_open = Arc::new(AtomicBool::new(false));
     let (ui_tx, ui_rx) = std::sync::mpsc::channel();
-    rt.spawn(desktop::relay(host.clone(), gui_open.clone(), ui_tx));
+    rt.spawn(desktop::relay(host.clone(), ui_tx));
     // Copying a link to a file offers to download it.
     ldm_host::clip::watch(host.clone(), rt.handle());
     let tray = rt.block_on(desktop::start_tray(host.clone()));
-    let result = gui_sessions(a, rt, host, &gui_open, &ui_rx, tray.is_some());
+    let updated = rt.block_on(host.after_update());
+    let result = gui_sessions(a, rt, host, &ui_rx, tray.is_some(), updated.as_ref());
     // Before the process ends, or Windows keeps showing a dead icon next to the
     // one of the next start.
     if let Some(t) = tray {
@@ -365,11 +359,17 @@ fn gui_sessions(
     a: &Args,
     rt: &tokio::runtime::Runtime,
     host: &Arc<Host>,
-    gui_open: &AtomicBool,
     ui_rx: &std::sync::mpsc::Receiver<UiMsg>,
     has_tray: bool,
+    updated: Option<&AfterUpdate>,
 ) -> anyhow::Result<()> {
-    let mut next = if a.minimized && a.url.is_none() && has_tray {
+    let mut news = updated.map(AfterUpdate::notice);
+    // Updated from the tray: back to the tray.
+    let minimized = a.minimized || updated.is_some_and(|u| u.installed && !u.window);
+    let mut next = if minimized && a.url.is_none() && has_tray {
+        if let Some((_, text)) = news.take() {
+            rt.block_on(ldm_platform::notify::show("LDM", &text)).ok();
+        }
         ui_rx.recv().unwrap_or(UiMsg::Quit)
     } else {
         UiMsg::Show {
@@ -387,7 +387,7 @@ fn gui_sessions(
         copied,
     } = next
     {
-        gui_open.store(true, Ordering::SeqCst);
+        host.set_window_open(true);
         let client = LocalClient::connect(host.clone(), rt.handle());
         let r = ldm_gui::run(
             Box::new(client),
@@ -397,6 +397,7 @@ fn gui_sessions(
                 batch,
                 quit,
                 copied,
+                notice: news.take(),
                 quit_on_close: !has_tray,
                 icon: Some((
                     ldm_platform::icon::rgba(64, ldm_platform::icon::Icon::App),
@@ -405,7 +406,7 @@ fn gui_sessions(
             },
         );
         ldm_platform::window::finish_closing();
-        gui_open.store(false, Ordering::SeqCst);
+        host.set_window_open(false);
         // The window and its graphics driver freed a lot: hand it back.
         ldm_platform::memory::give_back();
         r.map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -427,7 +428,7 @@ fn gui_sessions(
 
 /// Another LDM runs for this state folder: ask it to show its window (and start
 /// the queue, with `-s`), then exit.
-fn forward(a: &Args, state_dir: &std::path::Path) -> anyhow::Result<()> {
+fn forward(a: &Args, state_dir: &Path) -> anyhow::Result<()> {
     let wait = std::time::Duration::from_secs(10);
     let call = |req: Request| -> anyhow::Result<Reply> {
         instance::call(state_dir, &req, wait)
@@ -480,82 +481,6 @@ fn forward(a: &Args, state_dir: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The sleep hold, taken while downloads run.
-#[derive(Default)]
-struct Awake {
-    hold: std::sync::Mutex<Option<ldm_platform::power::AwakeHold>>,
-    want: std::sync::atomic::AtomicBool,
-}
-
-impl Awake {
-    fn set(&self, want: bool) {
-        self.want.store(want, std::sync::atomic::Ordering::SeqCst);
-        if let Ok(mut h) = self.hold.lock() {
-            match (want, h.is_some()) {
-                (true, false) => *h = Some(ldm_platform::power::AwakeHold::acquire("Downloading")),
-                (false, true) => *h = None,
-                _ => {}
-            }
-        }
-    }
-
-    /// Run a power action without our own hold in the way, then restore it.
-    fn around<R>(&self, f: impl FnOnce() -> R) -> R {
-        if let Ok(mut h) = self.hold.lock() {
-            *h = None;
-        }
-        let r = f();
-        self.set(self.want.load(std::sync::atomic::Ordering::SeqCst));
-        r
-    }
-}
-
-/// Hold the sleep inhibitor while anything downloads.
-async fn keep_awake(host: Arc<Host>, awake: Arc<Awake>) {
-    let mut act = host.activity();
-    loop {
-        let busy = *act.borrow_and_update();
-        let on = host.settings().await.keep_awake;
-        let aw = awake.clone();
-        let _ = tokio::task::spawn_blocking(move || aw.set(busy && on)).await;
-        if act.changed().await.is_err() {
-            return;
-        }
-    }
-}
-
-/// When the last download stops, give the memory its write buffers used back to
-/// the system. Wait a few seconds first: in a queue the next download
-/// often starts right away.
-async fn give_back_when_idle(host: Arc<Host>) {
-    let mut act = host.activity();
-    loop {
-        if act.changed().await.is_err() {
-            return;
-        }
-        if *act.borrow_and_update() {
-            continue;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        if !*act.borrow() {
-            let _ = tokio::task::spawn_blocking(ldm_platform::memory::give_back).await;
-        }
-    }
-}
-
-/// Carry out a power action with the OS tools.
-fn power(a: ldm_ipc::api::WhenDone) -> std::io::Result<()> {
-    use ldm_ipc::api::WhenDone;
-    use ldm_platform::power::{PowerAction, run};
-    match a {
-        WhenDone::Exit => Ok(()),
-        WhenDone::Sleep => run(PowerAction::Sleep),
-        WhenDone::Hibernate => run(PowerAction::Hibernate),
-        WhenDone::Shutdown => run(PowerAction::Shutdown { force: false }),
-        WhenDone::ForceShutdown => run(PowerAction::Shutdown { force: true }),
-    }
-}
-
 /// Ctrl-C, SIGTERM (logout, `kill`), or a client's `host.quit`.
 async fn quit_signal(host: &Host) {
     #[cfg(unix)]
@@ -577,19 +502,13 @@ async fn quit_signal(host: &Host) {
 }
 
 /// Run a batch's "when all are done" action on its first file.
-fn group_action(
-    action: &ldm_ipc::api::GroupAction,
-    first: &std::path::Path,
-) -> std::io::Result<()> {
+fn group_action(action: &ldm_ipc::api::GroupAction, first: &Path) -> std::io::Result<()> {
     use ldm_ipc::api::GroupAction;
     match action {
         GroupAction::OpenFirst => open::that_detached(first),
-        GroupAction::OpenFolder => {
-            open::that_detached(first.parent().unwrap_or(std::path::Path::new(".")))
-        }
+        GroupAction::OpenFolder => open::that_detached(first.parent().unwrap_or(Path::new("."))),
         GroupAction::RunProgram { program, args } => {
-            let mut child =
-                ldm_sched::actions::run_program(std::path::Path::new(program), args, Some(first))?;
+            let mut child = ldm_sched::actions::run_program(Path::new(program), args, Some(first))?;
             // Reap it when it exits.
             std::thread::spawn(move || child.wait());
             Ok(())

@@ -126,6 +126,8 @@ fn app_method(r: &AppReq) -> &'static str {
         AppReq::Quit => "app.quit",
         AppReq::CheckUpdates => "app.check_updates",
         AppReq::SkipUpdate { .. } => "app.skip_update",
+        AppReq::InstallUpdate { .. } => "app.install_update",
+        AppReq::CancelUpdate => "app.cancel_update",
     }
 }
 
@@ -212,6 +214,7 @@ fn event_type(e: &Event) -> &'static str {
         Event::Finished { .. } => "finished",
         Event::Notice { .. } => "notice",
         Event::UpdateAvailable(_) => "update_available",
+        Event::UpdateChanged(_) => "update_changed",
         Event::Resync => "resync",
         Event::Quitting => "quitting",
     }
@@ -274,6 +277,8 @@ fn every_request() -> Vec<Request> {
             version: "0.15.0".into(),
         }
         .into(),
+        AppReq::InstallUpdate { when_idle: false }.into(),
+        AppReq::CancelUpdate.into(),
         ItemReq::Probe {
             url: "u".into(),
             referer: None,
@@ -344,7 +349,7 @@ fn every_request() -> Vec<Request> {
 #[test]
 fn every_method_keeps_its_frozen_name() {
     let all = every_request();
-    assert_eq!(all.len(), 44, "one sample per method");
+    assert_eq!(all.len(), 46, "one sample per method");
     let mut seen = std::collections::HashSet::new();
     for r in all {
         let v = serde_json::to_value(&r).unwrap();
@@ -379,6 +384,7 @@ fn every_event_and_answer_keeps_its_frozen_name() {
         Event::Resync,
         Event::Quitting,
         Event::UpdateAvailable(UpdateView::default()),
+        Event::UpdateChanged(UpdateView::default()),
     ];
     for e in events {
         let v = serde_json::to_value(&e).unwrap();
@@ -409,6 +415,25 @@ fn every_event_and_answer_keeps_its_frozen_name() {
         assert_eq!(key, reply_kind(&r), "{r:?}");
     }
     assert_eq!(serde_json::to_value(Reply::Ok).unwrap(), "ok");
+}
+
+/// These words appear in views, so the list can't grow within version 3.
+#[test]
+fn update_steps_are_frozen() {
+    let steps = [
+        (UpdateStep::Offered, "offered"),
+        (UpdateStep::Downloading, "downloading"),
+        (UpdateStep::Waiting, "waiting"),
+        (UpdateStep::Installing, "installing"),
+        (UpdateStep::Failed, "failed"),
+    ];
+    for (step, word) in steps {
+        assert_eq!(serde_json::to_value(step).unwrap(), word);
+    }
+    // A host from before 0.15.0 sends no step.
+    let old = r#"{"version": "0.14.0", "notes": "n"}"#;
+    let view: UpdateView = serde_json::from_str(old).unwrap();
+    assert_eq!(view.step, UpdateStep::Offered);
 }
 
 #[test]

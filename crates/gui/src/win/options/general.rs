@@ -109,9 +109,10 @@ fn updates_group(ui: &mut Ui, sh: &Shared, acts: &mut Vec<Act>) {
             form::info(
                 ui,
                 "The first time you open LDM each day, it asks GitHub whether a new \
-                 version is out, and shows it in the status bar. It sends nothing about you or your downloads. \
-                 The answer is signed, so nobody else can fake an update. Help, \
-                 Check for updates works also when this is off.",
+                 version is out, and shows it in the status bar. You decide when to \
+                 install it. LDM sends nothing about you or your downloads. The answer \
+                 is signed, so nobody else can fake an update. Help, Check for updates \
+                 works also when this is off.",
             );
             c
         })

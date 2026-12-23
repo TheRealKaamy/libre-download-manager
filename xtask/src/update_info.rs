@@ -1,5 +1,5 @@
 //! `cargo xtask update-info`: `dist/update.json`, which tells a running LDM
-//! about this release (see `crates/host/src/updates.rs`). The release
+//! about this release (see `crates/host/src/updates/`). The release
 //! workflow signs it with minisign.
 //!
 //! It holds the version, the release page, a few lines from this version's

@@ -1,4 +1,5 @@
-//! Looking for a newer version of LDM.
+//! Updates of LDM itself: looking for a newer version (here), reading what a
+//! release says about itself (`release.rs`) and installing it (`install.rs`).
 //!
 //! Each release has `update.json` and its minisign signature
 //! `update.json.minisig` (the release workflow makes both). The host reads
@@ -11,12 +12,12 @@
 //! A file whose signature doesn't match the built-in public key is ignored,
 //! so only the holder of the release key can offer an update.
 
-use std::sync::{Arc, PoisonError};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::civil::Date;
-use ldm_core::download::{Policy, fetch_small};
-use ldm_ipc::api::{ApiError, ErrorCode, Event, SettingsPatch, UpdateView};
+use ldm_ipc::api::{ApiError, ErrorCode, Event, SettingsPatch, UpdateStep, UpdateView};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 use url::Url;
@@ -24,10 +25,12 @@ use url::Url;
 use crate::ctx::ApiResult;
 use crate::host::Host;
 
-/// The most `update.json` may hold.
-const MAX_INFO: usize = 64 << 10;
-/// The most a signature file may hold.
-const MAX_SIG: usize = 4 << 10;
+mod install;
+mod release;
+
+pub(crate) use install::clean_up;
+pub use install::{AfterUpdate, InstallFn, Installer};
+use release::{Release, is_newer, newest};
 
 /// Where and how often to look for updates.
 #[derive(Debug, Clone)]
@@ -56,12 +59,34 @@ struct LastCheck {
     found: Option<UpdateView>,
 }
 
-/// The newest release, as `update.json` describes it.
-#[derive(Debug)]
-struct UpdateInfo {
-    version: String,
-    notes: String,
-    summary: Vec<String>,
+/// The update on offer, and the one being installed.
+#[derive(Debug, Default)]
+pub(crate) struct Updates {
+    state: Mutex<State>,
+    /// Held while the update's folder is in use.
+    folder: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    /// The newer version found last.
+    offer: Option<UpdateView>,
+    /// It is being downloaded and installed.
+    job: Option<install::Job>,
+    start_next: Option<PathBuf>,
+}
+
+impl Updates {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl State {
+    fn is_installing(&self) -> bool {
+        let step = self.offer.as_ref().map(|u| u.step);
+        self.job.is_some() && step == Some(UpdateStep::Installing)
+    }
 }
 
 impl Host {
@@ -74,12 +99,13 @@ impl Host {
                 "This copy of LDM doesn't look for updates (its package manager updates it).",
             ));
         };
-        let found = newest(&self.ctx.cfg.policy, src).await.map_err(|e| {
+        let release = newest(&self.ctx.cfg.policy, src).await.map_err(|e| {
             ApiError::new(
                 ErrorCode::Network,
                 format!("Couldn't check for updates: {e}"),
             )
         })?;
+        let found = release.map(|r| self.offer_of(&r));
         let last = LastCheck {
             day: today(),
             found: found.clone(),
@@ -93,8 +119,7 @@ impl Host {
         }
         let skip = self.ctx.settings().await.skip_version;
         let offer = found.filter(|u| manual || u.version != skip);
-        self.set_update(offer.clone());
-        Ok(offer)
+        Ok(self.set_update(offer))
     }
 
     /// Don't offer `version` again.
@@ -112,28 +137,37 @@ impl Host {
 
     /// The newer version found last, if any.
     pub(crate) fn update(&self) -> Option<UpdateView> {
-        self.app
-            .update
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.updates.state().offer.clone()
     }
 
-    fn set_update(&self, update: Option<UpdateView>) {
-        let mut current = self
-            .app
-            .update
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if *current == update {
-            return;
+    /// A release as this copy of LDM offers it.
+    fn offer_of(&self, r: &Release) -> UpdateView {
+        let installer = self.ctx.cfg.installer.as_ref();
+        let package = installer.and_then(|i| r.package(&i.package));
+        UpdateView {
+            version: r.version.clone(),
+            summary: r.summary.clone(),
+            notes: r.notes.to_string(),
+            can_install: package.is_some(),
+            size: package.map(|p| p.size),
+            ..UpdateView::default()
         }
-        current.clone_from(&update);
-        drop(current);
-        if let Some(u) = update {
+    }
+
+    /// Offer `update`, and return what is on offer now: an update that is on its
+    /// way stays.
+    fn set_update(&self, update: Option<UpdateView>) -> Option<UpdateView> {
+        let mut st = self.updates.state();
+        if st.job.is_some() || st.offer == update {
+            return st.offer.clone();
+        }
+        st.offer.clone_from(&update);
+        drop(st);
+        if let Some(u) = &update {
             info!(version = %u.version, "a newer version of LDM is out");
-            self.ctx.emit(Event::UpdateAvailable(u));
+            self.ctx.emit(Event::UpdateAvailable(u.clone()));
         }
+        update
     }
 }
 
@@ -158,7 +192,11 @@ pub(crate) async fn check_daily(host: Arc<Host>) {
         && l.day == today()
         && settings.check_updates
     {
-        let found = l.found.clone();
+        let found = l.found.clone().map(|u| UpdateView {
+            // It may have been found by a copy that was installed differently.
+            can_install: host.ctx.cfg.installer.is_some() && u.size.is_some(),
+            ..u
+        });
         host.set_update(
             found.filter(|u| {
                 is_newer(&u.version, &src.current) && u.version != settings.skip_version
@@ -183,90 +221,5 @@ pub(crate) async fn check_daily(host: Arc<Host>) {
             .call(|c| c.setting::<LastCheck>(LAST_CHECK_KEY))
             .await
             .unwrap_or_default();
-    }
-}
-
-/// The newest release, when it is newer than this one and its signature
-/// is right.
-async fn newest(policy: &Policy, src: &UpdateSource) -> Result<Option<UpdateView>, String> {
-    let body = fetch_small(policy, &src.url, MAX_INFO)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut sig_url = src.url.clone();
-    sig_url.set_path(&format!("{}.minisig", src.url.path()));
-    let sig = fetch_small(policy, &sig_url, MAX_SIG)
-        .await
-        .map_err(|e| format!("the signature: {e}"))?;
-    let info = read_signed(&body, &sig, &src.public_key)?;
-    if !is_newer(&info.version, &src.current) {
-        return Ok(None);
-    }
-    let notes = src
-        .url
-        .join(&info.notes)
-        .ok()
-        .filter(|u| matches!(u.scheme(), "https" | "http"))
-        .ok_or("the release notes address isn't a web address")?;
-    Ok(Some(UpdateView {
-        version: info.version,
-        summary: info.summary,
-        notes: notes.to_string(),
-        can_install: false,
-    }))
-}
-
-/// `update.json` read, once its signature matched `public_key`.
-fn read_signed(body: &[u8], sig: &[u8], public_key: &str) -> Result<UpdateInfo, String> {
-    let key = minisign_verify::PublicKey::decode(public_key.trim())
-        .map_err(|e| format!("the built-in key: {e}"))?;
-    let sig = std::str::from_utf8(sig).map_err(|_| "the signature isn't text")?;
-    let sig = minisign_verify::Signature::decode(sig.trim())
-        .map_err(|e| format!("the signature: {e}"))?;
-    key.verify(body, &sig, false)
-        .map_err(|_| "the signature doesn't match: ignored")?;
-    let v: serde_json::Value =
-        serde_json::from_slice(body).map_err(|e| format!("reading update.json: {e}"))?;
-    let text = |k: &str| v[k].as_str().map(str::to_string);
-    Ok(UpdateInfo {
-        version: text("version").ok_or("update.json has no version")?,
-        notes: text("notes").ok_or("update.json has no release notes address")?,
-        summary: v["summary"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|l| l.as_str().map(str::to_string))
-            .collect(),
-    })
-}
-
-/// `candidate` is a later release than `current`. Only plain `x.y.z`
-/// versions count: test builds (`0.15.0-rc1`) are never offered.
-fn is_newer(candidate: &str, current: &str) -> bool {
-    let parse = |v: &str| -> Option<(u64, u64, u64)> {
-        let mut parts = v.trim().split('.').map(|p| p.parse::<u64>().ok());
-        let version = (parts.next()??, parts.next()??, parts.next()??);
-        parts.next().is_none().then_some(version)
-    };
-    match (parse(candidate), parse(current)) {
-        (Some(c), Some(r)) => c > r,
-        _ => false,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_later_plain_versions_count() {
-        assert!(is_newer("0.15.0", "0.14.0"));
-        assert!(is_newer("0.14.1", "0.14.0"));
-        assert!(is_newer("1.0.0", "0.99.9"));
-        assert!(is_newer("0.10.0", "0.9.0"), "compared as numbers");
-        assert!(!is_newer("0.14.0", "0.14.0"));
-        assert!(!is_newer("0.13.9", "0.14.0"));
-        assert!(!is_newer("0.15.0-rc1", "0.14.0"));
-        assert!(!is_newer("0.15", "0.14.0"));
-        assert!(!is_newer("0.15.0.1", "0.14.0"));
     }
 }

@@ -19,7 +19,7 @@ mod win;
 
 pub use app::{Action, Density, LdmApp};
 pub use chrome::TitleStyle;
-use ldm_ipc::api::Client;
+use ldm_ipc::api::{Client, NoticeLevel};
 pub use win::GraphicsInfo;
 
 struct Shell {
@@ -50,6 +50,8 @@ pub struct GuiOptions {
     pub quit: bool,
     /// Offer to add these links at once, which the user copied.
     pub copied: Vec<String>,
+    /// Tell the user this at once (how an update went).
+    pub notice: Option<(NoticeLevel, String)>,
     /// Closing the main window quits LDM (no tray): ask first while downloads run.
     pub quit_on_close: bool,
     /// The window icon (RGBA, square), from `ldm_platform::icon`.
@@ -183,7 +185,7 @@ fn session(
     };
     let (add_url, batch, quit, quit_on_close) =
         (gui.add_url.clone(), gui.batch, gui.quit, gui.quit_on_close);
-    let copied = gui.copied.clone();
+    let (copied, notice) = (gui.copied.clone(), gui.notice.clone());
     eframe::run_native(
         "Libre Download Manager",
         opts,
@@ -203,6 +205,9 @@ fn session(
             app.set_quit_on_close(quit_on_close);
             app.show_requested(add_url, batch, quit);
             app.offer_copied(&copied);
+            if let Some((level, text)) = notice {
+                app.notify(level, text);
+            }
             Ok(Box::new(Shell { app }))
         }),
     )

@@ -168,7 +168,7 @@ impl Store {
             Event::CountdownCancelled => self.countdown = None,
             Event::Network { online } => self.offline = !*online,
             Event::GlobalLimit(r) => self.global_limit = *r,
-            Event::UpdateAvailable(u) => self.update = Some(u.clone()),
+            Event::UpdateAvailable(u) | Event::UpdateChanged(u) => self.update = Some(u.clone()),
             Event::SettingsChanged(s) => self.settings = (**s).clone(),
             Event::ShowUi { .. }
             | Event::LinksCopied(_)

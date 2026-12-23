@@ -311,10 +311,39 @@ pub struct UpdateView {
     pub summary: Vec<String>,
     /// The page with the full release notes and the downloads.
     pub notes: String,
-    /// This copy of LDM can install it by itself; otherwise the user
-    /// downloads it from `notes`.
+    /// This copy of LDM can install it by itself ([`AppReq::InstallUpdate`]);
+    /// otherwise the user downloads it from `notes`.
     #[serde(default)]
     pub can_install: bool,
+    /// Bytes to download, when this copy can install it by itself.
+    #[serde(default)]
+    pub size: Option<u64>,
+    /// How far installing it is.
+    #[serde(default)]
+    pub step: UpdateStep,
+    /// Bytes downloaded so far.
+    #[serde(default)]
+    pub received: u64,
+    /// Why the last try failed, for the user.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// How far installing an update is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStep {
+    /// Nobody asked to install it yet.
+    #[default]
+    Offered,
+    /// Its package is downloading.
+    Downloading,
+    /// The package is ready. It is installed once no download runs.
+    Waiting,
+    /// The installer works. LDM closes and opens again as the new version.
+    Installing,
+    /// The last try failed ([`UpdateView::error`] says why).
+    Failed,
 }
 
 /// Some downloads, read together with their live progress (the answer to
@@ -723,6 +752,19 @@ pub enum AppReq {
         /// The version to skip.
         version: String,
     },
+    /// Download the newest version and install it. LDM then closes and opens
+    /// again; what was downloading continues. Answered at once;
+    /// [`Event::UpdateChanged`] tells how it goes. Asked again while it is on
+    /// its way, this only changes `when_idle`.
+    #[serde(rename = "app.install_update")]
+    InstallUpdate {
+        /// Install it only once no download runs.
+        #[serde(default)]
+        when_idle: bool,
+    },
+    /// Stop an update that isn't being installed yet.
+    #[serde(rename = "app.cancel_update")]
+    CancelUpdate,
 }
 
 /// Downloads.
@@ -1126,6 +1168,8 @@ pub enum Event {
     },
     /// A newer version of LDM was found.
     UpdateAvailable(UpdateView),
+    /// Installing the update went on, failed or was cancelled.
+    UpdateChanged(UpdateView),
     /// The subscriber fell behind; re-read the snapshot.
     Resync,
     /// The host is shutting down.

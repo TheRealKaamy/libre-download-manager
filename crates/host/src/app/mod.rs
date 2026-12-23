@@ -19,14 +19,14 @@ use crate::views;
 
 pub(crate) struct App {
     after: Mutex<after::After>,
-    /// The newer version found last (see `updates.rs`).
-    pub(crate) update: Mutex<Option<ldm_ipc::api::UpdateView>>,
     /// The user came back to LDM (see `clip.rs`).
     pub(crate) focused: Notify,
     quit: Notify,
     /// A quit was asked for (kept, so a request before anyone waits counts).
     quit_asked: AtomicBool,
     quitting: AtomicBool,
+    /// A window is open, not only the tray icon.
+    window: AtomicBool,
     /// True while any download runs (sleep inhibitor, tray icon).
     activity: watch::Sender<bool>,
     started: Instant,
@@ -36,11 +36,11 @@ impl Default for App {
     fn default() -> Self {
         Self {
             after: Mutex::default(),
-            update: Mutex::default(),
             focused: Notify::new(),
             quit: Notify::new(),
             quit_asked: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
+            window: AtomicBool::new(false),
             activity: watch::channel(false).0,
             started: Instant::now(),
         }
@@ -97,6 +97,10 @@ impl Host {
             }
             AppReq::CheckUpdates => self.check_updates(true).await.map(Reply::Update),
             AppReq::SkipUpdate { version } => self.skip_update(version).await.map(|()| Reply::Ok),
+            AppReq::InstallUpdate { when_idle } => {
+                self.install_update(when_idle).map(|()| Reply::Ok)
+            }
+            AppReq::CancelUpdate => self.cancel_update().map(|()| Reply::Ok),
         }
     }
 
@@ -210,6 +214,15 @@ impl Host {
         self.app.quitting.load(Ordering::SeqCst)
     }
 
+    /// Whether a window is open; the desktop session keeps it current.
+    pub fn window_open(&self) -> bool {
+        self.app.window.load(Ordering::SeqCst)
+    }
+
+    pub fn set_window_open(&self, open: bool) {
+        self.app.window.store(open, Ordering::SeqCst);
+    }
+
     /// Nothing to do: no download or queue runs and no countdown waits.
     pub fn is_idle(&self) -> bool {
         self.ctx.manager.handles().is_empty()
@@ -233,7 +246,9 @@ impl Host {
 
     /// Pause everything and wait (bounded) until downloads have committed.
     pub async fn shutdown(&self) {
-        self.app.quitting.store(true, Ordering::SeqCst);
+        if !self.app.quitting.swap(true, Ordering::SeqCst) {
+            self.note_update().await;
+        }
         self.ctx.emit(Event::Quitting);
         self.pause_everything().await;
     }

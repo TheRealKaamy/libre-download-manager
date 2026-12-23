@@ -12,7 +12,7 @@ use egui::{Key, Modifiers, Theme};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use ldm_gui::LdmApp;
-use ldm_ipc::api::{ItemId, Snapshot};
+use ldm_ipc::api::{ItemId, Snapshot, UpdateStep, UpdateView};
 
 fn out_dir() -> PathBuf {
     let d = std::env::var_os("LDM_RENDER_DIR").map_or_else(
@@ -51,6 +51,17 @@ fn settle_batch(h: &mut egui_kittest::Harness<'_, ldm_gui::LdmApp>) {
 
 fn push(e: ldm_ipc::api::Event) {
     FAKE.with(|f| f.borrow().as_ref().unwrap().push_event(e));
+}
+
+/// The update window, opened from the status bar's `note`, with the update
+/// changed by `change`.
+fn update(h: &mut Harness<'_, LdmApp>, change: impl FnOnce(&mut UpdateView), note: &str) {
+    let mut u = common::update_view();
+    change(&mut u);
+    push(ldm_ipc::api::Event::UpdateChanged(u));
+    h.run();
+    h.get_by_label_contains(note).click();
+    h.run();
 }
 
 /// Connection detail for the conference talk (item 4), as the host sends it: 16
@@ -147,9 +158,19 @@ fn save(h: &mut Harness<'_, LdmApp>, name: &str) {
 
 type Scene = fn(&mut Harness<'_, LdmApp>);
 
+#[expect(clippy::too_many_lines, reason = "a table of render scenes")]
 fn scenes() -> Vec<(&'static str, Scene)> {
     vec![
         ("main", |h| park(h)),
+        ("main-update-downloading", |h| {
+            let half = |u: &mut UpdateView| {
+                (u.step, u.received) = (UpdateStep::Downloading, 5_300_000);
+            };
+            update(h, half, "Downloading LDM 0.15.0");
+            h.get_by_label("Hide").click();
+            h.run();
+            park(h);
+        }),
         ("main-titlebar-gnome", |h| {
             h.state_mut()
                 .set_fake_titlebar(Some(ldm_gui::TitleStyle::Gnome));
@@ -628,11 +649,41 @@ fn dialog_scenes() -> Vec<(&'static str, Scene)> {
             });
             h.run();
         }),
-        ("dlg-update", |h| {
-            push(ldm_ipc::api::Event::UpdateAvailable(common::update_view()));
-            h.run();
-            h.get_by_label_contains("LDM 0.15.0 is out").click();
-            h.run();
+        ("dlg-update-offered", |h| {
+            update(h, |_| {}, "LDM 0.15.0 is out");
+        }),
+        ("dlg-update-portable", |h| {
+            let portable = |u: &mut UpdateView| (u.can_install, u.size) = (false, None);
+            update(h, portable, "LDM 0.15.0 is out");
+        }),
+        ("dlg-update-downloading", |h| {
+            let half = |u: &mut UpdateView| {
+                (u.step, u.received) = (UpdateStep::Downloading, 5_300_000);
+            };
+            update(h, half, "Downloading LDM 0.15.0");
+        }),
+        ("dlg-update-waiting", |h| {
+            update(h, |u| u.step = UpdateStep::Waiting, "LDM 0.15.0 is ready");
+        }),
+        ("dlg-update-installing", |h| {
+            update(
+                h,
+                |u| u.step = UpdateStep::Installing,
+                "Installing LDM 0.15.0",
+            );
+        }),
+        ("dlg-update-failed", |h| {
+            let failed = |u: &mut UpdateView| {
+                u.step = UpdateStep::Failed;
+                u.error = Some("The installation was cancelled.".into());
+            };
+            update(h, failed, "LDM 0.15.0 wasn't installed");
+        }),
+        ("tip-update-how", |h| {
+            update(h, |_| {}, "LDM 0.15.0 is out");
+            h.get_by_label_contains("Info: LDM downloads the new version")
+                .hover();
+            h.run_steps(40);
         }),
         ("dlg-properties", |h| {
             h.get_by_label("lecture-notes-week-9.pdf").click_secondary();

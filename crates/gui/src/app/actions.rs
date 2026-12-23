@@ -82,8 +82,11 @@ impl LdmApp {
             Action::Options => self.open_options(None),
             Action::CheckUpdates => self.request(ldm_ipc::api::AppReq::CheckUpdates),
             Action::ShowUpdate => {
-                if let Some(view) = self.store.update.clone() {
-                    self.open(crate::win::Win::Update(crate::win::Update { view }));
+                let open = self.find_win(|w| matches!(w, Win::Update(_)));
+                if let Some(viewport) = open.map(|w| w.win.viewport()) {
+                    self.focus(viewport);
+                } else if self.store.update.is_some() {
+                    self.open(Win::Update(crate::win::Update::default()));
                 }
             }
             Action::SkipUpdate(version) => {

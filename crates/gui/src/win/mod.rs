@@ -186,6 +186,8 @@ pub(crate) fn failure_text(req: &Request) -> Option<&'static str> {
             AppReq::CancelCountdown => "Couldn't cancel",
             AppReq::RunCountdownNow => "Couldn't do that",
             AppReq::SkipUpdate { .. } => "Couldn't skip that version",
+            AppReq::InstallUpdate { .. } => "Couldn't update LDM",
+            AppReq::CancelUpdate => "Couldn't cancel the update",
             _ => return None,
         },
         Request::Settings(ldm_ipc::api::SettingsReq::Update(_)) => "Couldn't save the setting",
