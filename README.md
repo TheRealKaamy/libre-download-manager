@@ -72,8 +72,7 @@ Remove LDM from Settings > Apps. The `.zip` is the portable version: unpack it
 and run `libre-download-manager.exe` from the folder. Windows may warn that the
 app comes from an unknown publisher, because it isn't signed yet.
 
-macOS builds, but nobody tests it yet and some parts (tray, notifications) are
-missing there.
+There is no macOS version yet. We want to add one later.
 
 ## Use
 

@@ -34,9 +34,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    # There is no macOS version yet, so a problem there doesn't fail the run.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+        os:
+          - ubuntu-latest
+          - windows-latest
+          # Off for now: there is no macOS version of LDM yet.
+          # - macos-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

@@ -69,7 +69,7 @@ In the GUI, explanations go in "i" tooltips, not in the layout.
 | `just build` | release binaries |
 | `just test` / `just t ldm-core download` | all tests / one crate with a filter |
 | `just lint`, `just fmt`, `just deny`, `just docs` | clippy, format, dependency checks, API docs |
-| `just check` | the checks CI runs, with the tests on this OS only (CI runs them on Linux, Windows and macOS) |
+| `just check` | the checks CI runs, with the tests on this OS only (CI runs them on Linux and Windows) |
 | `just prop`, `just crash`, `just fuzz` | allocator property test, kill test, fault mixes |
 | `just bench --runs 3` | loopback speed against curl and aria2c |
 | `just srv` | testsrv on its own (HTTP 8080, HTTPS 8443, FTP 2121) |
