@@ -2286,7 +2286,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "ldm-catalog"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "ldm-core",
  "ldm-model",
@@ -2300,7 +2300,7 @@ dependencies = [
 
 [[package]]
 name = "ldm-cli"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2319,7 +2319,7 @@ dependencies = [
 
 [[package]]
 name = "ldm-core"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "bytes",
  "fs4",
@@ -2347,7 +2347,7 @@ dependencies = [
 
 [[package]]
 name = "ldm-gui"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "eframe",
  "egui",
@@ -2366,7 +2366,7 @@ dependencies = [
 
 [[package]]
 name = "ldm-host"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "anyhow",
  "interprocess",
@@ -2393,7 +2393,7 @@ dependencies = [
 
 [[package]]
 name = "ldm-ipc"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "interprocess",
  "ldm-model",
@@ -2405,7 +2405,7 @@ dependencies = [
 
 [[package]]
 name = "ldm-model"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "jiff",
  "rusqlite",
@@ -2415,7 +2415,7 @@ dependencies = [
 
 [[package]]
 name = "ldm-nmh"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "ldm-ipc",
  "ldm-platform",
@@ -2424,7 +2424,7 @@ dependencies = [
 
 [[package]]
 name = "ldm-platform"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "arboard",
  "ksni",
@@ -2440,7 +2440,7 @@ dependencies = [
 
 [[package]]
 name = "ldm-sched"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "jiff",
  "ldm-catalog",
@@ -2458,7 +2458,7 @@ dependencies = [
 
 [[package]]
 name = "ldm-testkit"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "ldm-core",
  "sha2",
@@ -2468,7 +2468,7 @@ dependencies = [
 
 [[package]]
 name = "ldm-testsrv"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "anyhow",
  "bytes",
@@ -5599,7 +5599,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "anyhow",
  "ldm-core",
