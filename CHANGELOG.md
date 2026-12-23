@@ -10,22 +10,19 @@ What changed in each version of LDM.
 - LDM no longer comes to the front when you copy a link. It offers the link when
   you open LDM. In Options > Downloads you can also choose "right away" or
   "do nothing".
-- Fixed (Linux, Wayland): LDM stopped responding when one of its windows covered
-  another one completely.
-- Fixed (Linux, Wayland): Quit did not work while the LDM window was on another
-  workspace.
-- Fixed (Linux): some panels showed the tray icon as a plain square.
-
-## 0.14.2
-
+- Windows: the Start menu entry is now called "Libre Download Manager (LDM)",
+  so a search for LDM can find it.
 - Fixed: closing the main window while another LDM window was open (Options,
   for example) could leave the main window on screen, not responding.
 - Fixed: a speed limit of 1 MB/s could not be changed to KB/s, because LDM did
   not allow 1 KB/s.
 - Fixed: while LDM was minimized, Quit in the tray did not close it, and Open
   LDM did nothing.
-- Windows: the Start menu entry is now called "Libre Download Manager (LDM)",
-  so a search for LDM can find it.
+- Fixed (Linux, Wayland): LDM stopped responding when one of its windows covered
+  another one completely.
+- Fixed (Linux, Wayland): Quit did not work while the LDM window was on another
+  workspace.
+- Fixed (Linux): some panels showed the tray icon as a plain square.
 
 ## 0.14.1
 

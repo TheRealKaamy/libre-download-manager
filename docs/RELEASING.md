@@ -74,7 +74,9 @@ to be public, or nobody could check a release.
 ## How a release is made
 
 1. The version in the root `Cargo.toml` goes up, and `CHANGELOG.md` gets a
-   section for it.
+   section for it. If the version before it was never released, its section is
+   merged into the new one. This way the release notes hold everything that
+   changed since the last release.
 2. A tag like `v0.14.0` starts the
    [release workflow](../.github/workflows/release.yml). It builds and signs
    the packages and puts them on a draft release.
