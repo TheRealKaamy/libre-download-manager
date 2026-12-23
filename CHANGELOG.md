@@ -2,6 +2,17 @@
 
 What changed in each version of LDM.
 
+## 0.14.2
+
+- Fixed: closing the main window while another LDM window was open (Options,
+  for example) could leave the main window on screen, not responding.
+- Fixed: a speed limit of 1 MB/s could not be changed to KB/s, because LDM did
+  not allow 1 KB/s.
+- Fixed: while LDM was minimized, Quit in the tray did not close it, and Open
+  LDM did nothing.
+- Windows: the Start menu entry is now called "Libre Download Manager (LDM)",
+  so a search for LDM can find it.
+
 ## 0.14.1
 
 - Fixed: when a server allows only a few connections, LDM could remember a
