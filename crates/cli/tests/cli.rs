@@ -115,8 +115,14 @@ async fn ctrl_c_pauses_and_the_same_command_resumes() {
     std::fs::create_dir_all(&state).unwrap();
     let h = app(&state).await;
     let size: u64 = 8 << 20;
-    let url = srv.url(&format!("/file/p.bin?size={size}&seed=3&rate=1MB"));
+    let url = srv.url(&format!("/file/p.bin?size={size}&seed=3"));
     let dl_s = dl.to_str().unwrap();
+    // Slow until the pause, so the download can't finish before Ctrl-C.
+    let slow = ldm_testsrv::EdgeConfig {
+        rate_override: Some(100_000),
+        ..ldm_testsrv::EdgeConfig::default()
+    };
+    assert!(srv.set_edge(0, slow));
 
     let child = cli(&state, &["get", &url, "-o", dl_s, "-q"])
         .stderr(std::process::Stdio::piped())
@@ -146,6 +152,7 @@ async fn ctrl_c_pauses_and_the_same_command_resumes() {
     assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
     assert!(text(&out.stderr).contains("paused at"));
 
+    assert!(srv.set_edge(0, ldm_testsrv::EdgeConfig::default()));
     let out = output(cli(&state, &["get", &url, "-o", dl_s, "-q"])).await;
     assert!(out.status.success(), "{}", text(&out.stderr));
     let path = dl.join("p.bin");

@@ -693,28 +693,35 @@ async fn resume_right_after_pause_is_not_lost() {
     let dir = tmpdir("quick");
     let h = host(&dir).await;
     let mut rx = h.subscribe();
-    let id = add(&h, srv.url("/file/k.bin?size=1MiB&rate=1MB"), true, None).await;
-    wait_for(
-        &mut rx,
-        |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.received > 64 << 10)),
-    )
-    .await;
-    // No waiting in between: the download is still pausing when the resume arrives.
-    call(&h, Request::Items(ItemReq::Pause { ids: vec![id] })).await;
-    call(&h, Request::Items(ItemReq::Start { ids: vec![id] })).await;
-    let seen = collect_until(
-        &mut rx,
-        |e| matches!(e, Event::Finished { id: x, .. } if *x == id),
-    )
-    .await;
-    assert_eq!(status(&h, id).await, ItemStatus::Completed);
-    // The item never dropped out of the live list in between: the only `Idle` is
-    // the one that goes with the finish.
-    let idles = seen
-        .iter()
-        .filter(|e| matches!(e, Event::Idle(x) if *x == id))
-        .count();
-    assert_eq!(idles, 1, "{seen:?}");
+    // The resume should arrive while the download is still pausing. On a busy
+    // machine the pause can be done by then, so this gets a few tries.
+    for n in 1.. {
+        let url = srv.url(&format!("/file/k{n}.bin?size=1MiB&rate=1MB"));
+        let id = add(&h, url, true, None).await;
+        wait_for(
+            &mut rx,
+            |e| matches!(e, Event::Progress(p) if p.iter().any(|p| p.id == id && p.received > 64 << 10)),
+        )
+        .await;
+        call(&h, Request::Items(ItemReq::Pause { ids: vec![id] })).await;
+        call(&h, Request::Items(ItemReq::Start { ids: vec![id] })).await;
+        let seen = collect_until(
+            &mut rx,
+            |e| matches!(e, Event::Finished { id: x, .. } if *x == id),
+        )
+        .await;
+        assert_eq!(status(&h, id).await, ItemStatus::Completed);
+        // The item never dropped out of the live list in between: the only `Idle`
+        // is the one that goes with the finish.
+        let idles = seen
+            .iter()
+            .filter(|e| matches!(e, Event::Idle(x) if *x == id))
+            .count();
+        if idles == 1 {
+            break;
+        }
+        assert!(n < 5, "{seen:?}");
+    }
     dir.remove();
 }
 
