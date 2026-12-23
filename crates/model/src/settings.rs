@@ -235,10 +235,9 @@ impl Settings {
         }
         let g = &self.global_limit;
         if g.on && g.rate < MIN_RATE {
-            // Rounded up: 1 KB/s (1000 bytes) is below the lowest rate.
             return Err(format!(
                 "The speed limit must be at least {} KB/s.",
-                MIN_RATE.div_ceil(1000)
+                MIN_RATE / 1000
             ));
         }
         if g.between.is_some_and(|(a, b)| a >= 1440 || b >= 1440) {
@@ -382,6 +381,23 @@ mod tests {
         for s in bad {
             assert!(s.check().is_err(), "{s:?}");
         }
+    }
+
+    #[test]
+    fn one_kilobyte_per_second_is_the_lowest_limit() {
+        let limit = |rate| Settings {
+            global_limit: GlobalLimit {
+                on: true,
+                rate,
+                between: None,
+            },
+            ..Settings::default()
+        };
+        assert_eq!(limit(1000).check(), Ok(()));
+        assert_eq!(
+            limit(999).check(),
+            Err("The speed limit must be at least 1 KB/s.".into())
+        );
     }
 
     #[test]

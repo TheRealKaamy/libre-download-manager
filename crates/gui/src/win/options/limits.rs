@@ -223,6 +223,28 @@ impl OptionsWin {
 mod tests {
     use super::*;
 
+    /// Going from 1 MB/s to KB/s gives 1 KB/s. LDM refused that, and the form
+    /// jumped back to MB/s.
+    #[test]
+    fn the_unit_can_change_from_mb_to_kb_at_the_lowest_amount() {
+        let mut o = OptionsWin::new("/d".into(), &[]);
+        o.load_speed(&GlobalLimit {
+            on: true,
+            rate: 1_000_000,
+            between: None,
+        });
+        assert_eq!((o.speed_amount, o.speed_unit), (1, 1));
+        o.speed_unit = 0;
+        let limit = o.speed_value();
+        let settings = ldm_model::settings::Settings {
+            global_limit: limit.clone(),
+            ..ldm_model::settings::Settings::default()
+        };
+        assert_eq!(settings.check(), Ok(()));
+        o.load_speed(&limit);
+        assert_eq!((o.speed_amount, o.speed_unit), (1, 0));
+    }
+
     #[test]
     fn quota_round_trip() {
         let mut o = OptionsWin::new("/d".into(), &[]);

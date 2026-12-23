@@ -19,9 +19,10 @@ pub mod schedule;
 #[cfg(feature = "settings")]
 pub mod settings;
 
-/// The lowest speed limit in bytes per second (a 0 B/s limit would never
-/// finish). The engine raises lower rates to it; settings refuse them.
-pub const MIN_RATE: u64 = 1024;
+/// The lowest speed limit in bytes per second: 1 KB/s, the lowest the speed
+/// limit forms offer (a 0 B/s limit would never finish). The engine raises
+/// lower rates to it; settings refuse them.
+pub const MIN_RATE: u64 = 1000;
 
 pub use actions::{CompletionAction, WhenDone};
 pub use ids::{ItemId, QueueId};
