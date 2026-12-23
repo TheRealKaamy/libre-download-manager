@@ -63,7 +63,10 @@ pub struct GuiOptions {
 /// small. The renderer is dropped whenever the window closes to the tray.
 fn wgpu_options(backends: Backends) -> eframe::egui_wgpu::WgpuConfiguration {
     use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, wgpu};
-    let mut o = WgpuConfiguration::default().with_surface_config(SurfaceConfig::LOW_LATENCY);
+    let mut o = WgpuConfiguration::default().with_surface_config(SurfaceConfig {
+        present_mode: present_mode(on_wayland()),
+        ..SurfaceConfig::LOW_LATENCY
+    });
     if let WgpuSetup::CreateNew(c) = &mut o.wgpu_setup {
         c.power_preference =
             wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
@@ -72,7 +75,29 @@ fn wgpu_options(backends: Backends) -> eframe::egui_wgpu::WgpuConfiguration {
     o
 }
 
-use eframe::egui_wgpu::wgpu::Backends;
+/// How a drawn frame gets to the screen.
+///
+/// On Wayland we don't wait for the screen. The desktop never shows a window that
+/// others cover completely, so that wait would not end, and as all our windows
+/// share one thread, LDM would freeze. We don't draw more often without the wait:
+/// winit already keeps to the speed of the screen on Wayland.
+fn present_mode(wayland: bool) -> PresentMode {
+    if wayland {
+        PresentMode::AutoNoVsync
+    } else {
+        PresentMode::AutoVsync
+    }
+}
+
+/// Whether winit will use Wayland (by its own rule).
+fn on_wayland() -> bool {
+    cfg!(target_os = "linux")
+        && ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+}
+
+use eframe::egui_wgpu::wgpu::{Backends, PresentMode};
 
 /// The graphics APIs to try, in this order. If `WGPU_BACKEND` is set (for example
 /// `vulkan`, `gl` or `dx12`), only that one is tried.
